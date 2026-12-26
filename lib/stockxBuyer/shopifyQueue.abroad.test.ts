@@ -6,6 +6,7 @@ const { prismaMock, cacheFile, orderByName, verdicts, ntfy, graphql } = vi.hoist
     orderMatch: { findMany: vi.fn(), findFirst: vi.fn() },
     marketplaceReturn: { findMany: vi.fn() },
     shopifySyncState: { findMany: vi.fn() },
+    savAction: { findMany: vi.fn() },
   },
   cacheFile: { value: {} as Record<string, any> },
   orderByName: vi.fn(),
@@ -34,6 +35,7 @@ beforeEach(() => {
   prismaMock.orderMatch.findMany.mockResolvedValue([]);
   prismaMock.orderMatch.findFirst.mockResolvedValue(null);
   prismaMock.marketplaceReturn.findMany.mockResolvedValue([]);
+  prismaMock.savAction.findMany.mockResolvedValue([]);
   prismaMock.shopifySyncState.findMany.mockResolvedValue([{ product: { urlKey: "nike-zoom-vomero-roam" } }]);
   prismaMock.shopifyOrder.findMany.mockResolvedValue([
     { shopifyOrderId: "gid://shopify/Order/9", orderName: "#9001", createdAt: new Date("2026-12-20T10:00:00Z"), netSalesChf: 150, financialStatus: "PAID", refundedAmountChf: 0, totalSalesChf: 150 },
@@ -88,5 +90,20 @@ describe("buildShopifyJobs and orders delivered abroad", () => {
   it("a run started on that order by hand buys it", async () => {
     expect(await build(new Set(["#9001"]))).toHaveLength(1);
     expect(graphql).not.toHaveBeenCalled();
+  });
+});
+
+describe("a line the SAV cancelled and refunded", () => {
+  it("is never bought, even while the cached order still lists it", async () => {
+    graphql.mockResolvedValue(address("CH"));
+    expect(await build()).toHaveLength(1);
+    prismaMock.savAction.findMany.mockResolvedValue([{ lineId: "1" }]);
+    expect(await build()).toEqual([]);
+    expect(prismaMock.savAction.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { action: "CANCEL", status: "DONE", orderName: { in: ["#9001"] } } }));
+  });
+  it("leaves the other lines of the order to be bought", async () => {
+    graphql.mockResolvedValue(address("CH"));
+    prismaMock.savAction.findMany.mockResolvedValue([{ lineId: "2" }]);
+    expect(await build()).toHaveLength(1);
   });
 });

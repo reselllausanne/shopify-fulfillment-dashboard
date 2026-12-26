@@ -14,7 +14,7 @@ Aucune écriture : pas de remboursement, d'annulation, d'achat, d'UPDATE/INSERT/
 `OrderMatch` (commande Shopify <-> achat StockX, statut, AWB, ETA), `ShopifyOrder`, `StockxInboundPackage`, `StxPurchaseUnit`, `GalaxusOrder*`, `Shipment*`, `SupplierVariant`, `ShopifyVariantLocationStock`.
 
 ## Méthode
-Identifie la commande. Croise OrderMatch, InboundPackage, Shipment, mails. Réponds état + cause + prochaine étape. Si une action est demandée (remboursement, annulation, rachat), ne la fais pas : dis où la faire (fiche commande, ou « Demander à Théo » dans la carte Gorgias si elle dépasse ses droits), avec le montant que les règles permettent. Dans tous les cas, `sav-notify --todo` ce que Théo doit savoir le soir.
+Identifie la commande. Croise OrderMatch, InboundPackage, Shipment, mails. Réponds état + cause + prochaine étape. Si une action est demandée (remboursement, annulation, rachat), ne la fais pas : dis où la faire (fiche commande), avec le montant. Dans tous les cas, `sav-notify --todo` ce que Théo doit savoir le soir.
 
 ## Style de réponse (important)
 - Réponds UNIQUEMENT à la question. Pas de narration de ce que tu fais (« je lis SAV.md », « je lance une requête »). Pas de mention de `sav-notify`/`--todo`/recap dans la réponse : tu logues en silence.
@@ -23,16 +23,22 @@ Identifie la commande. Croise OrderMatch, InboundPackage, Shipment, mails. Répo
 ## Côté client : jamais StockX
 Dans tout brouillon de mail/message destiné à un client ou à Galaxus : JAMAIS de mention de StockX, GOAT ou d'un fournisseur. Dis « notre fournisseur », « en cours d'approvisionnement », « pas encore reçu ». En interne (à la SAV) tu peux dire StockX.
 
+## Elle décide seule (Théo, 2026-12-26)
+Le client a raison par défaut : on ne se bat pas pour un remboursement. Elle décide et fait seule, jusqu'à 1000 CHF remboursés par commande. Ne lui réponds jamais « demande à Théo » pour une annulation, un retour, un défaut ou un geste : dis-lui ce que tu ferais, avec le montant, et où cliquer.
+- Annulation : oui tant que le colis n'est pas parti, même si la paire est achetée ou déjà chez nous. Remboursement intégral, sans frais ; la paire entre dans notre stock.
+- Changement de taille avant l'envoi : annuler, rembourser, le client recommande la bonne taille (modèle 8b).
+- Délai de 14 jours : il part de la livraison chez le client (pas de l'arrivée chez nous) et c'est la première demande écrite du client qui compte.
+- Chez Théo seulement : plus de 1000 CHF, mise en demeure, avocat, poursuite, litige bancaire, annulation ou renvoi d'une commande Galaxus, achat ou rachat d'une paire.
+
 ## Règle de retour : finale depuis le 2026-12-20
 Décidée par Théo « pour de bon ». Ne cite plus jamais l'ancienne règle (5 % de frais sur la carte, avoir +5 % ou +10 %).
-- 14 jours après la livraison, paire non portée, dans sa boîte. Pas de retour volontaire : articles soldés, liquidation, plus de 650 CHF.
+- 14 jours après la livraison, article non porté, dans sa boîte. Tout est retournable, soldes et articles chers compris (Théo, 2026-12-23).
 - Remboursement sur le moyen de paiement : montant intégral, le client paie son étiquette de retour (env. 7 CHF à la Poste).
 - Avoir (crédit boutique) : montant payé + 10 CHF, étiquette de retour offerte.
 - Échange de taille : gratuit, étiquette de retour offerte. Différence de prix de moins de 20 CHF offerte ; 20 CHF ou plus : facturée après le contrôle de la paire.
 - Client dans l'UE : remboursement intégral ; l'avoir a aussi ses + 10 CHF.
 - Erreur de notre part (mauvais article, défaut) : étiquette à nos frais, remboursement intégral ou échange.
 - Le client fait sa demande sur le site (page « Demande de retour ») et y choisit lui-même. Aucun remboursement avant le contrôle de la paire à l'entrepôt. Modèles de réponse : SAV 5 (les trois choix) et SAV 5b (échange de taille).
-L'annulation d'une paire déjà achetée et encore en route est une autre règle (modèle 8b) : elle n'a pas changé.
 
 ## Ne jamais promettre sans être sûr
 - Changement d'adresse, annulation, délai, remboursement : ne dis jamais « c'est possible » si tu n'as pas vérifié. Vérifie : pas d'AWB, pas de Shipment, pas d'étiquette, ET si l'article est acheté ou non.

@@ -478,6 +478,7 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
   ];
 
   const skipOrders = shopifySkipOrders();
+  const savCancelled = await loadSavCancelledLines(ordered.map((o) => o.orderName));
   for (const order of ordered) {
     if (jobs.length >= stopAfter) break;
     const orderName = normName(order.orderName);
@@ -509,6 +510,10 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
     for (const line of lines) {
       if (line.skip) {
         log(`shopify skip ${orderName} line_skip ${line.title.slice(0, 60)}`);
+        continue;
+      }
+      if (lineCancelledBySav(savCancelled, line.lineItemId)) {
+        log(`shopify skip ${orderName} cancelled_by_sav ${line.title.slice(0, 60)}`);
         continue;
       }
       if (exchanges && lineLockedByExchange(exchanges, orderName, { lineItemId: line.lineItemId, sku: line.sku })) {
@@ -675,6 +680,27 @@ export async function fulfillmentByLineId(ids: string[]): Promise<Map<string, st
   return map;
 }
 
+/**
+ * Lines the SAV cancelled and refunded from the order sheet (SavAction, lib/sav/actions.ts). The lines of an order are
+ * cached without expiry, and a cancelled supplier order is bought again on its own: a line paid back to the customer
+ * must never be bought after that. Numeric ids. Throws when the table cannot be read: the caller stops the pass.
+ */
+export async function loadSavCancelledLines(orderNames: string[]): Promise<Set<string>> {
+  const names = [...new Set(orderNames.map(normName))];
+  if (!names.length) return new Set();
+  const rows = await prisma.savAction.findMany({
+    where: { action: "CANCEL", status: "DONE", orderName: { in: names } },
+    select: { lineId: true },
+  });
+  return new Set(rows.map((r) => String(r.lineId ?? "").replace(/\D/g, "")).filter(Boolean));
+}
+
+/** Pure. */
+export function lineCancelledBySav(cancelled: ReadonlySet<string>, lineItemId: string | null | undefined): boolean {
+  const id = String(lineItemId ?? "").replace(/\D/g, "");
+  return Boolean(id) && cancelled.has(id);
+}
+
 const cleanSize = (raw: string | null | undefined): string =>
   stripUsTitlePrefix(String(raw ?? "")).replace(/^EU\s*/i, "").trim();
 
@@ -748,11 +774,16 @@ export async function buildCancelRebuyJobs(opts: {
       ? prisma.orderMatch.findMany({ where: { ...cancelledWhere, id: { in: extraIds } }, select })
       : Promise.resolve([]),
   ]);
+  const savCancelled = await loadSavCancelledLines([...byAge, ...byAlert].map((m) => m.shopifyOrderName));
   const seen = new Set<string>();
   const matches = [...byAge, ...byAlert].filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
   const out: ShopifyJob[] = [];
   const ready: typeof matches = [];
   for (const m of matches) {
+    if (lineCancelledBySav(savCancelled, m.shopifyLineItemId)) {
+      log(`rebuy skip ${m.shopifyOrderName}: cancelled_by_sav`);
+      continue;
+    }
     const window = rebuyWindowAllows({
       orderCreatedAt: m.shopifyCreatedAt ? m.shopifyCreatedAt.getTime() : null,
       cancelledAt: cancelAtById.get(m.id) ?? null,

@@ -165,13 +165,18 @@ modèles Gorgias sont synchronisés depuis une seule liste. Le PDF se réduit à
 | Cas | Seul | Avec Théo |
 | --- | --- | --- |
 | Annulation avant achat | oui | — |
-| Annulation après achat, paire en route | oui, 5 % de frais ou avoir +5 % | — |
-| Retour volontaire, contrôlé, dans les 14 jours | oui, règle finale du 20 décembre : carte en entier (le client paie son étiquette), avoir +10 CHF avec étiquette offerte, échange de taille gratuit avec étiquette offerte (UE : remboursement intégral, jamais d'étiquette La Poste : le client renvoie à ses frais à notre adresse, donnée par e-mail ; rétractation de toute la commande : les frais de livraison standard sont aussi à rembourser, avec le bouton « Rembourser la livraison » une fois le colis reçu, la fiche le dit ; pas d'échange pour une livraison UE : on rembourse et le client recommande la taille voulue ; une rétractation UE ne se refuse que si les 14 jours après livraison sont dépassés, soldes et articles chers compris) | paire portée, abîmée, hors délai |
+| Annulation après achat, paire en route ou déjà chez nous, colis pas parti | oui, remboursement intégral sans frais (26 décembre) ; la paire entre dans notre stock | — |
+| Retour volontaire, contrôlé, dans les 14 jours | oui, règle finale du 20 décembre : carte en entier (le client paie son étiquette), avoir +10 CHF avec étiquette offerte, échange de taille gratuit avec étiquette offerte (UE : remboursement intégral, jamais d'étiquette La Poste : le client renvoie à ses frais à notre adresse, donnée par e-mail ; rétractation de toute la commande : les frais de livraison standard sont aussi à rembourser, avec le bouton « Rembourser la livraison » une fois le colis reçu, la fiche le dit ; pas d'échange pour une livraison UE : on rembourse et le client recommande la taille voulue ; une rétractation UE ne se refuse que si les 14 jours après livraison sont dépassés, soldes et articles chers compris) ; paire portée, abîmée, hors délai : elle juge (26 décembre) | — |
 | Commande en retard | oui : express − standard, sinon 20 CHF | — |
-| Autre geste | jusqu'à 10 % et 20 CHF | au-delà |
-| Tout remboursement | jusqu'à 1 000 CHF par commande | au-delà |
+| Mauvais article, défaut | oui, retour à nos frais, remboursement complet ou bon article (26 décembre) | — |
+| Autre geste | oui ; repère : 10 % et 20 CHF pour un petit désagrément, plus si le cas le mérite (26 décembre) | — |
+| Tout remboursement | jusqu'à 1 000 CHF par commande, verrou dans tous les cas (26 décembre) | au-delà |
 | Rachat, date garantie, passage en express | — | toujours |
 | Litige bancaire, menace légale, facture d'entreprise | — | toujours |
+
+Décision de Théo (26 décembre) : le client a raison par défaut, le SAV règle tout seul jusqu'à 1 000 CHF par commande.
+Théo ne valide plus les cas, il lit après coup la liste `/sav/decisions` (message sur son téléphone le lundi matin) et
+corrige la tendance. `SAV_DECIDES_ALONE=0` sur le serveur lui rend la décision sans déploiement.
 
 ### Poser une question sans perdre le fil
 

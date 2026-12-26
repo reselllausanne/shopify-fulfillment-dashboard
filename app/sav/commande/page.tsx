@@ -638,13 +638,15 @@ function OrderCard({ file, actionsEnabled, decidesAlone, openReturnId, onChanged
           {shown.map((d) => {
             const req = requestFor(d);
             // « Accord de Théo » cases: the SAV decides them herself (decision of 2026-12-17), unless Théo refused this very one.
-            const allowed = d.verdict === "OK" || (d.verdict === "ASK" && (req?.status === "APPROVED" || (decidesAlone && req?.status !== "REFUSED")));
+            // Settled as possible for her (settledBySav): a refusal of Théo on this very case still holds; a gesture is another amount each time.
+            const refused = req?.status === "REFUSED" && d.action !== "GESTURE";
+            const allowed = (d.verdict === "OK" && !refused) || (d.verdict === "ASK" && (req?.status === "APPROVED" || (decidesAlone && req?.status !== "REFUSED")));
             return (
               <li key={`${d.action}:${d.lineId ?? "order"}`} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
                 <div className="flex flex-wrap items-center gap-2">
                   {d.verdict === "ASK" && req?.status === "APPROVED" ? (
                     <Chip tone="green">Accordé par Théo</Chip>
-                  ) : d.verdict === "ASK" && req?.status === "REFUSED" ? (
+                  ) : d.verdict !== "NO" && refused ? (
                     <Chip tone="red">Refusé par Théo</Chip>
                   ) : d.verdict === "ASK" && decidesAlone ? (
                     <Chip tone="amber">À toi de décider</Chip>
@@ -662,7 +664,7 @@ function OrderCard({ file, actionsEnabled, decidesAlone, openReturnId, onChanged
                     ))}
                   </ol>
                 ) : null}
-                {req && d.verdict === "ASK" ? (
+                {req && (d.verdict === "ASK" || refused) ? (
                   <div className="mt-2">
                     <RequestLine item={req} currency={order.currency} />
                   </div>

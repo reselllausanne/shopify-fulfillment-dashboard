@@ -5,6 +5,7 @@ const { prismaMock, cacheFile, orderByName, verdicts } = vi.hoisted(() => ({
     shopifyOrder: { findMany: vi.fn() },
     orderMatch: { findMany: vi.fn(), findFirst: vi.fn() },
     marketplaceReturn: { findMany: vi.fn() },
+    savAction: { findMany: vi.fn(async () => []) },
   },
   cacheFile: { value: {} as Record<string, unknown> },
   orderByName: vi.fn(),
