@@ -208,6 +208,7 @@ const REASON_FR: Record<string, string> = {
   size_grid: "Taille absente de la grille StockX",
   slug: "Produit introuvable sur StockX",
   slug_unresolved: "Produit introuvable sur StockX",
+  size_conflict: "Taille du code-barres différente de la taille vendue",
   prebuy_dedupe: "Achat possible déjà fait, non lié",
   inflight_possible_buy: "Achat possible non lié : vérifier le compte StockX",
   paid_no_number: "Payé sans numéro de commande",
