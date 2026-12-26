@@ -1,5 +1,6 @@
-import { findVariantBySku } from "@/shopify/catalog/graphql";
-import { getShopifyVariantDetail } from "@/shopify/restock/shopifyRestockInventory";
+import { searchProductVariants } from "@/shopify/catalog/graphql";
+import { normalizeSizeTitle } from "@/shopify/restock/shopifyExistingProduct";
+import { getShopifyVariantDetail, type ShopifyVariantDetail } from "@/shopify/restock/shopifyRestockInventory";
 
 /**
  * The pairs of a received Shopify return, as the warehouse needs them to take them back in stock: barcode, name,
@@ -29,6 +30,31 @@ export function styleCodeFromSku(sku: string | null, sizeLabel: string | null): 
   return null;
 }
 
+/**
+ * The variant of a returned line. A SKU is not always one size: some pages carry the model code alone on every size
+ * (A01FW702-BLK, 2026-12-17 #7822: a 43 came back and was taken in, then sold, as a 36). The size of the line decides,
+ * and when it does not point to one barcode the desk scans the box: never a guess.
+ */
+async function findReturnedVariant(sku: string, size: string | null): Promise<{ detail: ShopifyVariantDetail | null; problem: string | null }> {
+  const rows = await searchProductVariants(`sku:"${sku.replace(/"/g, '\\"')}"`, 100);
+  const same = rows.filter((r) => String(r.sku ?? "").trim().toLowerCase() === sku.toLowerCase());
+  const details = (await Promise.all(same.map((r) => getShopifyVariantDetail(r.variantId)))).filter((d): d is ShopifyVariantDetail => Boolean(d));
+  if (!details.length) return { detail: null, problem: "Article introuvable sur Shopify" };
+  const wanted = size ? normalizeSizeTitle(size) : null;
+  if (details.length === 1) {
+    const found = normalizeSizeTitle(details[0].variantTitle);
+    // Only numbers are compared here: « OS » and « One Size » are the same article.
+    if (wanted && /^\d/.test(wanted) && /^\d/.test(found) && wanted !== found) {
+      return { detail: null, problem: `Taille ${size} au dossier, ${details[0].variantTitle} sur Shopify` };
+    }
+    return { detail: details[0], problem: null };
+  }
+  const matching = wanted ? details.filter((d) => normalizeSizeTitle(d.variantTitle) === wanted) : [];
+  const barcodes = new Set(matching.map((d) => String(d.barcode ?? "").replace(/\D/g, "").replace(/^0+/, "")));
+  if (!matching.length || barcodes.size > 1) return { detail: null, problem: `Taille ${size ?? "inconnue"} : plusieurs articles ont ce SKU sur Shopify` };
+  return { detail: matching[0], problem: null };
+}
+
 export async function resolveReturnPairs(lineItems: unknown[]): Promise<ReturnPair[]> {
   const pairs: ReturnPair[] = [];
   for (const [i, raw] of (Array.isArray(lineItems) ? lineItems : []).entries()) {
@@ -43,10 +69,9 @@ export async function resolveReturnPairs(lineItems: unknown[]): Promise<ReturnPa
       problem = "Ligne sans SKU";
     } else {
       try {
-        const variant = await findVariantBySku(sku);
-        const detail = variant ? await getShopifyVariantDetail(variant.variantId) : null;
+        const { detail, problem: why } = await findReturnedVariant(sku, sizeLabel);
         if (!detail) {
-          problem = "Article introuvable sur Shopify";
+          problem = why;
         } else {
           gtin = String(detail.barcode ?? "").replace(/\D/g, "") || null;
           name = detail.productTitle?.trim() || name;
