@@ -16,7 +16,7 @@ vi.mock("@/lib/sav/tasks", () => ({ closeReturnTasksForFile: (...a: any[]) => mo
 vi.mock("@/shopify/returns/label", () => ({ generateShopifyReturnLabel: (...a: any[]) => mockLabel(...a), frankingLicenseForLabelMode: () => "LIC-STANDARD" }));
 vi.mock("@/app/lib/mailer", () => ({ getMailer: () => ({ sendRawEmail: (...a: any[]) => mockSend(...a) }) }));
 
-import { cancelExchangePart, convertReturnToExchange, releaseExchange, sweepExchanges } from "./exchange";
+import { cancelExchangePart, convertReturnToExchange, exchangeOptions, releaseExchange, sweepExchanges } from "./exchange";
 
 const OLD = "gid://shopify/Return/92284518786";
 const NEW = "gid://shopify/Return/99";
@@ -191,6 +191,18 @@ describe("convertReturnToExchange", () => {
     prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow({}, exchangeRaw()));
     await expect(convertReturnToExchange({ fileId: "f1", variantId: VARIANT_39, by: "SAV" })).rejects.toThrow(/déjà un échange/);
     expect(gql).not.toHaveBeenCalled();
+  });
+
+  it("an order delivered in the EU: no exchange (customs again, no Post label from there), nothing is touched on the shop", async () => {
+    const base = shopReturn();
+    const euReturn = shopReturn({ order: { ...(base.order as Record<string, unknown>), shippingAddress: { countryCodeV2: "DE" } } });
+    shop({ ret: euReturn });
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow()).mockResolvedValueOnce(fileRow());
+    await expect(exchangeOptions("f1")).rejects.toThrow(/livrée dans l'UE/);
+    await expect(convertReturnToExchange({ fileId: "f1", variantId: VARIANT_39, by: "SAV" })).rejects.toThrow(/livrée dans l'UE/);
+    expect(called("returnCancel")).toHaveLength(0);
+    expect(called("returnCreate")).toHaveLength(0);
+    expect(mockLabel).not.toHaveBeenCalled();
   });
 
   it("the new return does not open: says loudly the old one is cancelled", async () => {

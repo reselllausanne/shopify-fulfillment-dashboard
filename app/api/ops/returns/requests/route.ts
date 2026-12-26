@@ -42,7 +42,8 @@ export async function GET(req: NextRequest) {
  * Post return label, the customer pays at the counter; store credit, defect or wrong item: our prepaid label. The
  * customer gets our mail for his case (lib/sav/returnMail.ts). `labelMode` overrides the default label. An order
  * delivered in the EU never gets a label: the mail gives our return address.
- * decline: Shopify refuses the request and e-mails the customer the note.
+ * decline: Shopify refuses the request and e-mails the customer the note. An EU withdrawal (delivered in the EU,
+ * the customer's own will) is a legal right: it is only refused when the 14 days after delivery are over.
  */
 export async function POST(req: NextRequest) {
   if (!(await allowed(req))) return NextResponse.json({ ok: false, message: "Réservé au SAV" }, { status: 403 });

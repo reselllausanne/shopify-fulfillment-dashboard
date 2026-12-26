@@ -25,6 +25,9 @@ export function toPublicReturnsErrorMessage(
   if (error.code === "ITEM_NOT_RETURNABLE") {
     return "This line is not eligible for an exchange on this order.";
   }
+  if (error.code === "EU_EXCHANGE_UNAVAILABLE") {
+    return "Exchanges are not available for orders delivered in the EU: return the item for a refund, then order the size you want.";
+  }
   if (error.code === "RATE_LIMITED") {
     return error.message || "Too many requests — wait a few seconds and try again.";
   }

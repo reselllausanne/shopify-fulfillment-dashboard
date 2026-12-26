@@ -50,6 +50,7 @@ vi.mock("@/shopify/returns/label", () => ({
 import { generateShopifyReturnLabel } from "@/shopify/returns/label";
 import {
   acceptRequestedShopifyReturn,
+  declineRequestedShopifyReturn,
   listRequestedShopifyReturns,
   syncShopifyReturnsFromAdmin,
 } from "../requestedReturns";
@@ -603,6 +604,35 @@ describe("requestedReturns", () => {
         "#CH": { euDelivery: false, defaultLabelMode: "standard_license" },
         "#null": { euDelivery: false, defaultLabelMode: "standard_license" },
       });
+      // A voluntary return from the EU is a withdrawal: the SAV is told it is a legal right.
+      expect(Object.fromEntries(returns.map((r) => [r.orderName, r.euWithdrawal]))).toEqual({ "#FR": true, "#CH": false, "#null": false });
+    });
+
+    it("an EU withdrawal cannot be refused for a reason of the shop: only because the 14 days are over", async () => {
+      const decline = async (handle: string, reason: "OTHER" | "FINAL_SALE" | "RETURN_PERIOD_ENDED", order?: Record<string, unknown>) => {
+        mockShopifyGraphQL.mockReset();
+        mockShopifyGraphQL.mockImplementation(async (query: string) => {
+          if (query.includes("query ReturnDetailForAccept")) return detail(handle, "", order);
+          if (query.includes("mutation ReturnDeclineRequest")) return { data: { returnDeclineRequest: { return: { id: "gid://shopify/Return/88", name: "#6300-R1", status: "DECLINED" }, userErrors: [] } } };
+          return { data: {} };
+        });
+        const sentToShopify = () => mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("mutation ReturnDeclineRequest"));
+        try {
+          const r = await declineRequestedShopifyReturn("gid://shopify/Return/88", { reason, note: "non" });
+          return { status: r.status, sentToShopify: sentToShopify() };
+        } catch (err) {
+          return { code: (err as { code?: string }).code, sentToShopify: sentToShopify() };
+        }
+      };
+      // The customer's own will, delivered in the EU: the shop's reasons do not hold, nothing reaches Shopify.
+      expect(await decline("size-too-small", "OTHER")).toEqual({ code: "EU_WITHDRAWAL_NOT_REFUSABLE", sentToShopify: false });
+      expect(await decline("unwanted", "FINAL_SALE")).toEqual({ code: "EU_WITHDRAWAL_NOT_REFUSABLE", sentToShopify: false });
+      // The 14 days after delivery are over: the one ground left.
+      expect(await decline("size-too-small", "RETURN_PERIOD_ENDED")).toEqual({ status: "DECLINED", sentToShopify: true });
+      // A defect claim is not a withdrawal: the SAV still decides.
+      expect(await decline("defective", "OTHER")).toEqual({ status: "DECLINED", sentToShopify: true });
+      // Delivered in Switzerland: nothing changes.
+      expect(await decline("size-too-small", "OTHER", { shippingAddress: { countryCodeV2: "CH" } })).toEqual({ status: "DECLINED", sentToShopify: true });
     });
   });
 

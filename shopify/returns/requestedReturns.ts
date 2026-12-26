@@ -12,7 +12,7 @@ import {
 import { frankingLicenseForLabelMode, generateShopifyReturnLabel } from "@/shopify/returns/label";
 import { buildReturnAcceptedMail, returnMailCase, returnMailReady, sendReturnMail } from "@/lib/sav/returnMail";
 import { mailLanguageFromLocale, mailLanguageFromEmailDomain } from "@/app/lib/mailer/language";
-import { RETURN_FEE_POLICY, isEuCountry } from "@/lib/sav/returnFees";
+import { RETURN_FEE_POLICY, isEuCountry, isEuWithdrawal } from "@/lib/sav/returnFees";
 import {
   fetchShopifyReturnLineItems,
   mergeReturnLineItemsForStorage,
@@ -57,6 +57,11 @@ export type RequestedShopifyReturn = {
   defaultLabelMode: ReturnLabelMode;
   /** Delivered in the EU: never a Post label (it only works from Switzerland and Liechtenstein), whatever is chosen. */
   euDelivery: boolean;
+  /**
+   * An EU withdrawal (delivered in the EU, sent back of the customer's own will): a legal right for 14 days after
+   * delivery. The SAV can only refuse it because that period is over (see declineRequestedShopifyReturn).
+   */
+  euWithdrawal: boolean;
 };
 
 type AcceptRequestedResult = {
@@ -513,7 +518,13 @@ function buildRequestedReturn(
     refundChoice: refundChoiceOfLines(lineItems),
     defaultLabelMode: euDelivery ? "none" : defaultLabelModeOfLines(lineItems),
     euDelivery,
+    euWithdrawal: isEuWithdrawalRequest(orderNode.shippingAddress?.countryCodeV2, lineItems),
   };
+}
+
+/** A requested return that is an EU withdrawal: delivered in the EU and every line sent back of the customer's own will. */
+function isEuWithdrawalRequest(countryCode: string | null | undefined, lineItems: RequestedShopifyReturnLine[]): boolean {
+  return isEuWithdrawal({ countryCode, reasonCodes: lineItems.map((line) => line.returnReason ?? line.returnReasonLabel) });
 }
 
 function hasReverseFulfillment(returnNode: any): boolean {
@@ -1317,6 +1328,28 @@ export async function declineRequestedShopifyReturn(
   const id = String(returnId || "").trim();
   if (!id) throw new ShopifyReturnRequestError("VALIDATION_ERROR", "Missing returnId", 400);
   const note = String(options.note ?? "").trim().slice(0, 500);
+
+  // An EU withdrawal is a legal right for 14 days after delivery (Directive 2011/83/EU, art. 9): the shop cannot
+  // refuse it because the article was on sale, dear, or for any reason of its own. The only ground left is that the
+  // period is over. The state of the article is judged at the warehouse check, not here.
+  if (options.reason !== "RETURN_PERIOD_ENDED") {
+    const detail = await shopifyGraphQL<{ return?: any }>(RETURN_DETAIL_FOR_ACCEPT_QUERY, { id });
+    if (detail.errors?.length) {
+      throw new ShopifyReturnRequestError("SERVER_ERROR", "Failed to load return details", 502, detail.errors);
+    }
+    const lines: RequestedShopifyReturnLine[] =
+      detail.data?.return?.returnLineItems?.edges
+        ?.map((edge: any) => mapReturnLine(edge?.node))
+        .filter((line: RequestedShopifyReturnLine) => Boolean(line.id)) ?? [];
+    if (isEuWithdrawalRequest(detail.data?.return?.order?.shippingAddress?.countryCodeV2, lines)) {
+      throw new ShopifyReturnRequestError(
+        "EU_WITHDRAWAL_NOT_REFUSABLE",
+        "Rétractation UE : le client a 14 jours après la livraison pour se rétracter, sans motif. Ce retour ne peut être refusé que si ce délai est dépassé (motif « Délai de retour dépassé »). Acceptez-le : l'état de l'article se contrôle à l'arrivée du colis.",
+        409
+      );
+    }
+  }
+
   const result = await shopifyGraphQL<{
     returnDeclineRequest: {
       return?: { id: string; name: string; status: string } | null;
