@@ -183,6 +183,8 @@ export function ScanInput({
   onEscape,
   placeholder = "Code scanné",
   right,
+  onTyping,
+  clearKey,
 }: {
   /** What must be scanned next, in big letters. */
   prompt: string;
@@ -194,10 +196,23 @@ export function ScanInput({
   onEscape?: () => void;
   placeholder?: string;
   right?: ReactNode;
+  /** The text as it is typed (empty again once sent or cleared): for a search that answers while typing. */
+  onTyping?: (value: string) => void;
+  /** Changing it empties the field (a search result was chosen). */
+  clearKey?: number;
 }) {
   const { muted, setMuted } = useWarehouse();
   const ref = useRef<HTMLInputElement>(null);
-  const [value, setValue] = useState("");
+  const [value, setValueState] = useState("");
+  const typingRef = useRef(onTyping);
+  typingRef.current = onTyping;
+  const setValue = useCallback((v: string) => {
+    setValueState(v);
+    typingRef.current?.(v);
+  }, []);
+  useEffect(() => {
+    if (clearKey !== undefined) setValue("");
+  }, [clearKey, setValue]);
   const [softKeyboard, setSoftKeyboard] = useState(true);
   const emptyEnterRef = useRef(onEmptyEnter);
   emptyEnterRef.current = onEmptyEnter;
