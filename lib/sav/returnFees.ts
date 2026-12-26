@@ -71,9 +71,12 @@ export function isEuWithdrawal(input: { countryCode: string | null | undefined; 
  * The fee policy of one return file (2026-12-17):
  * - a voluntary return: the rule as it stands (card in full, store credit +10 CHF, EU in full);
  * - a defect or a wrong article (our fault): no fee on the card, the store credit bonus stays (the customer's choice);
- * - a parcel that came back undelivered (no Shopify return behind it): what was paid, in full, no fee and no bonus.
+ * - a parcel that came back undelivered (no Shopify return behind it): what was paid, in full, no fee and no bonus;
+ * - store credit opened by the SAV without the bonus (Théo, 2026-12-26): a customer who changes size or model and
+ *   chooses it himself on the shop gets what he paid, the CHF 10 are not there to win him over.
  */
-export function feePolicyFor(file: { reasonCode: string | null | undefined; undeliverable?: boolean | null }, policy: ReturnFeePolicy = RETURN_FEE_POLICY): ReturnFeePolicy {
+export function feePolicyFor(file: { reasonCode: string | null | undefined; undeliverable?: boolean | null; creditBonus?: boolean | null }, policy: ReturnFeePolicy = RETURN_FEE_POLICY): ReturnFeePolicy {
+  if (file.creditBonus === false) return feePolicyFor({ ...file, creditBonus: null }, { ...policy, storeCreditBonusPercent: 0, storeCreditBonusFlat: 0 });
   if (file.undeliverable) return { ...policy, cardFeePercent: 0, storeCreditBonusPercent: 0, storeCreditBonusFlat: 0 };
   if (!isVoluntaryReturnReason(file.reasonCode)) return { ...policy, cardFeePercent: 0 };
   return policy;

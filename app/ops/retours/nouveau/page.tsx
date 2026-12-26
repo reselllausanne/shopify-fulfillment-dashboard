@@ -6,11 +6,11 @@ import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   Check,
   CircleCheck,
   Download,
-  Info,
   Loader2,
   Mail,
   ScanLine,
@@ -27,15 +27,18 @@ import { Input, Textarea } from "@/components/ui/input";
 import { Checkbox, Label, RadioCard, RadioGroup, Segmented } from "@/components/ui/misc";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { isEuCountry } from "@/shopify/returns/restockingFee";
+import { exchangeSplit } from "@/shopify/returns/exchangeOffer";
 import { chf } from "../../_lib/format";
 import { REFUND_POLICY } from "../../_lib/vocabulary";
 import { PageBody, TopBar } from "../../_components/parts";
+import { ModelPicker, SizePicker, deltaWords, type Replacement } from "./ReplacementPicker";
 
-const STEPS = ["Commande", "Articles", "Conditions", "Confirmer"];
+const STEPS = ["Commande", "Articles", "Solution", "Confirmer"];
 
 const REASONS = [
-  { value: "SIZE_CHANGE", label: "Taille ne va pas" },
-  { value: "CHANGE_OF_MIND", label: "Rétractation" },
+  { value: "SIZE_CHANGE", label: "Changement de taille" },
+  { value: "STYLE", label: "Changement de modèle" },
+  { value: "CHANGE_OF_MIND", label: "Ne veut plus l'article" },
   { value: "DEFECTIVE_ITEM", label: "Défaut" },
   { value: "WRONG_ITEM_RECEIVED", label: "Mauvais article reçu" },
   { value: "NON_CONFORMITY", label: "Ne correspond pas à l'annonce" },
@@ -46,6 +49,16 @@ const OUR_FAULT = new Set(["DEFECTIVE_ITEM", "WRONG_ITEM_RECEIVED", "NON_CONFORM
 const reasonLabel = (v: string) => REASONS.find((r) => r.value === v)?.label ?? v;
 
 type LabelMode = "return_license" | "standard_license" | "none";
+const EXISTING_WORD: Record<string, string> = {
+  pending_receipt: "en attente du colis",
+  inspecting: "en contrôle",
+  inspected: "contrôlé, à rembourser",
+  refunding: "remboursement en cours",
+  completed: "terminé",
+  rejected: "refusé",
+  failed: "en erreur",
+};
+
 const LABEL_MODES: Record<LabelMode, { title: string; short: string; description: string }> = {
   return_license: {
     title: "Étiquette La Poste, à payer par le client",
@@ -64,38 +77,52 @@ const LABEL_MODES: Record<LabelMode, { title: string; short: string; description
   },
 };
 
-type CustomerChoice = "card" | "store_credit" | "exchange";
-const CHOICES: Record<CustomerChoice, { title: string; description: string; label: LabelMode }> = {
-  card: {
-    title: "Remboursement sur carte / TWINT / facture",
-    description: "Prix remboursé en entier après contrôle du colis. Le client paie l'envoi du retour.",
-    label: "return_license",
+type CustomerChoice = "exchange_size" | "exchange_model" | "store_credit" | "card";
+const CHOICES: Record<CustomerChoice, { title: string; description: string; label: LabelMode; exchange?: boolean }> = {
+  exchange_size: {
+    title: "Échange de taille",
+    description: "Même article, autre taille. Étiquette prépayée. L'achat part tout seul une fois la paire revenue et contrôlée.",
+    label: "standard_license",
+    exchange: true,
+  },
+  exchange_model: {
+    title: "Échange contre un autre modèle",
+    description: "Un autre article du site. Étiquette prépayée. L'achat part tout seul une fois la paire revenue et contrôlée.",
+    label: "standard_license",
+    exchange: true,
   },
   store_credit: {
-    title: "Avoir (bon d'achat)",
-    description: "Prix + bonus en avoir après contrôle du colis. Étiquette prépayée.",
+    title: "Avoir",
+    description: "Le client choisit lui-même sur le site. Étiquette prépayée.",
     label: "standard_license",
   },
-  exchange: {
-    title: "Échange de taille",
-    description: "Étiquette prépayée. Une fois le retour ouvert, choisir la nouvelle taille sur sa fiche (bouton Échange).",
-    label: "standard_license",
+  card: {
+    title: "Remboursement",
+    description: "Prix remboursé en entier sur le moyen de paiement, après contrôle. Le client paie l'envoi du retour.",
+    label: "return_license",
   },
 };
-
-type FeeChoice = "default" | "none" | "custom";
+const CHOICE_ORDER: CustomerChoice[] = ["exchange_size", "exchange_model", "store_credit", "card"];
+/** What the reason calls for: the next step opens on it. */
+const CHOICE_FOR_REASON: Record<string, CustomerChoice> = { SIZE_CHANGE: "exchange_size", STYLE: "exchange_model" };
+/** Changing size or model: the customer comes back anyway, no CHF 10 on top of his store credit (Théo, 2026-12-26). */
+const NO_BONUS_REASONS = new Set(["SIZE_CHANGE", "STYLE"]);
 
 type ReturnableItem = {
   fulfillmentLineItemId: string;
   lineItemId: string;
   sku: string | null;
   title: string;
+  variantId: string | null;
+  variantLabel: string | null;
+  imageUrl: string | null;
   quantity: number;
   unitAmount: number | null;
   currencyCode: string | null;
 };
+const sizeOf = (it: ReturnableItem) => (it.variantLabel ?? "").replace(/^(taille|size)\s*:\s*/i, "").trim() || null;
 
-type ExistingReturn = { externalReturnId: string; productTitle: string | null; localStatus: string | null; createdAt: string };
+type ExistingReturn = { externalReturnId: string; productTitle: string | null; localStatus: string | null; createdAt: string; undeliverable?: boolean };
 
 type Lookup = {
   orderId: string;
@@ -104,8 +131,6 @@ type Lookup = {
   existingReturns?: ExistingReturn[];
   /** Delivery country of the order, when Shopify has it. */
   countryCode?: string | null;
-  /** Fee the server applies when none is chosen: the shop rule (env override wins), none in the EU. */
-  defaultRestockingFeePercent?: number;
 };
 
 type Created = {
@@ -166,19 +191,30 @@ function NewReturn() {
 
   const [picked, setPicked] = React.useState<Record<string, number>>({});
   const [reasons, setReasons] = React.useState<Record<string, string>>({});
-  const [fee, setFee] = React.useState<FeeChoice>("default");
-  const [customFee, setCustomFee] = React.useState("");
   const [labelMode, setLabelMode] = React.useState<LabelMode>("return_license");
   const [choice, setChoiceState] = React.useState<CustomerChoice>("card");
+  const [bonus, setBonus] = React.useState(true);
+  /** Exchange: what each article is replaced with. */
+  const [replacements, setReplacements] = React.useState<Record<string, Replacement>>({});
+  /** Exchange of size asked, size not said yet: chosen later on the return file. */
+  const [sizeUnknown, setSizeUnknown] = React.useState(false);
   const labelFor = (c: CustomerChoice, why: Record<string, string>): LabelMode => (Object.values(why).some((r) => OUR_FAULT.has(r)) ? "standard_license" : CHOICES[c].label);
   const setChoice = (c: CustomerChoice) => {
     setChoiceState(c);
     setLabelMode(labelFor(c, reasons));
+    setReplacements({});
+    setSizeUnknown(false);
   };
   const setReason = (id: string, value: string) => {
     const next = { ...reasons, [id]: value };
     setReasons(next);
-    setLabelMode(labelFor(choice, next));
+    // The reason opens the solution that goes with it; the SAV can still pick another one.
+    const c = eu ? "card" : (CHOICE_FOR_REASON[value] ?? "card");
+    setChoiceState(c);
+    setLabelMode(labelFor(c, next));
+    setBonus(!Object.values(next).some((r) => NO_BONUS_REASONS.has(r)));
+    setReplacements({});
+    setSizeUnknown(false);
   };
   const [note, setNote] = React.useState("");
 
@@ -217,17 +253,28 @@ function NewReturn() {
   const items = lookup?.items ?? [];
   const selected = items.filter((it) => (picked[it.fulfillmentLineItemId] ?? 0) > 0);
   const eu = isEuCountry(lookup?.countryCode);
-  // The rule for this order as the server applies it (env override, EU in full); the code's rule if it said nothing.
-  const ruleFee = lookup?.defaultRestockingFeePercent ?? (eu ? 0 : REFUND_POLICY.feePct);
-  const feePercent = fee === "default" ? ruleFee : fee === "none" ? 0 : Number(customFee);
-  const feeValid = Number.isFinite(feePercent) && feePercent >= 0 && feePercent <= 100 && (fee !== "custom" || customFee.trim() !== "");
   const gross = selected.reduce((s, it) => s + (it.unitAmount ?? 0) * (picked[it.fulfillmentLineItemId] ?? 0), 0);
-  const feeAmount = Math.round(gross * feePercent) / 100;
+  const exchange = Boolean(CHOICES[choice].exchange);
+  const choices = CHOICE_ORDER.filter((c) => !(eu && CHOICES[c].exchange));
+  const replaced = selected.every((it) => replacements[it.fulfillmentLineItemId]);
+  const later = choice === "exchange_size" && sizeUnknown;
+  /** Exchange: what the customer pays (+) or gets back (−) once the difference rule is applied, article by article. */
+  const split = selected.reduce(
+    (sum, it) => {
+      const r = replacements[it.fulfillmentLineItemId];
+      const qty = picked[it.fulfillmentLineItemId] ?? 1;
+      if (!r || r.price === null || it.unitAmount === null) return sum;
+      const one = exchangeSplit(r.price - it.unitAmount);
+      return { offered: sum.offered + one.offered * qty, due: sum.due + one.due * qty, credit: sum.credit + one.credit * qty };
+    },
+    { offered: 0, due: 0, credit: 0 },
+  );
+  const creditBonus = bonus ? REFUND_POLICY.storeCreditBonusChf : 0;
 
   const canNext =
     (step === 0 && !!lookup && items.length > 0) ||
     (step === 1 && selected.length > 0 && selected.every((it) => reasons[it.fulfillmentLineItemId])) ||
-    (step === 2 && feeValid);
+    (step === 2 && (!exchange || later || replaced));
 
   const submit = async () => {
     if (!lookup || submitting) return;
@@ -240,17 +287,17 @@ function NewReturn() {
         reason: first,
         details: note.trim(),
         labelMode,
-        customerChoice: choice,
-        // Rule chosen: sent empty, the server applies its own rule for this order.
-        restockingFeePercent: fee === "default" ? undefined : feePercent,
+        customerChoice: exchange ? "exchange" : choice,
+        storeCreditBonus: choice !== "store_credit" || bonus,
         items: selected.map((it) => ({
           fulfillmentLineItemId: it.fulfillmentLineItemId,
           quantity: picked[it.fulfillmentLineItemId],
           reason: reasons[it.fulfillmentLineItemId],
+          ...(exchange && !later ? { replacementVariantId: replacements[it.fulfillmentLineItemId]?.variantId } : {}),
         })),
       });
       setCreated(data);
-      toast.success(`Retour ${data.name} ouvert sur Shopify`);
+      toast.success(`${exchange ? "Échange" : "Retour"} ${data.name} ouvert`);
     } catch (e) {
       setSubmitError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -265,7 +312,9 @@ function NewReturn() {
           <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-success/10">
             <CircleCheck className="size-6 text-success" />
           </div>
-          <h1 className="text-lg font-semibold">Retour {created.name} ouvert</h1>
+          <h1 className="text-lg font-semibold">
+            {exchange ? "Échange" : "Retour"} {created.name} ouvert
+          </h1>
           <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
             Commande {lookup.orderName}, {selected.length > 1 ? `${selected.length} articles` : "1 article"}.{" "}
             {labelMode === "none"
@@ -273,7 +322,11 @@ function NewReturn() {
               : labelMode === "standard_license"
                 ? "Le client a reçu par mail l'étiquette prépayée et la marche à suivre."
                 : "Le client a reçu par mail l'étiquette La Poste (envoi à sa charge) et la marche à suivre."}
-            {choice === "exchange" ? " Ouvrir maintenant la fiche du retour pour choisir la nouvelle taille (bouton Échange)." : ""}
+            {later
+              ? " Dès que tu connais la taille : fiche commande, « Changer en échange »."
+              : exchange
+                ? ` Le nouvel article part à l'achat tout seul dès que la paire revenue est contrôlée.${split.due > 0 ? ` Le client reçoit alors la demande de paiement de ${chf(split.due)}.` : ""}`
+                : ""}
           </p>
           {created.returnTrackingNumber && (
             <div className="mx-auto mt-4 inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm">
@@ -305,6 +358,8 @@ function NewReturn() {
                 setLookup(null);
                 setOrderNumber("");
                 setNote("");
+                setReplacements({});
+                setSizeUnknown(false);
                 setStep(0);
               }}
             >
@@ -369,7 +424,10 @@ function NewReturn() {
                   <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
                     {items.map((it) => (
                       <li key={it.fulfillmentLineItemId} className="flex gap-2">
-                        <span className="truncate">{it.title}</span>
+                        <span className="truncate">
+                          {it.title}
+                          {sizeOf(it) ? `, ${sizeOf(it)}` : ""}
+                        </span>
                         <span className="ml-auto shrink-0 tabular-nums">
                           {it.quantity > 1 ? `${it.quantity} × ` : ""}
                           {it.unitAmount != null ? chf(it.unitAmount) : "?"}
@@ -383,12 +441,14 @@ function NewReturn() {
                 <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/[0.08] p-3 text-sm">
                   <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
                   <div>
-                    <div className="font-medium">Déjà {lookup.existingReturns!.length} retour(s) sur cette commande</div>
+                    <div className="font-medium">
+                      {lookup.existingReturns!.every((r) => r.undeliverable) ? "Un colis de cette commande nous est revenu (non livré)" : `Déjà ${lookup.existingReturns!.length} dossier(s) sur cette commande`}
+                    </div>
                     <ul className="mt-1 space-y-0.5 text-muted-foreground">
                       {lookup.existingReturns!.map((r) => (
                         <li key={r.externalReturnId}>
                           {new Date(r.createdAt).toLocaleDateString("fr-CH")} · {r.productTitle ?? "Article"} ·{" "}
-                          {r.localStatus === "pending_receipt" ? "en attente du colis" : r.localStatus ?? "?"}
+                          {r.undeliverable ? "colis revenu, pas encore renvoyé au client" : (EXISTING_WORD[r.localStatus ?? ""] ?? r.localStatus ?? "?")}
                         </li>
                       ))}
                     </ul>
@@ -418,7 +478,7 @@ function NewReturn() {
                       />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-medium">{it.title}</div>
-                        {it.sku && <div className="truncate text-xs text-muted-foreground">{it.sku}</div>}
+                        <div className="truncate text-xs text-muted-foreground">{[sizeOf(it) ? `Taille ${sizeOf(it)}` : null, it.sku].filter(Boolean).join(" · ")}</div>
                       </div>
                       <span className="w-24 text-right text-sm tabular-nums">
                         {it.unitAmount != null ? chf(it.unitAmount) : "?"}
@@ -470,55 +530,77 @@ function NewReturn() {
           {step === 2 && (
             <div className="space-y-5">
               <div className="grid gap-1.5">
-                <Label className="block">Frais de retour (retenus sur un remboursement carte)</Label>
-                <div className="flex flex-wrap items-center gap-3">
-                  <Segmented
-                    value={fee}
-                    onChange={setFee}
-                    options={[
-                      { value: "default", label: eu ? "0 % (client UE)" : `${ruleFee} % (règle)` },
-                      { value: "none", label: "Aucun" },
-                      { value: "custom", label: "Autre" },
-                    ]}
-                  />
-                  {fee === "custom" && (
-                    <div className="flex items-center gap-1.5">
-                      <Input
-                        type="number"
-                        min={0}
-                        max={100}
-                        value={customFee}
-                        onChange={(e) => setCustomFee(e.target.value)}
-                        className="h-8 w-20"
-                        autoFocus
-                      />
-                      <span className="text-sm text-muted-foreground">%</span>
-                    </div>
-                  )}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {eu
-                    ? `Client livré dans l'UE${lookup?.countryCode ? ` (${lookup.countryCode})` : ""} : remboursement intégral, sans frais.`
-                    : `Règle du 20.12 : carte ou TWINT intégral (étiquette au client), avoir +${REFUND_POLICY.storeCreditBonusChf} CHF avec étiquette offerte. Le client choisit au remboursement.`}
-                </p>
-              </div>
-              <div className="grid gap-1.5">
                 <Label className="block">Ce que le client veut</Label>
                 <RadioGroup value={choice} onValueChange={(v) => setChoice(v as CustomerChoice)} className="grid gap-2">
-                  {(Object.keys(CHOICES) as CustomerChoice[]).map((c) => (
-                    <RadioCard
-                      key={c}
-                      value={c}
-                      icon={<Tag className="size-4 text-muted-foreground" />}
-                      title={c === "store_credit" && !eu ? `${CHOICES[c].title} +${REFUND_POLICY.storeCreditBonusChf} CHF` : CHOICES[c].title}
-                      description={CHOICES[c].description}
-                    />
+                  {choices.map((c) => (
+                    <RadioCard key={c} value={c} icon={CHOICES[c].exchange ? <ArrowLeftRight className="size-4 text-muted-foreground" /> : <Tag className="size-4 text-muted-foreground" />} title={CHOICES[c].title} description={CHOICES[c].description} />
                   ))}
                 </RadioGroup>
-                <p className="text-xs text-muted-foreground">
-                  Le client reçoit le mail qui correspond à ce choix, dans sa langue, avec l&apos;étiquette.
-                </p>
+                {eu && <p className="text-xs text-muted-foreground">Client livré dans l&apos;UE{lookup?.countryCode ? ` (${lookup.countryCode})` : ""} : pas d&apos;échange ni d&apos;étiquette, le client renvoie à notre adresse et recommande.</p>}
               </div>
+
+              {exchange && (
+                <div className="grid gap-3 rounded-lg border border-primary/40 p-3">
+                  {selected.map((it) => {
+                    const id = it.fulfillmentLineItemId;
+                    const pick = (r: Replacement) => {
+                      setSizeUnknown(false);
+                      setReplacements((p) => ({ ...p, [id]: r }));
+                    };
+                    return (
+                      <div key={id} className="grid gap-2">
+                        <Label className="block">
+                          {choice === "exchange_size" ? "Nouvelle taille" : "Nouveau modèle"}
+                          <span className="font-normal text-muted-foreground">
+                            {" "}
+                            à la place de {it.title}
+                            {sizeOf(it) ? `, ${sizeOf(it)}` : ""}
+                            {it.unitAmount != null ? ` (payé ${chf(it.unitAmount)})` : ""}
+                          </span>
+                        </Label>
+                        {choice === "exchange_size" ? (
+                          <SizePicker variantId={it.variantId} title={it.title} paid={it.unitAmount} currentSize={sizeOf(it)} value={replacements[id] ?? null} onPick={pick} />
+                        ) : (
+                          <ModelPicker paid={it.unitAmount} currentSize={sizeOf(it)} value={replacements[id] ?? null} onPick={pick} />
+                        )}
+                        {replacements[id] && (
+                          <p className="text-sm">
+                            <Check className="mr-1 inline size-4 text-success" />
+                            {replacements[id].title}, {replacements[id].size} : {deltaWords(it.unitAmount, replacements[id].price)}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {choice === "exchange_size" && (
+                    <label className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
+                      <Checkbox
+                        checked={sizeUnknown}
+                        onCheckedChange={(v) => {
+                          setSizeUnknown(Boolean(v));
+                          if (v) setReplacements({});
+                        }}
+                      />
+                      Le client n&apos;a pas encore dit quelle taille : la choisir plus tard
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {choice === "store_credit" && (
+                <div className="grid gap-1.5">
+                  <Label className="block">Montant de l&apos;avoir</Label>
+                  <Segmented
+                    value={bonus ? "bonus" : "plain"}
+                    onChange={(v: string) => setBonus(v === "bonus")}
+                    options={[
+                      { value: "plain", label: `Prix payé, ${chf(gross)}` },
+                      { value: "bonus", label: `Avec ${REFUND_POLICY.storeCreditBonusChf} CHF offerts, ${chf(gross + REFUND_POLICY.storeCreditBonusChf)}` },
+                    ]}
+                  />
+                </div>
+              )}
+
               <div className="grid gap-1.5">
                 <Label className="block">Étiquette envoyée au client</Label>
                 <RadioGroup value={labelMode} onValueChange={(v) => setLabelMode(v as LabelMode)} className="grid gap-2">
@@ -541,7 +623,7 @@ function NewReturn() {
               </div>
               <div className="grid gap-1.5">
                 <Label>Note (enregistrée sur le retour Shopify)</Label>
-                <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ex. client souhaite un échange en EU 40" />
+                <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ex. a écrit sur WhatsApp" />
               </div>
             </div>
           )}
@@ -558,8 +640,8 @@ function NewReturn() {
                   <div className="font-medium">{LABEL_MODES[labelMode].short}</div>
                 </div>
                 <div>
-                  <div className="text-xs text-muted-foreground">Frais de retour</div>
-                  <div className="font-medium">{feePercent > 0 ? `${feePercent} %` : "Aucun"}</div>
+                  <div className="text-xs text-muted-foreground">Solution</div>
+                  <div className="font-medium">{CHOICES[choice].title}</div>
                 </div>
               </div>
               <div className="space-y-2">
@@ -568,31 +650,45 @@ function NewReturn() {
                     <span className="min-w-0 flex-1 truncate">
                       {(picked[it.fulfillmentLineItemId] ?? 1) > 1 ? `${picked[it.fulfillmentLineItemId]} × ` : ""}
                       {it.title}
+                      {sizeOf(it) ? `, ${sizeOf(it)}` : ""}
+                      {exchange && replacements[it.fulfillmentLineItemId] ? (
+                        <span className="block truncate font-medium">
+                          → {replacements[it.fulfillmentLineItemId].title}, {replacements[it.fulfillmentLineItemId].size}
+                        </span>
+                      ) : null}
                     </span>
                     <Badge tone="outline">{reasonLabel(reasons[it.fulfillmentLineItemId])}</Badge>
                   </div>
                 ))}
               </div>
               <div className="rounded-lg border p-4 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Valeur des articles</span>
-                  <span className="tabular-nums">{chf(gross)}</span>
+                <div className="flex justify-between font-medium">
+                  <span>
+                    {later
+                      ? "Taille à choisir plus tard"
+                      : exchange
+                        ? split.due > 0
+                          ? "À payer par le client, après contrôle"
+                          : split.credit > 0
+                            ? "Rendu au client, après contrôle"
+                            : split.offered > 0
+                              ? "Différence offerte par nous"
+                              : "Même prix, rien à payer"
+                        : choice === "store_credit"
+                          ? "Avoir prévu"
+                          : "Remboursement prévu"}
+                  </span>
+                  <span className="tabular-nums">
+                    {later ? "" : exchange ? (split.due || split.credit || split.offered ? chf(split.due || split.credit || split.offered) : "") : chf(choice === "store_credit" ? gross + creditBonus : gross)}
+                  </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Frais de retour</span>
-                  <span className="tabular-nums">− {chf(feeAmount)}</span>
-                </div>
-                <div className="mt-1 flex justify-between border-t pt-1 font-medium">
-                  <span>Remboursement prévu (carte)</span>
-                  <span className="tabular-nums">{chf(gross - feeAmount)}</span>
-                </div>
-                <div className="mt-2 text-xs text-muted-foreground">
-                  Rien n&apos;est remboursé à l&apos;ouverture. Le remboursement se fait à la réception du colis.
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {exchange ? "Rien n'est acheté à l'ouverture : seulement quand la paire est revenue et contrôlée en bon état." : "Rien n'est remboursé à l'ouverture : seulement quand la paire est revenue et contrôlée."}
                 </div>
               </div>
               <div className="flex gap-2.5 rounded-lg border border-warning/30 bg-warning/[0.08] p-3 text-sm">
                 <Mail className="mt-0.5 size-4 shrink-0 text-warning" />
-                Action réelle : le retour est créé sur Shopify et le client reçoit un mail tout de suite.
+                Action réelle : {exchange ? "l'échange" : "le retour"} est créé sur Shopify et le client reçoit le mail tout de suite, dans sa langue.
               </div>
               {submitError && (
                 <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] p-3 text-sm">
@@ -617,15 +713,11 @@ function NewReturn() {
           ) : (
             <Button onClick={submit} disabled={submitting}>
               {submitting ? <Loader2 className="animate-spin" /> : <Check />}
-              Ouvrir le retour et prévenir le client
+              {exchange ? "Ouvrir l'échange" : "Ouvrir le retour"} et prévenir le client
             </Button>
           )}
         </div>
       </Card>
-      <div className="mt-3 flex items-start gap-2 text-xs text-muted-foreground">
-        <Info className="mt-0.5 size-3.5 shrink-0" />
-        Portail client : {REFUND_POLICY.windowDays} jours après la livraison. Ici, pas de limite ni d&apos;exclusion soldes : le SAV décide.
-      </div>
     </PageBody>
   );
 }

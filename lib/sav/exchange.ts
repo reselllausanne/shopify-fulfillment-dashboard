@@ -582,7 +582,7 @@ export async function releaseExchange(input: { fileId: string; by: string; force
       state = "awaiting_payment";
       const inv = await shopifyGraphQL<any>(ORDER_INVOICE_SEND, {
         id: after.order.id,
-        email: after.order.email ? { to: after.order.email, customMessage: "Votre paire est bien revenue : votre échange est validé. Réglez la différence et nous commandons votre nouvelle taille aussitôt." } : null,
+        email: after.order.email ? { to: after.order.email, customMessage: "Votre article est bien revenu : votre échange est validé. Réglez la différence et nous commandons aussitôt votre nouvel article." } : null,
       });
       if (inv.errors?.length || inv.data?.orderInvoiceSend?.userErrors?.length) console.warn("[sav-exchange] invoice send soft-fail", row.id, JSON.stringify(inv.errors ?? inv.data?.orderInvoiceSend?.userErrors).slice(0, 200));
     }
@@ -701,9 +701,9 @@ export const PAYMENT_REMINDER_DAYS = [3, 7];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const REMINDER_WORDS: Record<"fr" | "de" | "en", string> = {
-  fr: "Rappel : votre paire est bien revenue et votre échange est validé. Il reste la différence à régler : dès le paiement, nous commandons votre nouvelle taille. Vous préférez un crédit boutique ou un remboursement ? Répondez simplement à ce mail.",
-  de: "Erinnerung: Ihr Paar ist bei uns eingetroffen und Ihr Umtausch ist bestätigt. Es fehlt nur noch die Differenz: Sobald sie bezahlt ist, bestellen wir Ihre neue Grösse. Lieber einen Shop-Gutschein oder eine Rückerstattung? Antworten Sie einfach auf diese E-Mail.",
-  en: "Reminder: your pair is back and your exchange is confirmed. Only the difference is left to pay: as soon as it is paid, we order your new size. Would you rather have store credit or a refund? Just reply to this email.",
+  fr: "Rappel : votre article est bien revenu et votre échange est validé. Il reste la différence à régler : dès le paiement, nous commandons votre nouvel article. Vous préférez un crédit boutique ou un remboursement ? Répondez simplement à ce mail.",
+  de: "Erinnerung: Ihr Artikel ist bei uns eingetroffen und Ihr Umtausch ist bestätigt. Es fehlt nur noch die Differenz: Sobald sie bezahlt ist, bestellen wir Ihren neuen Artikel. Lieber einen Shop-Gutschein oder eine Rückerstattung? Antworten Sie einfach auf diese E-Mail.",
+  en: "Reminder: your item is back and your exchange is confirmed. Only the difference is left to pay: as soon as it is paid, we order your new item. Would you rather have store credit or a refund? Just reply to this email.",
 };
 
 /** Sends the invoice again when a reminder is due. True when one went out. */

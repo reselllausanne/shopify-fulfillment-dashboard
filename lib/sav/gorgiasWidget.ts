@@ -77,6 +77,7 @@ const RETURN_WORD: Record<string, string> = {
   inspected: "contrôlé, remboursement à faire par le SAV",
   completed: "terminé, remboursé",
   rejected: "refusé",
+  canceled: "annulé",
   canceled_on_shopify: "annulé sur Shopify, dossier à remettre à plat",
   closed_on_shopify: "fermé sur Shopify, dossier à remettre à plat",
   missing_on_shopify: "introuvable sur Shopify, à vérifier",
@@ -89,7 +90,8 @@ const METHOD_WORD: Record<string, string> = { store_credit: "en bon d'achat", or
  * One return file in a sentence the agent reads at a glance: where it stands, the label, what the warehouse found
  * at the check, what was given back. Every step a date, so "has it been scanned?" is answered without leaving Gorgias.
  */
-export function returnFileWord(r: { name: string | null; localStatus: string; createdAt: string | null; label: string | null; inspection: { condition: string; restocked: boolean; note: string | null } | null; refund: { method: string; amount: number } | null; currency?: string; items?: Array<{ title: string; size: string | null }> }): string {
+export function returnFileWord(r: { name: string | null; localStatus: string; createdAt: string | null; label: string | null; inspection: { condition: string; restocked: boolean; note: string | null } | null; refund: { method: string; amount: number } | null; currency?: string; items?: Array<{ title: string; size: string | null }>; resent?: { trackingNumber: string } | null }): string {
+  if (r.resent) return `Colis revenu (adresse), renvoyé au client : ${r.resent.trackingNumber}`;
   const what = (r.items ?? []).map((i) => `${i.title}${i.size ? ` (${i.size})` : ""}`).join(", ");
   const bits = [`${r.name ?? "Retour"}${what ? ` (${what})` : ""} : ${returnWord(r.localStatus)}`];
   if (r.createdAt) bits.push(`ouvert le ${day(r.createdAt)}`);

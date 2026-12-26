@@ -155,3 +155,12 @@ describe("the EU withdrawal", () => {
     expect(withdrawalReceivedAt(null)).toBe("");
   });
 });
+
+describe("store credit without the bonus (2026-12-26)", () => {
+  it("gives back what was paid, and leaves the card as it is", () => {
+    const quote = (creditBonus: boolean | null) => quoteReturnRefund({ items: [{ unitPrice: 176.4, quantity: 1 }], currency: "CHF", deliveredAt: "2026-12-20", requestedAt: "2026-12-22", countryCode: "CH", policy: feePolicyFor({ reasonCode: "STYLE", creditBonus }) });
+    expect(quote(false).storeCredit).toEqual({ amount: 176.4, bonus: 0, bonusPercent: 0 });
+    expect(quote(null).storeCredit.bonus).toBe(10);
+    expect(quote(false).card.amount).toBe(quote(null).card.amount);
+  });
+});

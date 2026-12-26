@@ -61,7 +61,7 @@ describe("buyerExchangeView", () => {
 describe("exchangeWord", () => {
   it("says what happens next, in the SAV's words", () => {
     const waiting = exchangeOf(raw({ state: "waiting_return", priceDifferenceDue: 15 }))!;
-    expect(exchangeWord(waiting, { localStatus: "pending_receipt", inspectionCondition: null })).toMatch(/achetée dès que la paire revenue est contrôlée ok.*paiera 15\.00/);
+    expect(exchangeWord(waiting, { localStatus: "pending_receipt", inspectionCondition: null })).toMatch(/acheté dès que la paire revenue est contrôlée ok.*paiera 15\.00/);
     expect(exchangeWord(waiting, { localStatus: "inspected", inspectionCondition: "worn" })).toMatch(/bloqué.*À la SAV de décider/);
     expect(exchangeWord(exchangeOf(raw({ state: "awaiting_payment", priceDifferenceDue: 15 }))!, { localStatus: "completed", inspectionCondition: "ok" })).toMatch(/attente du paiement/);
     expect(exchangeWord(exchangeOf(raw({ state: "released", releasedAt: "2026-12-21T09:00:00Z" }))!, { localStatus: "completed", inspectionCondition: "ok" })).toBe("Échange validé : Vomero Roam - 39 part à l'achat.");

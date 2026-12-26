@@ -166,7 +166,8 @@ const CONDITION_WORDS: Record<string, string> = { worn: "portée", damaged: "ab�
 export const returnFileKey = (returnId: string): string => `return:${returnId}`;
 
 /** The states a return file must be in before money (or a refusal) can move: received and checked at the desk. */
-function returnFileGate(file: Pick<SavReturnFile, "localStatus">, what: "le remboursement" | "le refus"): Authorization | null {
+function returnFileGate(file: Pick<SavReturnFile, "localStatus"> & Partial<Pick<SavReturnFile, "resent">>, what: "le remboursement" | "le refus"): Authorization | null {
+  if (file.resent) return { ok: false, reason: `Ce colis a été renvoyé au client (${file.resent.trackingNumber}) : ce n'est pas un retour, rien à rembourser ici.` };
   switch (file.localStatus) {
     case "inspected":
       return null;
@@ -216,7 +217,7 @@ export function authorizeReturnRefund(input: ReturnRefundQuestion): Authorizatio
 
 type ReturnRefundQuestion = {
   role: ActorRole;
-  file: Pick<SavReturnFile, "id" | "localStatus" | "reasonCode" | "reasonLabel" | "lineIds" | "inspection" | "items" | "requestedAt"> & Partial<Pick<SavReturnFile, "undeliverable">>;
+  file: Pick<SavReturnFile, "id" | "localStatus" | "reasonCode" | "reasonLabel" | "lineIds" | "inspection" | "items" | "requestedAt"> & Partial<Pick<SavReturnFile, "undeliverable" | "resent">>;
   quote: Pick<ReturnRefundQuote, "withinWindow" | "days" | "windowDays" | "gross"> & Partial<Pick<ReturnRefundQuote, "card" | "storeCredit">>;
   agreements: Agreement[];
   /** The choice shown. */

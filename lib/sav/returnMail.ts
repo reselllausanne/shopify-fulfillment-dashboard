@@ -42,7 +42,15 @@ export type ReturnAcceptedFacts = {
   bonus: number;
   currency: string;
   /** Exchange opened by the customer: what the new size costs more (due), what we offer, what comes back. */
-  exchange?: { due: number; offered: number; credit: number } | null;
+  exchange?: {
+    due: number;
+    offered: number;
+    credit: number;
+    /** What he gets instead, with the size. */
+    newItems?: string[];
+    /** Another article than the one he sends back, not only another size: the mail then says "new article". */
+    anotherModel?: boolean;
+  } | null;
   /** Our address, written out when there is no label. */
   address?: string | null;
   /** Delivered in the EU: no label, our return address and what goes with a parcel that crosses the border. */
@@ -72,6 +80,7 @@ export type WithdrawalReceivedFacts = {
 export type ReturnMail = { subject: string; textBody: string; htmlBody: string };
 
 const money = (n: number, currency: string) => `${currency} ${n.toFixed(2)}`;
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 type Built = { subject: string; hello: string; body: string[]; label: { text: string; url: string } | null; sign: string };
@@ -95,11 +104,13 @@ const T = {
     afterCredit: (total: string | null, price: string | null, bonus: string | null) =>
       total && price && bonus
         ? `Dès que le colis est arrivé et contrôlé chez nous, vous recevez un avoir de ${total} : ${price} pour votre article et ${bonus} offerts. Il est enregistré sur votre compte client (cette adresse e-mail) et se déduit au paiement de votre prochaine commande. Vous recevez un mail de confirmation.`
-        : `Dès que le colis est arrivé et contrôlé chez nous, vous recevez un avoir du prix de l'article sur votre compte client (cette adresse e-mail). Vous recevez un mail de confirmation.`,
-    afterExchange: "Dès que le colis est arrivé et contrôlé chez nous, nous vous envoyons la nouvelle taille et vous recevez le suivi par mail.",
-    exDue: (a: string) => `La nouvelle taille coûte ${a} de plus : vous recevrez la demande de paiement de cette différence par mail après le contrôle de l'article.`,
-    exOffered: (a: string) => `La nouvelle taille coûte un peu plus cher : nous vous offrons la différence de ${a}.`,
-    exCredit: (a: string) => `La nouvelle taille est moins chère : ${a} vous seront rendus après le contrôle de l'article.`,
+        : `Dès que le colis est arrivé et contrôlé chez nous, vous recevez un avoir ${price ? `de ${price}` : "du prix de l'article"} sur votre compte client (cette adresse e-mail). Vous recevez un mail de confirmation.`,
+    newThing: { size: "la nouvelle taille", model: "le nouvel article" },
+    exNew: (items: string) => `En échange, vous recevez : ${items}.`,
+    afterExchange: (x: string) => `Dès que le colis est arrivé et contrôlé chez nous, nous vous envoyons ${x} et vous recevez le suivi par mail.`,
+    exDue: (a: string, x: string) => `${cap(x)} coûte ${a} de plus : vous recevrez la demande de paiement de cette différence par mail après le contrôle de l'article.`,
+    exOffered: (a: string, x: string) => `${cap(x)} coûte un peu plus cher : nous vous offrons la différence de ${a}.`,
+    exCredit: (a: string, x: string) => `${cap(x)} coûte moins cher : ${a} vous seront rendus après le contrôle de l'article.`,
     afterFault: "Nous sommes désolés pour ce désagrément. Dès que le colis est arrivé et contrôlé chez nous, nous vous écrivons pour le remboursement ou le remplacement, sans aucun frais pour vous.",
     questions: "Une question ? Répondez simplement à ce mail.",
     refundedSubject: (o: string) => `Votre retour est remboursé – commande ${o}`,
@@ -131,11 +142,13 @@ const T = {
     afterCredit: (total: string | null, price: string | null, bonus: string | null) =>
       total && price && bonus
         ? `Sobald das Paket bei uns eingetroffen und geprüft ist, erhalten Sie ein Shop-Guthaben von ${total}: ${price} für Ihren Artikel und ${bonus} geschenkt. Es wird Ihrem Kundenkonto (dieser E-Mail-Adresse) gutgeschrieben und bei Ihrer nächsten Bestellung an der Kasse abgezogen. Sie erhalten eine Bestätigung per E-Mail.`
-        : `Sobald das Paket bei uns eingetroffen und geprüft ist, erhalten Sie den Preis des Artikels als Shop-Guthaben auf Ihrem Kundenkonto (dieser E-Mail-Adresse). Sie erhalten eine Bestätigung per E-Mail.`,
-    afterExchange: "Sobald das Paket bei uns eingetroffen und geprüft ist, senden wir Ihnen die neue Grösse und Sie erhalten die Sendungsverfolgung per E-Mail.",
-    exDue: (a: string) => `Die neue Grösse kostet ${a} mehr: Die Zahlungsaufforderung für diese Differenz erhalten Sie per E-Mail, nachdem der Artikel geprüft wurde.`,
-    exOffered: (a: string) => `Die neue Grösse ist etwas teurer: Die Differenz von ${a} schenken wir Ihnen.`,
-    exCredit: (a: string) => `Die neue Grösse ist günstiger: ${a} erhalten Sie nach der Prüfung des Artikels zurück.`,
+        : `Sobald das Paket bei uns eingetroffen und geprüft ist, erhalten Sie ${price ?? "den Preis des Artikels"} als Shop-Guthaben auf Ihrem Kundenkonto (dieser E-Mail-Adresse). Sie erhalten eine Bestätigung per E-Mail.`,
+    newThing: { size: "die neue Grösse", model: "den neuen Artikel" },
+    exNew: (items: string) => `Im Umtausch erhalten Sie: ${items}.`,
+    afterExchange: (x: string) => `Sobald das Paket bei uns eingetroffen und geprüft ist, senden wir Ihnen ${x} und Sie erhalten die Sendungsverfolgung per E-Mail.`,
+    exDue: (a: string, x: string) => `${cap(x).replace(/^Den neuen/, "Der neue")} kostet ${a} mehr: Die Zahlungsaufforderung für diese Differenz erhalten Sie per E-Mail, nachdem der Artikel geprüft wurde.`,
+    exOffered: (a: string, x: string) => `${cap(x).replace(/^Den neuen/, "Der neue")} ist etwas teurer: Die Differenz von ${a} schenken wir Ihnen.`,
+    exCredit: (a: string, x: string) => `${cap(x).replace(/^Den neuen/, "Der neue")} ist günstiger: ${a} erhalten Sie nach der Prüfung des Artikels zurück.`,
     afterFault: "Wir entschuldigen uns für die Unannehmlichkeiten. Sobald das Paket bei uns eingetroffen und geprüft ist, melden wir uns bei Ihnen für die Rückerstattung oder den Ersatz, ohne Kosten für Sie.",
     questions: "Haben Sie eine Frage? Antworten Sie einfach auf diese E-Mail.",
     refundedSubject: (o: string) => `Ihre Rücksendung ist erstattet – Bestellung ${o}`,
@@ -167,11 +180,13 @@ const T = {
     afterCredit: (total: string | null, price: string | null, bonus: string | null) =>
       total && price && bonus
         ? `As soon as the parcel has arrived and been checked, you receive store credit of ${total}: ${price} for your item and ${bonus} on us. It is added to your customer account (this email address) and deducted at checkout on your next order. You get a confirmation by email.`
-        : `As soon as the parcel has arrived and been checked, you receive the price of the item as store credit on your customer account (this email address). You get a confirmation by email.`,
-    afterExchange: "As soon as the parcel has arrived and been checked, we send you the new size and you get the tracking by email.",
-    exDue: (a: string) => `The new size costs ${a} more: you will get the payment request for this difference by email once the item has been checked.`,
-    exOffered: (a: string) => `The new size costs a little more: the difference of ${a} is on us.`,
-    exCredit: (a: string) => `The new size is cheaper: ${a} will be given back to you once the item is checked.`,
+        : `As soon as the parcel has arrived and been checked, you receive ${price ?? "the price of the item"} as store credit on your customer account (this email address). You get a confirmation by email.`,
+    newThing: { size: "the new size", model: "the new item" },
+    exNew: (items: string) => `In exchange you receive: ${items}.`,
+    afterExchange: (x: string) => `As soon as the parcel has arrived and been checked, we send you ${x} and you get the tracking by email.`,
+    exDue: (a: string, x: string) => `${cap(x)} costs ${a} more: you will get the payment request for this difference by email once the item has been checked.`,
+    exOffered: (a: string, x: string) => `${cap(x)} costs a little more: the difference of ${a} is on us.`,
+    exCredit: (a: string, x: string) => `${cap(x)} is cheaper: ${a} will be given back to you once the item is checked.`,
     afterFault: "We are sorry for the inconvenience. As soon as the parcel has arrived and been checked, we write to you about the refund or the replacement, at no cost to you.",
     questions: "Any question? Just reply to this email.",
     refundedSubject: (o: string) => `Your return is refunded – order ${o}`,
@@ -225,10 +240,13 @@ export function buildReturnAcceptedMail(f: ReturnAcceptedFacts, lang: MailLangua
     body.push(t.afterCredit(total, price, bonus));
   } else if (f.kind === "exchange") {
     const ex = f.exchange;
-    if (ex && ex.due > 0) body.push(t.exDue(money(ex.due, f.currency)));
-    else if (ex && ex.offered > 0) body.push(t.exOffered(money(ex.offered, f.currency)));
-    else if (ex && ex.credit > 0) body.push(t.exCredit(money(ex.credit, f.currency)));
-    body.push(t.afterExchange);
+    const x = ex?.anotherModel ? t.newThing.model : t.newThing.size;
+    const newItems = (ex?.newItems ?? []).filter(Boolean).join(", ");
+    if (newItems) body.push(t.exNew(newItems));
+    if (ex && ex.due > 0) body.push(t.exDue(money(ex.due, f.currency), x));
+    else if (ex && ex.offered > 0) body.push(t.exOffered(money(ex.offered, f.currency), x));
+    else if (ex && ex.credit > 0) body.push(t.exCredit(money(ex.credit, f.currency), x));
+    body.push(t.afterExchange(x));
   } else body.push(t.afterFault);
   body.push(t.questions);
   return render({
