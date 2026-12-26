@@ -1,3 +1,4 @@
+import { feedImageBaseUrl, withJpegImages } from "@/galaxus/images/feedJpeg";
 import { createHash } from "crypto";
 import { createReadStream } from "fs";
 import { prisma } from "@/app/lib/prisma";
@@ -606,6 +607,7 @@ async function sha256FilePrefix(path: string, hexChars = 16): Promise<string> {
 
 async function* iterateMasterRowsFromSnapshot(): AsyncGenerator<CsvRow, void, void> {
   const prismaAny = prisma as any;
+  const imageBaseUrl = feedImageBaseUrl();
   let cursor: string | undefined;
   let pages = 0;
   for (;;) {
@@ -618,7 +620,7 @@ async function* iterateMasterRowsFromSnapshot(): AsyncGenerator<CsvRow, void, vo
       });
     if (batch.length === 0) return;
     for (const item of batch) {
-      yield (item.rowJson ?? {}) as CsvRow;
+      yield withJpegImages((item.rowJson ?? {}) as CsvRow, imageBaseUrl);
     }
     pages += 1;
     if (pages % 20 === 0) {

@@ -67,6 +67,8 @@ const PUBLIC_PATHS = [
   // QZ Tray public cert only (never private key). Needed for silent print + override.crt download.
   "/api/qz/certificate",
   "/api/qz/override.crt",
+  // Product pictures converted to JPEG for Galaxus (digits-only address, tradeinn only).
+  "/api/feed-image",
   "/_next",
   "/static",
   "/favicon.ico",
