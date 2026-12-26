@@ -56,6 +56,7 @@ function messageForPublicError(
   if (code === "NO_RETURNABLE_ITEMS") return copy.noEligibleProducts;
   if (code === "RETURN_ALREADY_IN_PROGRESS") return copy.returnAlreadyInProgress;
   if (code === "RETURN_POLICY_EXCLUDED") return copy.returnPolicyExcluded;
+  if (code === "EU_EXCHANGE_UNAVAILABLE") return copy.euNoExchange;
   if (code === "RATE_LIMITED") {
     return "Shopify est occupe — attendez quelques secondes et reessayez.";
   }
@@ -388,7 +389,10 @@ function PublicReturnsWizard() {
       setCardFeePercent(
         typeof data?.defaultRestockingFeePercent === "number" ? data.defaultRestockingFeePercent : 0
       );
-      setEuDelivery(isEuCountry(data?.countryCode));
+      const eu = isEuCountry(data?.countryCode);
+      setEuDelivery(eu);
+      // Delivered in the EU: no exchange (a new size would cross customs again), only the return for a refund.
+      if (eu) setFlowPath("return");
       setRefundChoice(null);
       const defaults: Record<
         string,
@@ -939,6 +943,9 @@ function PublicReturnsWizard() {
                 {orderNumber} · {orderEmail}
               </div>
 
+              {euDelivery ? (
+                <p className="rounded-sm border border-neutral-200 bg-white px-4 py-3 text-sm text-neutral-700">{copy.euNoExchange}</p>
+              ) : (
               <div>
                 <span className="mb-2 block text-base font-medium">{copy.pathTitle}</span>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1003,6 +1010,7 @@ function PublicReturnsWizard() {
                   </button>
                 </div>
               </div>
+              )}
 
               <label className="block">
                 <span className="mb-2 block text-base font-medium">{copy.reasonLabel}</span>
@@ -1027,6 +1035,9 @@ function PublicReturnsWizard() {
                   <h3 className="text-base font-semibold text-emerald-950">{copy.problemTitle}</h3>
                   <p className="mt-1.5 text-sm text-emerald-900">{shown.problemBody}</p>
                   <p className="mt-2 text-sm text-emerald-900">{copy.problemPhotoHint}</p>
+                  {/* Delivered in the EU: no replacement by exchange, the refund path only. */}
+                  {euDelivery ? null : (
+                  <>
                   <p className="mt-3 text-sm font-semibold text-emerald-950">{copy.problemPrefTitle}</p>
                   <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <button
@@ -1052,6 +1063,8 @@ function PublicReturnsWizard() {
                       {copy.problemPrefRefund}
                     </button>
                   </div>
+                  </>
+                  )}
                 </div>
               ) : null}
 

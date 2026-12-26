@@ -38,11 +38,14 @@ export type ReturnRequest = {
   defaultLabelMode?: LabelChoice;
   /** Delivered in the EU: the server never makes a Post label, the customer gets our return address by mail. */
   euDelivery?: boolean;
+  /** EU withdrawal: a legal right for 14 days after delivery, refusable only when that period is over. */
+  euWithdrawal?: boolean;
 };
 
+// The rule of 2026-12-20 (lib/sav/returnFees.ts): store credit +10, card in full.
 const REFUND_CHOICE_LABEL = {
-  store_credit: "Avoir magasin (+5 %)",
-  original_payment: "Remboursement carte / TWINT (−5 %, hors UE)",
+  store_credit: "Avoir magasin (+10 offerts)",
+  original_payment: "Remboursement carte / TWINT (montant payé)",
 } as const;
 
 const REASONS = [
@@ -140,6 +143,7 @@ export function ReturnRequestsPanel({
                     {age != null ? ` · il y a ${age} j` : ""}
                   </span>
                   {age != null && age > 14 && <Badge tone="warning">plus de 14 jours</Badge>}
+                  {r.euWithdrawal && <Badge tone="info">Rétractation UE : droit légal de 14 jours</Badge>}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <Badge tone={r.refundChoice ? "info" : "warning"}>
@@ -176,7 +180,16 @@ export function ReturnRequestsPanel({
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-sm tabular-nums text-muted-foreground">{r.totalAmount != null ? chf(r.totalAmount) : ""}</span>
-                <Button size="sm" variant="secondary" disabled={isBusy} onClick={() => setRefusing(refusing === r.returnId ? null : r.returnId)}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setRefusing(refusing === r.returnId ? null : r.returnId);
+                    // An EU withdrawal can only be refused because the 14 days are over (the server checks it too).
+                    setReason(r.euWithdrawal ? "RETURN_PERIOD_ENDED" : "OTHER");
+                  }}
+                >
                   <X />
                   Refuser
                 </Button>
@@ -193,12 +206,17 @@ export function ReturnRequestsPanel({
                   onChange={(e) => setReason(e.target.value)}
                   className="h-8 rounded-md border bg-background px-2 text-sm"
                 >
-                  {REASONS.map((x) => (
+                  {REASONS.filter((x) => !r.euWithdrawal || x.value === "RETURN_PERIOD_ENDED").map((x) => (
                     <option key={x.value} value={x.value}>
                       {x.label}
                     </option>
                   ))}
                 </select>
+                {r.euWithdrawal && (
+                  <p className="w-full text-xs text-muted-foreground">
+                    Rétractation UE : seul motif de refus possible, plus de 14 jours après la livraison. Sinon accepter : l&apos;état de l&apos;article se contrôle à l&apos;arrivée du colis.
+                  </p>
+                )}
                 <Input
                   value={note}
                   onChange={(e) => setNote(e.target.value)}

@@ -886,6 +886,68 @@ describe("createAndOpenReturnFromFormData", () => {
     expect(upsertArgs.create.auditLogJson[1].step).toBe("shopify_return_opened_without_label");
   });
 
+  it("an order delivered in the EU never gets a Post label, whatever the SAV picked: our mail gives the return address", async () => {
+    setupHappyPathGraphqlMocks({ countryCode: "DE" });
+    mockGenerateShopifyReturnLabel.mockClear();
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+    mockSendReturnMail.mockResolvedValueOnce({ sent: true });
+    // Our mailer can send: Shopify stays silent at the approval, the customer gets one mail, ours.
+    vi.stubEnv("POSTMARK_SERVER_TOKEN", "test-token");
+    vi.stubEnv("POSTMARK_FROM_EMAIL", "shop@example.com");
+
+    const result = await createAndOpenReturnFromFormData(
+      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "standard_license" }
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.returnLabelUrl).toBeNull();
+    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+    expect(mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("mutation CreateReverseDeliveryWithExternalLabel"))).toBe(false);
+    const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
+    expect(approveCall?.[1].input.notifyCustomer).toBe(false);
+    const [to, mail] = mockSendReturnMail.mock.calls.at(-1) ?? [];
+    expect(to).toBe("customer@example.com");
+    expect(mail.textBody).toContain("1030 Bussigny");
+    expect(mail.textBody).not.toMatch(/étiquette|Etikett|label/i);
+  });
+
+  it("an order delivered in the EU: when our mailer cannot send, Shopify tells the customer at the approval", async () => {
+    setupHappyPathGraphqlMocks({ countryCode: "FR" });
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+    vi.stubEnv("POSTMARK_SERVER_TOKEN", "");
+
+    await createAndOpenReturnFromFormData(
+      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true }
+    );
+
+    const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
+    expect(approveCall?.[1].input.notifyCustomer).toBe(true);
+    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+  });
+
+  it("no exchange for an order delivered in the EU: refused before anything is written on Shopify", async () => {
+    setupHappyPathGraphqlMocks({ countryCode: "AT" });
+
+    await expect(
+      createAndOpenReturnFromFormData(
+        {
+          orderNumber: "#1234",
+          email: "customer@example.com",
+          reason: "SIZE_TOO_SMALL",
+          details: "",
+          intent: "exchange",
+          items: [{ fulfillmentLineItemId: "gid://shopify/FulfillmentLineItem/77", quantity: 1, replacementVariantId: "gid://shopify/ProductVariant/9" }],
+        },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", requestOnly: true, autoAcceptVoluntary: true, labelMode: "standard_license" }
+      )
+    ).rejects.toMatchObject({ code: "EU_EXCHANGE_UNAVAILABLE", status: 409 });
+
+    expect(mockShopifyGraphQL.mock.calls.some(([q]) => /^\s*mutation /m.test(String(q)))).toBe(false);
+    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+  });
+
   it("labelMode standard_license uses the shipping franking license", async () => {
     setupHappyPathGraphqlMocks();
     prismaMock.marketplaceReturn.upsert.mockResolvedValue({});

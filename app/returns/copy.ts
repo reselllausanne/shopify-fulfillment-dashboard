@@ -31,6 +31,8 @@ export type ReturnsCopy = {
   excludedSaleOrPromo: string;
   excludedPriceOverLimit: string;
   returnPolicyExcluded: string;
+  /** Delivered in the EU: no exchange, the return for a refund only. */
+  euNoExchange: string;
   quantity: string;
   max: string;
   orderedSizeLabel: string;
@@ -245,6 +247,8 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     excludedPriceOverLimit: "Article à plus de CHF 650.– — retour non accepté en ligne.",
     returnPolicyExcluded:
       "Aucun article de cette commande n'est éligible au retour en ligne (Soldes/promo ou prix > CHF 650).",
+    euNoExchange:
+      "Commande livrée dans l'Union européenne : nous ne proposons pas d'échange, car la nouvelle taille repasserait la douane. Renvoyez l'article pour être remboursé, puis commandez la taille souhaitée.",
     quantity: "Quantité",
     max: "max",
     orderedSizeLabel: "Taille",
@@ -436,6 +440,8 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     excludedPriceOverLimit: "Item over CHF 650 — online return not accepted.",
     returnPolicyExcluded:
       "No item on this order is eligible for an online return (sale/promo or price over CHF 650).",
+    euNoExchange:
+      "Order delivered in the European Union: we do not offer exchanges, because the new size would go through customs again. Send the item back for a refund, then order the size you want.",
     quantity: "Quantity",
     max: "max",
     orderedSizeLabel: "Size",
@@ -625,6 +631,8 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     excludedPriceOverLimit: "Artikel über CHF 650 — Online-Retoure nicht möglich.",
     returnPolicyExcluded:
       "Kein Artikel dieser Bestellung ist online rückgabefähig (Sale/Promo oder Preis > CHF 650).",
+    euNoExchange:
+      "Lieferung in die Europäische Union: Wir bieten keinen Umtausch an, da die neue Grösse erneut durch den Zoll ginge. Senden Sie den Artikel gegen Rückerstattung zurück und bestellen Sie anschliessend die gewünschte Grösse.",
     quantity: "Menge",
     max: "max",
     orderedSizeLabel: "Grösse",

@@ -11,6 +11,7 @@ import { buildExchangeMail, sendExchangeMailWithShopMailer } from "./exchangeMai
 import { exchangeOf, releaseStep, type ExchangeInfo, type ExchangeState } from "./exchangeState";
 import { closeReturnTasksForFile } from "./tasks";
 import { zurichParts } from "@/lib/alerts/time";
+import { isEuCountry } from "./returnFees";
 
 /**
  * Size exchanges, done by the SAV alone (rule of 2026-12-20, Théo):
@@ -40,6 +41,17 @@ export class ExchangeError extends Error {
   }
 }
 
+/**
+ * Delivered in the EU: no exchange. The new size would cross customs again (import VAT a second time for the
+ * customer) and the Post return label only works from Switzerland and Liechtenstein. The return is refunded and the
+ * customer orders the size he wants.
+ */
+function assertExchangeAllowed(order: { shippingAddress?: { countryCodeV2?: string | null } | null }): void {
+  if (isEuCountry(order.shippingAddress?.countryCodeV2)) {
+    throw new ExchangeError("Commande livrée dans l'UE : pas d'échange (la nouvelle taille repasserait la douane). Rembourser le retour, le client commande la taille voulue.", 409);
+  }
+}
+
 type Audit = Record<string, unknown>;
 const pushAudit = (existing: unknown, entry: Audit) => [...(Array.isArray(existing) ? existing : []), entry];
 const obj = (v: unknown): Record<string, any> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : {});
@@ -60,6 +72,7 @@ const RETURN_QUERY = /* GraphQL */ `
         name
         email
         totalOutstandingSet { shopMoney { amount currencyCode } }
+        shippingAddress { countryCodeV2 }
       }
       returnLineItems(first: 20) {
         nodes {
@@ -113,7 +126,7 @@ type ShopifyReturnNode = {
   name: string | null;
   status: string;
   createdAt: string | null;
-  order: { id: string; name: string; email: string | null; totalOutstandingSet?: { shopMoney?: { amount?: string } } | null };
+  order: { id: string; name: string; email: string | null; totalOutstandingSet?: { shopMoney?: { amount?: string } } | null; shippingAddress?: { countryCodeV2?: string | null } | null };
   returnLineItems: {
     nodes: Array<{
       id: string;
@@ -291,6 +304,7 @@ export type ExchangeOptions = {
 export async function exchangeOptions(fileId: string): Promise<ExchangeOptions> {
   const { row } = await loadOpenShopifyFile(fileId);
   const ret = await readReturn(row.externalReturnId);
+  assertExchangeAllowed(ret.order);
   const lines = ret.returnLineItems.nodes.filter((l) => l.fulfillmentLineItem?.lineItem);
   if (lines.length !== 1 || lines[0].quantity !== 1) throw new ExchangeError("Échange possible pour un retour d'une seule paire : sinon, demander à Théo.");
   const li = lines[0].fulfillmentLineItem!.lineItem!;
@@ -333,6 +347,7 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
   if (!variantId.startsWith("gid://shopify/ProductVariant/")) throw new ExchangeError("Choisir la nouvelle taille.");
 
   const old = await readReturn(row.externalReturnId);
+  assertExchangeAllowed(old.order);
   if (String(old.status).toUpperCase() !== "OPEN") throw new ExchangeError(`Retour ${old.name ?? ""} pas ouvert sur Shopify (${old.status}) : le remettre à plat d'abord.`, 409);
   const lines = old.returnLineItems.nodes.filter((l) => l.fulfillmentLineItem?.id);
   if (lines.length !== 1 || lines[0].quantity !== 1) throw new ExchangeError("Échange possible pour un retour d'une seule paire : sinon, demander à Théo.");
