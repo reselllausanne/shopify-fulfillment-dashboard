@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { prismaMock, gql, mockCloseTasks, mockLabel, mockSend } = vi.hoisted(() => ({
+const { prismaMock, gql, mockCloseTasks, mockLabel, mockSend, ntfy } = vi.hoisted(() => ({
+  ntfy: vi.fn(),
   prismaMock: {
     marketplaceReturn: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    orderBookUnit: { findMany: vi.fn(async (): Promise<any[]> => []) },
   },
   gql: vi.fn(),
   mockCloseTasks: vi.fn(),
@@ -11,6 +13,7 @@ const { prismaMock, gql, mockCloseTasks, mockLabel, mockSend } = vi.hoisted(() =
 }));
 
 vi.mock("@/app/lib/prisma", () => ({ prisma: prismaMock }));
+vi.mock("@/lib/notify/ntfy", () => ({ notifyNtfy: async (...a: any[]) => ntfy(...a) }));
 vi.mock("@/lib/shopifyAdmin", () => ({ shopifyGraphQL: (...a: any[]) => gql(...a) }));
 vi.mock("@/lib/sav/tasks", () => ({ closeReturnTasksForFile: (...a: any[]) => mockCloseTasks(...a), openReturnDecisionTask: vi.fn() }));
 vi.mock("@/shopify/returns/label", () => ({ generateShopifyReturnLabel: (...a: any[]) => mockLabel(...a), frankingLicenseForLabelMode: () => "LIC-STANDARD" }));
@@ -394,6 +397,23 @@ describe("cancelExchangePart and the sweep", () => {
     prismaMock.marketplaceReturn.findMany.mockResolvedValue([fileRow({}, { customerExchange: ex })]);
     expect((await sweepExchanges()).lifted).toEqual([]);
     expect(called("fulfillmentOrderReleaseHold")).toHaveLength(1);
+  });
+
+  it("still not bought a day after the hand-over: one alert, in the daytime, never for what is bought or from our stock", async () => {
+    const LINE = "gid://shopify/LineItem/77";
+    const row = fileRow({ localStatus: "completed" }, exchangeRaw("released", { releasedAt: "2026-12-25T10:00:00Z", holdClearedAt: "2026-12-25T10:00:00Z", newLineItemIds: [LINE] }));
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([row]);
+    shop();
+    prismaMock.orderBookUnit.findMany.mockResolvedValue([{ lineRef: LINE }]);
+    await sweepExchanges("auto", new Date("2026-12-26T08:30:00Z")); // 22 h 30
+    await sweepExchanges("auto", new Date("2026-12-26T21:00:00Z")); // 22:00 in Zurich
+    expect(ntfy).not.toHaveBeenCalled();
+    await sweepExchanges("auto", new Date("2026-12-26T11:00:00Z"));
+    expect(ntfy).toHaveBeenCalledTimes(1);
+    expect(ntfy.mock.calls[0][0]).toMatchObject({ title: "Échange #7969 : pas encore acheté", dedupeKey: "exchange-not-bought:f1" });
+    prismaMock.orderBookUnit.findMany.mockResolvedValue([]);
+    await sweepExchanges("auto", new Date("2026-12-26T12:00:00Z"));
+    expect(ntfy).toHaveBeenCalledTimes(1);
   });
 
   it("still something to pay on the order: the hold stays", async () => {

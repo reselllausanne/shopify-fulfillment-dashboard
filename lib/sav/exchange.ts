@@ -14,6 +14,7 @@ import { buildExchangeMail, sendExchangeMailWithShopMailer } from "./exchangeMai
 import { exchangeOf, releaseStep, type ExchangeInfo, type ExchangeState } from "./exchangeState";
 import { closeReturnTasksForFile } from "./tasks";
 import { zurichParts } from "@/lib/alerts/time";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 import { isEuCountry } from "./returnFees";
 
 /**
@@ -717,18 +718,57 @@ async function clearHold(orderId: string, fileId: string): Promise<string | null
   }
 }
 
-const HOLD_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
+const HANDED_OVER_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
+type HandedOver = { id: string; externalOrderId: string; rawJson: unknown };
+
+/** Exchanges given to the buyer in the last two months. */
+const handedOver = (now: Date): Promise<HandedOver[]> =>
+  prisma.marketplaceReturn.findMany({
+    where: { platform: "shopify", rawJson: { path: ["customerExchange", "state"], equals: "released" }, createdAt: { gte: new Date(now.getTime() - HANDED_OVER_WINDOW_MS) } },
+    select: { id: true, externalOrderId: true, rawJson: true },
+    take: 200,
+  });
+
+/** A new article still not bought this long after the hand-over: something is stuck. */
+const NOT_BOUGHT_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * One phone alert per exchange whose new article is still to buy a day after the hand-over, in the daytime. #8058 sat
+ * there without a word, because the buyer did not even see the article. An article from our own stock is not « to buy ».
+ */
+async function alertNotBought(rows: HandedOver[], now: Date): Promise<string[]> {
+  const hour = zurichParts(now).hour;
+  if (hour < 9 || hour >= 19) return [];
+  const late = rows.filter((r) => {
+    const at = Date.parse(String(exchangeOf(r.rawJson)?.releasedAt ?? ""));
+    return Number.isFinite(at) && now.getTime() - at >= NOT_BOUGHT_AFTER_MS;
+  });
+  const ids = late.flatMap((r) => exchangeOf(r.rawJson)!.newLineItemIds);
+  if (!ids.length) return [];
+  const open = await prisma.orderBookUnit.findMany({ where: { channel: "SHOPIFY", lineRef: { in: ids }, state: "ORDERED", closedAt: null }, select: { lineRef: true } });
+  const toBuy = new Set(open.map((u) => u.lineRef));
+  const said: string[] = [];
+  for (const row of late) {
+    const ex = exchangeOf(row.rawJson)!;
+    if (!ex.newLineItemIds.some((id) => toBuy.has(id))) continue;
+    await notifyNtfy({
+      title: `Échange ${row.externalOrderId} : pas encore acheté`,
+      message: `${ex.lines.map((l) => l.replacementTitle ?? l.replacementSku ?? "nouvel article").join(", ")}. ${ex.buyByHand ? "À acheter à la main." : "L'acheteur ne l'a pas pris depuis plus de 24 h."}`,
+      priority: "default",
+      tags: ["arrows_counterclockwise"],
+      dedupeKey: `exchange-not-bought:${row.id}`,
+      dedupeTtlMs: 30 * 24 * 60 * 60 * 1000,
+    });
+    said.push(row.externalOrderId);
+  }
+  return said;
+}
 
 /**
  * Exchanges handed to the buyer whose new article may still be on hold at Shopify: those released before this was done,
  * and those Shopify did not answer for. `releasedAt` moves to now: the buyer reads the lines of the order again.
  */
-async function liftForgottenHolds(now: Date): Promise<string[]> {
-  const rows = await prisma.marketplaceReturn.findMany({
-    where: { platform: "shopify", rawJson: { path: ["customerExchange", "state"], equals: "released" }, createdAt: { gte: new Date(now.getTime() - HOLD_WINDOW_MS) } },
-    select: { id: true, externalOrderId: true, rawJson: true },
-    take: 200,
-  });
+async function liftForgottenHolds(rows: HandedOver[]): Promise<string[]> {
   const lifted: string[] = [];
   for (const row of rows) {
     const raw = obj(row.rawJson);
@@ -830,9 +870,12 @@ async function remindPayment(row: { id: string; rawJson: unknown }, now: Date): 
 export async function sweepExchanges(by = "auto", now: Date = new Date()): Promise<{ released: string[]; paid: string[]; reminded: string[]; lifted: string[]; errors: Array<{ id: string; error: string }> }> {
   const out = { released: [] as string[], paid: [] as string[], reminded: [] as string[], lifted: [] as string[], errors: [] as Array<{ id: string; error: string }> };
   try {
-    out.lifted = await liftForgottenHolds(now);
+    const rows = await handedOver(now);
+    out.lifted = await liftForgottenHolds(rows);
+    // Just lifted: the buyer has not had its chance yet.
+    await alertNotBought(rows.filter((r) => !out.lifted.includes(r.externalOrderId)), now);
   } catch (err) {
-    out.errors.push({ id: "holds", error: (err as Error).message });
+    out.errors.push({ id: "handed-over", error: (err as Error).message });
   }
   for (const row of await movingExchanges()) {
     const ex = exchangeOf(row.rawJson)!;
