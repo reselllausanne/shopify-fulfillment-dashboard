@@ -147,7 +147,10 @@ export function issueOf(u: UnitFacts, now: Date, shelf: ShelfWord = null): TodoI
   if (shelf === "SERVED") return null;
   // Linked to our own stock (physical stock, a local lot, fixed-price Essentials, a manual entry): the pair is
   // ours already, nothing to buy, even where the warehouse counts no labelled pair for it.
-  if (u.state === "IN_STOCK") return null;
+  // One that still has not left after days, with no pair on the shelves, is not to buy but must stay visible.
+  if (u.state === "IN_STOCK") {
+    return shelf === "SHORT" && age >= BLOCKED_AFTER_DAYS ? { kind: "OLD", text: `Vendue sur notre stock il y a ${age} j, aucune paire trouvée en rayon.` } : null;
+  }
   if (u.supplyCancelledAt && u.state === "ORDERED") return { kind: "SUPPLIER_CANCELLED", text: `Achat annulé par le fournisseur le ${day(u.supplyCancelledAt)} : on cherche un nouveau vendeur (rachat automatique, client prévenu). Sans achat lié, remboursement automatique 5 jours après le mail au client.` };
   if (u.state === "ORDERED") return { kind: "TO_BUY", text: age === 0 ? "Pas encore achetée." : `Pas encore achetée, commandée il y a ${age} j.` };
   // The supplier (its account, its mail, the parcel tracking) says delivered, no scan at the desk since: the pair is somewhere.

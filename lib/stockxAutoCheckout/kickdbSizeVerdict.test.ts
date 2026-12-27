@@ -47,6 +47,13 @@ describe("sizeVerdictFromVariants (EU read on the product's own StockX chart)", 
     expect(sizeVerdictFromVariants(chart, "XXL").kind).toBe("no_match");
   });
 
+  it("#8299: letter size with both labels is the same letter; a different US letter is not guessed", () => {
+    const chart = [v(null, "US XXS"), v("XS", "US XS"), v("S", "US S"), v(null, "US M"), v("L", "US L")];
+    expect(sizeVerdictFromVariants(chart, "S")).toEqual({ kind: "exact", us: "S" });
+    expect(sizeVerdictFromVariants(chart, "M")).toEqual({ kind: "exact", us: "M" });
+    expect(sizeVerdictFromVariants([v("M", "US S"), v("L", "US M")], "M").kind).toBe("no_match");
+  });
+
   it("#8236: plain US label on an adult EU size goes the brand chart / EU tile way; kids stay blocked", () => {
     const chart = [v("47", "US 12.5"), v("47.5", "US 13"), v("49", "US 14")];
     expect(sizeVerdictFromVariants(chart, "47.5")).toEqual({ kind: "eu_only", eu: "47.5" });

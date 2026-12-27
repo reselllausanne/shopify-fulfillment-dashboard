@@ -254,7 +254,9 @@ describe("the to-do once the shelves are counted", () => {
     // Shopify #8160 (Air Max Plus Lisboa): sold from physical stock (PHYS- link), no labelled pair in the warehouse.
     const stock = bookUnit({ id: "s", state: "IN_STOCK", orderedAt: ago(30) });
     expect(describeUnits([stock], shelfOf([pair("p1")]), now).rows).toEqual([]);
-    expect(describeUnits([stock], shelfOf([], [], []), now).rows).toEqual([]);
+    // No pair on the shelves: nothing to buy, but after days it stays in the list as an old order.
+    expect(describeUnits([stock], shelfOf([], [], []), now).rows.map((r) => r.issue.kind)).toEqual(["OLD"]);
+    expect(describeUnits([bookUnit({ id: "n", state: "IN_STOCK", orderedAt: ago(1) })], shelfOf([], [], []), now).rows).toEqual([]);
     // It still takes the pair there is: an order behind it is short, not served twice.
     const { rows, allocation } = describeUnits([stock, bookUnit({ id: "o", lineRef: "L2", orderedAt: ago(1) })], shelfOf([pair("p1")]), now);
     expect(allocation?.served.get("s")).toBe("p1");

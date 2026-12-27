@@ -171,6 +171,10 @@ describe("cancelled pair rebuy", () => {
   it("does not rebuy when sold out", () => {
     expect(shouldRebuyCancelled({ ...ok, precheckStatus: "oos_no_ask" })).toEqual({ rebuy: false, reason: "sold_out" });
   });
+  it("#7890: a pair missing from our price table is tried on the page, an excluded brand never", () => {
+    expect(shouldRebuyCancelled({ ...ok, precheckStatus: "no_variant_match" }).rebuy).toBe(true);
+    expect(shouldRebuyCancelled({ ...ok, precheckStatus: "excluded_brand" }).rebuy).toBe(false);
+  });
   it("does not rebuy a live order, a cancelled Shopify order, or one already rebought", () => {
     expect(shouldRebuyCancelled({ ...ok, stockxStatus: "SHIPPED" }).rebuy).toBe(false);
     expect(shouldRebuyCancelled({ ...ok, shopifyCancelled: true }).rebuy).toBe(false);
