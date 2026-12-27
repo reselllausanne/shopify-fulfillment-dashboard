@@ -241,7 +241,8 @@ function ActionForm({ ret, action, onDone, onCancel }: { ret: LiveReturn; action
   const [reason, setReason] = React.useState("");
   const [condition, setCondition] = React.useState<Condition | "">("");
   const [boxOk, setBoxOk] = React.useState(true);
-  const [withShopify, setWithShopify] = React.useState(false);
+  // Cancelling only here leaves the return open on Shopify, and the same article can then not get a new return.
+  const [withShopify, setWithShopify] = React.useState(action === "cancel" && ret.platform === "shopify");
   const [plan, setPlan] = React.useState<Plan | null>(null);
   const [busy, setBusy] = React.useState(false);
   const opKey = React.useMemo(() => `${ret.id}-${action}-${Date.now().toString(36)}`, [ret.id, action]);
