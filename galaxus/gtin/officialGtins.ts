@@ -6,6 +6,8 @@
  * Utopia pages carried the classic codes). Every import runs its barcode through officialGtin so a
  * refetch cannot bring the error back. Galaxus product records agree with Nike.
  */
+import provenSizeGtins from "@/galaxus/gtin/provenSizeGtins.json";
+
 /** StockX urlKey → EU size → barcode. Owner 2026-12-26: only the classic white pair sells on these codes. */
 export const OFFICIAL_GTIN_BY_URLKEY: Record<string, Record<string, string>> = {
   // CW2288-111
@@ -112,8 +114,9 @@ const OWNED_ID = (value: unknown) => typeof value === "string" && OWNED.has(bare
  * - on any other product only the codes that belong to a listed product are dropped.
  * Same object back when there is nothing to change.
  */
-export function withOfficialGtins<T>(payload: T): T {
-  if (!payload || typeof payload !== "object") return payload;
+export function withOfficialGtins<T>(input: T): T {
+  if (!input || typeof input !== "object") return input;
+  const payload = withProvenSizeGtins(input);
   const p = payload as Record<string, unknown>;
   if (!Array.isArray(p.variants)) return payload;
   const urlKey = String(p.slug ?? p.url_key ?? p.urlKey ?? "").trim().toLowerCase();
@@ -127,22 +130,63 @@ export function withOfficialGtins<T>(payload: T): T {
       changed = true;
       return { ...v, gtin: official ?? null, ean: null, identifiers: official ? [{ identifier: official, identifier_type: "UPC" }] : [] };
     }
-    const ids = v.identifiers;
-    const dirtyIds = Array.isArray(ids)
-      ? ids.some((i) => OWNED_ID((i as { identifier?: unknown } | null)?.identifier))
-      : Boolean(ids) && typeof ids === "object" && Object.values(ids as object).flat().some(OWNED_ID);
-    if (!dirtyIds && !OWNED_ID(v.gtin) && !OWNED_ID(v.ean)) return v;
-    changed = true;
-    const out: PayloadVariant = { ...v };
-    if (OWNED_ID(v.gtin)) out.gtin = null;
-    if (OWNED_ID(v.ean)) out.ean = null;
-    if (Array.isArray(ids)) out.identifiers = ids.filter((i) => !OWNED_ID((i as { identifier?: unknown } | null)?.identifier));
-    else if (dirtyIds) {
-      out.identifiers = Object.fromEntries(
-        Object.entries(ids as Record<string, unknown>).map(([k, x]) => [k, (Array.isArray(x) ? x : [x]).filter((i) => !OWNED_ID(i))])
-      );
-    }
+    const out = withoutCodes(v, OWNED_ID);
+    if (out !== v) changed = true;
     return out;
+  });
+  return changed ? ({ ...p, variants } as T) : payload;
+}
+
+/** The size without the codes that belong elsewhere. Same object back when it holds none. */
+function withoutCodes(v: PayloadVariant, foreign: (value: unknown) => boolean): PayloadVariant {
+  const ids = v.identifiers;
+  const dirtyIds = Array.isArray(ids)
+    ? ids.some((i) => foreign((i as { identifier?: unknown } | null)?.identifier))
+    : Boolean(ids) && typeof ids === "object" && Object.values(ids as object).flat().some(foreign);
+  if (!dirtyIds && !foreign(v.gtin) && !foreign(v.ean)) return v;
+  const out: PayloadVariant = { ...v };
+  if (foreign(v.gtin)) out.gtin = null;
+  if (foreign(v.ean)) out.ean = null;
+  if (Array.isArray(ids)) out.identifiers = ids.filter((i) => !foreign((i as { identifier?: unknown } | null)?.identifier));
+  else if (dirtyIds) {
+    out.identifiers = Object.fromEntries(
+      Object.entries(ids as Record<string, unknown>).map(([k, x]) => [k, (Array.isArray(x) ? x : [x]).filter((i) => !foreign(i))])
+    );
+  }
+  return out;
+}
+
+/**
+ * Barcode → StockX size id, for 2,434 codes StockX puts on a neighbour size (ASICS, Puma, adidas, Reebok…; owner
+ * 2026-12-27). Each size was settled by two sources that do not copy StockX: Amazon (Keepa) and a supplier, or one of
+ * them plus the same shift as the proven sizes of the model. Keyed by StockX's size id because the written size moves.
+ */
+export const PROVEN_SIZE_BY_GTIN: ReadonlyMap<string, string> = new Map(
+  Object.entries(provenSizeGtins as Record<string, string>).map(([gtin, id]) => [bare(gtin), id] as const)
+);
+/** StockX size id → its proven barcode, as written in the catalogue. */
+export const PROVEN_GTIN_BY_SIZE: ReadonlyMap<string, string> = new Map(
+  Object.entries(provenSizeGtins as Record<string, string>).map(([gtin, id]) => [id, gtin] as const)
+);
+const isProvenCode = (value: unknown) => typeof value === "string" && PROVEN_SIZE_BY_GTIN.has(bare(value));
+
+/**
+ * A proven size carries its proven code only; any other size loses the proven codes StockX put on it. On a model with
+ * proven sizes, a size that loses its code gets none: its next StockX code is most likely a neighbour's too.
+ */
+export function withProvenSizeGtins<T>(payload: T): T {
+  const p = payload as Record<string, unknown> | null | undefined;
+  if (!p || typeof p !== "object" || !Array.isArray(p.variants)) return payload;
+  let changed = false;
+  const shifted = (p.variants as PayloadVariant[]).some((v) => PROVEN_GTIN_BY_SIZE.has(String(v?.id ?? "")));
+  const variants = (p.variants as PayloadVariant[]).map((v) => {
+    if (!v || typeof v !== "object") return v;
+    const own = PROVEN_GTIN_BY_SIZE.get(String(v.id ?? ""));
+    const cleaned = own ? null : withoutCodes(v, isProvenCode);
+    if (cleaned === v) return v;
+    changed = true;
+    if (own) return { ...v, gtin: own, ean: null, identifiers: [{ identifier: own, identifier_type: "UPC" }] };
+    return shifted ? { ...v, gtin: null, ean: null, identifiers: [] } : (cleaned as PayloadVariant);
   });
   return changed ? ({ ...p, variants } as T) : payload;
 }
