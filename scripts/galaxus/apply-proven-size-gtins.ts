@@ -75,7 +75,7 @@ async function main() {
   const maps = await prisma.variantMapping.findMany({ where: { supplierVariantId: { in: svIds } }, select: { id: true, supplierVariantId: true, kickdbVariantId: true, gtin: true, providerKey: true, status: true } });
 
   // Shop pages, found through the listing links.
-  const listings = await prisma.channelListingState.findMany({ where: { OR: [{ supplierVariantId: { in: svIds } }, { providerKey: { in: allForms.map((g) => `STX_${g}`) } }] } });
+  const listings = await prisma.channelListingState.findMany({ where: { OR: [{ supplierVariantId: { in: svIds } }, { providerKey: { in: [...allForms.map((g) => `STX_${g}`), ...svIds.map((id) => `STX_SV_${id.slice(4)}`)] } }] } });
   const modelsOfPage = new Map<string, Map<string, number>>();
   for (const l of listings) {
     const model = l.supplierVariantId ? kvBySv.get(l.supplierVariantId)?.productId : null;
@@ -226,6 +226,7 @@ async function main() {
   }, { timeout: 180_000, maxWait: 30_000 });
   console.log("database written");
 
+  if (process.env.REIMPORT === "0") return;
   let redone = 0;
   await inParallel([...new Set(kv.filter((v) => productIds.includes(v.productId)).map((v) => v.product!.kickdbProductId))], 4, async (id) => {
     const res = await reingestStoredStxProduct(id);
