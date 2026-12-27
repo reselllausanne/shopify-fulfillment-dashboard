@@ -29,6 +29,18 @@ PSQL_IMAGE="${GALAXUS_COPY_PSQL_IMAGE:-postgres:16-alpine}"
 # Override: GALAXUS_HARD_REMOVED_REGEX='^$' to disable.
 HARD_REMOVED_RE="${GALAXUS_HARD_REMOVED_REGEX:-^(ALT|HAW|EXL|VEN|WRK|FAN|BAE|BWZ)_}"
 
+# Galaxus refuses WebP pictures. This file is the one Galaxus receives every day, so the rule of
+# galaxus/images/feedJpeg.ts (toGalaxusJpegUrl) is applied here too, in SQL. Keep both in sync:
+# galaxus/images/feedJpegDump.test.ts fails when they differ.
+FEED_IMAGE_BASE_URL="$(grep -E '^NEXT_PUBLIC_BASE_URL=' .env | head -1 | cut -d= -f2- | tr -d '"\r' | sed 's:/*$::' || true)"
+[[ "$FEED_IMAGE_BASE_URL" == https://* ]] || FEED_IMAGE_BASE_URL="https://solution.resell-lausanne.ch"
+jpeg_sql() {
+  local col="\"rowJson\"->>'$1'"
+  local tradeinn='^https://www[.]tradeinn[.]com/f/([0-9]{1,10})/([0-9]{1,12})/([0-9]{1,12}(_[0-9]{1,3})?)[.]webp$'
+  local twin='^(https://(images-[0-9][.]cdn[.]hhv[.]de|www[.]gigasport[.]ch|www[.]kastner-oehler[.]ch|titoloshop[.]com)/[^?#]*)[.]webp($|[?])'
+  printf '%s' "regexp_replace(regexp_replace($col, '$tradeinn', '$FEED_IMAGE_BASE_URL/api/feed-image/tradeinn/\\1/\\2/\\3.jpg', 'i'), '$twin', '\\1.jpg\\3', 'i')"
+}
+
 echo "[dump-master-specs-csv] out=$OUT_DIR network=$NETWORK hard_removed_re=$HARD_REMOVED_RE"
 
 docker run --rm --network "$NETWORK" -v "$OUT_DIR:/out" "$PSQL_IMAGE" \
@@ -46,9 +58,9 @@ docker run --rm --network "$NETWORK" -v "$OUT_DIR:/out" "$PSQL_IMAGE" \
       \"rowJson\"->>'ProductTitle_ch' AS \"ProductTitle_ch\",
       \"rowJson\"->>'VariantName' AS \"VariantName\",
       \"rowJson\"->>'LongDescription_de' AS \"LongDescription_de\",
-      \"rowJson\"->>'MainImageUrl' AS \"MainImageUrl\",
-      \"rowJson\"->>'ImageUrl_1' AS \"ImageUrl_1\",
-      \"rowJson\"->>'ImageUrl_2' AS \"ImageUrl_2\"
+      $(jpeg_sql MainImageUrl) AS \"MainImageUrl\",
+      $(jpeg_sql ImageUrl_1) AS \"ImageUrl_1\",
+      $(jpeg_sql ImageUrl_2) AS \"ImageUrl_2\"
     FROM \"GalaxusFeedMasterSnapshot\"
     WHERE \"providerKey\" !~ '$HARD_REMOVED_RE'
     ORDER BY \"providerKey\"
