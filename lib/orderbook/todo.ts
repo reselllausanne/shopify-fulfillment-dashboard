@@ -145,7 +145,9 @@ export function issueOf(u: UnitFacts, now: Date, shelf: ShelfWord = null): TodoI
   const age = days(u.orderedAt, now);
   // A pair on the shelves serves it: the warehouse picks it, nothing to buy.
   if (shelf === "SERVED") return null;
-  if (u.state === "IN_STOCK" && shelf === "SHORT") return { kind: "TO_BUY", text: "Vendue sur stock, plus de paire en rayon." };
+  // Linked to our own stock (physical stock, a local lot, fixed-price Essentials, a manual entry): the pair is
+  // ours already, nothing to buy, even where the warehouse counts no labelled pair for it.
+  if (u.state === "IN_STOCK") return null;
   if (u.supplyCancelledAt && u.state === "ORDERED") return { kind: "SUPPLIER_CANCELLED", text: `Achat annulé par le fournisseur le ${day(u.supplyCancelledAt)} : on cherche un nouveau vendeur (rachat automatique, client prévenu). Sans achat lié, remboursement automatique 5 jours après le mail au client.` };
   if (u.state === "ORDERED") return { kind: "TO_BUY", text: age === 0 ? "Pas encore achetée." : `Pas encore achetée, commandée il y a ${age} j.` };
   // The supplier (its account, its mail, the parcel tracking) says delivered, no scan at the desk since: the pair is somewhere.
@@ -164,7 +166,7 @@ export function issueOf(u: UnitFacts, now: Date, shelf: ShelfWord = null): TodoI
     const since = days(u.purchasedAt ?? u.orderedAt, now);
     if (since > LATE_SUPPLY_AFTER_DAYS) return { kind: "LATE", text: `Achetée il y a ${since} j${u.supplierName ? ` (${u.supplierName})` : ""}, toujours pas arrivée.` };
   }
-  if (age >= BLOCKED_AFTER_DAYS && u.state !== "IN_STOCK" && u.state !== "PICKED" && u.state !== "PACKED") return { kind: "OLD", text: `Commande ouverte depuis ${age} j.` };
+  if (age >= BLOCKED_AFTER_DAYS && u.state !== "PICKED" && u.state !== "PACKED") return { kind: "OLD", text: `Commande ouverte depuis ${age} j.` };
   return null;
 }
 
@@ -274,9 +276,9 @@ export type Described = { unit: BookUnit; issue: TodoIssue; oversold: boolean; g
 
 /**
  * Pure: the open units that need a person, once the shelves have been counted. A unit with nothing bought is
- * to buy only when no pair on the shelves can be given to it (oldest order first, one pair per unit); a unit
- * the channel calls "in stock" with no pair left is to buy as well. `shelf` null: the warehouse is not read
- * here, units are judged on their purchase alone.
+ * to buy only when no pair on the shelves can be given to it (oldest order first, one pair per unit). A unit
+ * linked to our own stock takes a pair when there is one, and is never to buy. `shelf` null: the warehouse is
+ * not read here, units are judged on their purchase alone.
  */
 export function describeUnits(open: BookUnit[], shelf: Shelf | null, now: Date): { rows: Described[]; allocation: Allocation | null } {
   const ours = open.filter(isOurSupply);
@@ -287,7 +289,7 @@ export function describeUnits(open: BookUnit[], shelf: Shelf | null, now: Date):
     const issue = issueOf(u, now, word);
     if (!issue) continue;
     const key = gtinCodeKey(u.gtin);
-    const stocked = u.state === "IN_STOCK" || Boolean(key && shelf?.known.has(key));
+    const stocked = Boolean(key && shelf?.known.has(key));
     rows.push({ unit: u, issue, oversold: word === "SHORT" && stocked, groupKey: productKey(u) });
   }
   return { rows, allocation };
