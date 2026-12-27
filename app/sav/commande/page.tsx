@@ -133,7 +133,7 @@ const lineName = (l: SavLine) => articleName(l.title, l.size);
  * of 2026-12-20 (card in full, store credit +10 CHF, EU in full). The button opens the preview of the refund; the server
  * recomputes everything and refuses until the parcel is received and checked.
  */
-function ReturnFilesCard({ file, onRefund, onRefuse, onExchange, onForceExchange, busyId }: { file: FileRow; onRefund: (r: SavReturnFile) => void; onRefuse: (r: SavReturnFile) => void; onExchange: (r: SavReturnFile) => void; onForceExchange: (r: SavReturnFile) => void; busyId: string | null }) {
+function ReturnFilesCard({ file, decidesAlone, onRefund, onRefuse, onExchange, onForceExchange, busyId }: { file: FileRow; decidesAlone: boolean; onRefund: (r: SavReturnFile) => void; onRefuse: (r: SavReturnFile) => void; onExchange: (r: SavReturnFile) => void; onForceExchange: (r: SavReturnFile) => void; busyId: string | null }) {
   const { order } = file;
   const country = order.shippingCountry ?? file.address?.countryCode ?? null;
   // The store credit refund made from the file and its bonus, credited apart.
@@ -164,6 +164,9 @@ function ReturnFilesCard({ file, onRefund, onRefuse, onExchange, onForceExchange
           const exchangeWaiting = ex?.state === "waiting_return";
           // A plain return still open, one pair, no money back yet: it can become a size exchange (lib/sav/exchange.ts).
           const canExchange = open && !r.undeliverable && !ex && !r.refund && ["pending_receipt", "failed", "inspected"].includes(r.localStatus) && r.items.length === 1 && r.items[0].quantity === 1;
+          // Several articles in one return: no direct switch to an exchange, she cancels it and opens it again.
+          const several = r.items.length > 1 || r.items.some((i) => i.quantity > 1);
+          const reopenToExchange = several && open && !r.undeliverable && !ex && !r.refund && ["pending_receipt", "failed"].includes(r.localStatus);
           const notOk = r.localStatus === "inspected" && r.inspection && r.inspection.condition !== "ok";
           return (
             <li key={r.id} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
@@ -197,11 +200,16 @@ function ReturnFilesCard({ file, onRefund, onRefuse, onExchange, onForceExchange
               ) : open ? (
                 <div className="mt-1 text-slate-700 dark:text-slate-200">
                   {q.days === null
-                    ? `Date de livraison inconnue : délai de ${q.windowDays} jours pas vérifiable, le remboursement passe par Théo. `
+                    ? `Date de livraison inconnue : délai de ${q.windowDays} jours pas vérifiable${decidesAlone ? ", à toi de juger" : ", le remboursement passe par Théo"}. `
                     : `Livré le ${fmtDay(r.deliveredAt)}, retour ${asked.known ? "demandé" : "ouvert"} ${q.days} jour${q.days > 1 ? "s" : ""} après${q.withinWindow ? "" : ` : hors délai de ${q.windowDays} jours`}${asked.known ? "" : ` (${REQUEST_DATE_UNKNOWN})`}. `}
                   Sur la carte {fmtMoney(q.card.amount, order.currency)}
                   {q.eu ? " (UE, sans frais)" : q.card.feePercent > 0 ? ` (−${q.card.feePercent} %)` : " (sans frais)"} · en avoir {fmtMoney(q.storeCredit.amount, order.currency)}
                   {q.storeCredit.bonus > 0 ? ` (+${q.storeCredit.bonusPercent} %)` : ""}
+                </div>
+              ) : null}
+              {reopenToExchange ? (
+                <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Le client préfère un échange : « Vérifier / remettre à plat », « Annuler le retour », puis ouvrir un nouveau retour par choix (échange, remboursement). Il jette l&apos;ancienne étiquette.
                 </div>
               ) : null}
               {r.refund ? (
@@ -531,6 +539,7 @@ function OrderCard({ file, actionsEnabled, decidesAlone, openReturnId, onChanged
 
       {file.returns.length > 0 ? (
         <ReturnFilesCard
+          decidesAlone={decidesAlone}
           file={file}
           onRefund={(r) => setAct(refundTarget(r))}
           onRefuse={(r) => setAct({ ...refundTarget(r), kind: "RETURN_REFUSE", method: null })}
