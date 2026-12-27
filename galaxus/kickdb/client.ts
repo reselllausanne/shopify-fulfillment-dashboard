@@ -1,3 +1,4 @@
+import { withOfficialGtins } from "@/galaxus/gtin/officialGtins";
 import {
   legacyFetchStockxProductByIdOrSlugRaw,
   legacySearchStockxProducts,
@@ -105,7 +106,8 @@ export async function fetchStockxProductByIdOrSlugRaw(
 ): Promise<{ product: KickDbProduct; raw: unknown }> {
   if (stxDataSource() === "pckt") {
     try {
-      const product = await fetchPcktProductCompat(idOrSlug);
+      // Wrong codes StockX lists for a few models are corrected here, for every caller (galaxus/gtin/officialGtins.ts).
+      const product = withOfficialGtins(await fetchPcktProductCompat(idOrSlug));
       return { product: product as unknown as KickDbProduct, raw: { data: product } };
     } catch (err) {
       if (err instanceof PcktHttpError) {

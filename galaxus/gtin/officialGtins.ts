@@ -98,3 +98,58 @@ export function officialGtin(input: { urlKey: string | null | undefined; sizeEu:
   }
   return owner ? null : gtin;
 }
+
+type PayloadVariant = Record<string, unknown> & { identifiers?: unknown };
+
+const OWNED_ID = (value: unknown) => typeof value === "string" && OWNED.has(bare(value));
+
+/**
+ * The same rule on a whole StockX payload, before anything reads a barcode in it. StockX lists several codes per
+ * size, wrong ones first, and the live price ticks re-read that list all day: correcting rows only, as on
+ * 2026-12-26, was undone four hours later.
+ * - a size of a listed product keeps one identifier, Nike's code;
+ * - NO_GTIN editions keep none;
+ * - on any other product only the codes that belong to a listed product are dropped.
+ * Same object back when there is nothing to change.
+ */
+export function withOfficialGtins<T>(payload: T): T {
+  if (!payload || typeof payload !== "object") return payload;
+  const p = payload as Record<string, unknown>;
+  if (!Array.isArray(p.variants)) return payload;
+  const urlKey = String(p.slug ?? p.url_key ?? p.urlKey ?? "").trim().toLowerCase();
+  const none = NO_GTIN_URLKEYS.has(urlKey);
+  const table = OFFICIAL_GTIN_BY_URLKEY[urlKey];
+  let changed = false;
+  const variants = (p.variants as PayloadVariant[]).map((v) => {
+    if (!v || typeof v !== "object") return v;
+    const official = table?.[euKey(payloadSizeEu(v))];
+    if (none || official) {
+      changed = true;
+      return { ...v, gtin: official ?? null, ean: null, identifiers: official ? [{ identifier: official, identifier_type: "UPC" }] : [] };
+    }
+    const ids = v.identifiers;
+    const dirtyIds = Array.isArray(ids)
+      ? ids.some((i) => OWNED_ID((i as { identifier?: unknown } | null)?.identifier))
+      : Boolean(ids) && typeof ids === "object" && Object.values(ids as object).flat().some(OWNED_ID);
+    if (!dirtyIds && !OWNED_ID(v.gtin) && !OWNED_ID(v.ean)) return v;
+    changed = true;
+    const out: PayloadVariant = { ...v };
+    if (OWNED_ID(v.gtin)) out.gtin = null;
+    if (OWNED_ID(v.ean)) out.ean = null;
+    if (Array.isArray(ids)) out.identifiers = ids.filter((i) => !OWNED_ID((i as { identifier?: unknown } | null)?.identifier));
+    else if (dirtyIds) {
+      out.identifiers = Object.fromEntries(
+        Object.entries(ids as Record<string, unknown>).map(([k, x]) => [k, (Array.isArray(x) ? x : [x]).filter((i) => !OWNED_ID(i))])
+      );
+    }
+    return out;
+  });
+  return changed ? ({ ...p, variants } as T) : payload;
+}
+
+function payloadSizeEu(v: PayloadVariant): string | null {
+  if (typeof v.size_eu === "string" && v.size_eu.trim()) return v.size_eu;
+  const sizes = Array.isArray(v.sizes) ? (v.sizes as Array<{ size?: unknown; type?: unknown }>) : [];
+  const eu = sizes.find((s) => String(s?.type ?? "").trim().toLowerCase() === "eu")?.size;
+  return typeof eu === "string" ? eu : null;
+}

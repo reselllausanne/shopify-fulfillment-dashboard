@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { officialGtin } from "@/galaxus/gtin/officialGtins";
+import { extractVariantEan, extractVariantGtin } from "@/galaxus/kickdb/client";
+import { officialGtin, withOfficialGtins } from "@/galaxus/gtin/officialGtins";
 
 const CLASSIC = "nike-air-force-1-low-white-07";
 const WOMEN = "nike-air-force-1-low-white-2018-w";
@@ -27,5 +28,35 @@ describe("officialGtin (Nike codes, 2026-12-26)", () => {
     expect(officialGtin({ urlKey: "some-other-shoe", sizeEu: "44", gtin: "194500874961" })).toBeNull();
     expect(officialGtin({ urlKey: "some-other-shoe", sizeEu: "44", gtin: "196151824432" })).toBe("196151824432");
     expect(officialGtin({ urlKey: null, sizeEu: null, gtin: null })).toBeNull();
+  });
+});
+
+describe("withOfficialGtins (whole StockX payload, as the live price ticks read it)", () => {
+  const upc = (...codes: string[]) => codes.map((identifier) => ({ identifier, identifier_type: "UPC" }));
+  const size = (eu: string, ...codes: string[]) => ({ id: `v${eu}`, sizes: [{ size: "US M 8", type: "us m" }, { size: `EU ${eu}`, type: "eu" }], identifiers: upc(...codes) });
+
+  it("keeps only Nike's code on each size of the classic pair (StockX list of 2026-12-27)", () => {
+    const out = withOfficialGtins({
+      slug: CLASSIC,
+      variants: [size("41", "194500874930", "194500874961", "194500874923"), size("42", "194500874923", "194500874978"), size("43", "194500874923", "194500874930"), size("35.5")],
+    });
+    expect(out.variants.map((v) => extractVariantGtin(v as never))).toEqual(["194500874923", "194500874930", "194500874954", "194500874831"]);
+    expect(out.variants.map((v) => extractVariantEan(v as never))).toEqual([null, null, null, null]);
+  });
+  it("empties the Utopia edition", () => {
+    const out = withOfficialGtins({ slug: UTOPIA, variants: [{ ...size("43", "194500874954"), gtin: "194500874954", ean: "0194500874954" }] });
+    expect(extractVariantGtin(out.variants[0] as never)).toBeNull();
+    expect(extractVariantEan(out.variants[0] as never)).toBeNull();
+  });
+  it("another product only loses the classic codes; an untouched payload is the same object", () => {
+    const other = withOfficialGtins({ slug: "some-other-shoe", variants: [size("44", "194500874961", "196151824432")] });
+    expect(extractVariantGtin(other.variants[0] as never)).toBe("196151824432");
+    const clean = { slug: "some-other-shoe", variants: [size("44", "196151824432")] };
+    expect(withOfficialGtins(clean)).toBe(clean);
+    expect(withOfficialGtins(undefined)).toBeUndefined();
+  });
+  it("applied twice gives the same codes", () => {
+    const once = withOfficialGtins({ slug: CLASSIC, variants: [size("44", "194500875005")] });
+    expect(withOfficialGtins(once)).toEqual(once);
   });
 });

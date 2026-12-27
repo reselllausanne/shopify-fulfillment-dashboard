@@ -1,5 +1,6 @@
 import { prisma, prismaDirect } from "@/app/lib/prisma";
 import { validateGtin } from "@/app/lib/normalize";
+import { withOfficialGtins } from "@/galaxus/gtin/officialGtins";
 import { fetchStockxProductByIdOrSlugRaw, extractVariantGtin, extractVariantEan } from "@/galaxus/kickdb/client";
 import { assertMappingIntegrity, buildProviderKey } from "@/galaxus/supplier/providerKey";
 import { stxDataSource } from "@/pckt/config";
@@ -482,10 +483,11 @@ export type StxIngestResult = {
  * mapping can attach `kickdbVariantId`.
  */
 export async function ingestStxFromRawPayload(
-  payload: any,
+  rawPayload: any,
   kickdbProductId: string,
   options?: { skipZeroStock?: boolean; skipShopifyPriceSync?: boolean }
 ): Promise<StxIngestResult> {
+  const payload = withOfficialGtins(rawPayload);
   const startedAt = Date.now();
   const now = new Date();
   const cleanId = String(kickdbProductId ?? "").trim();
