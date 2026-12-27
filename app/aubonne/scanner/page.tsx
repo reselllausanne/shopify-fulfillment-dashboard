@@ -250,6 +250,9 @@ export default function AubonneScannerPage() {
               {warm === "loading" ? "Chargement de nos ventes…" : warm === "ready" ? "Nos ventes 180 j sont chargées." : "Ventes non chargées : le premier scan sera plus lent."}
             </p>
           </div>
+          <a href="/aubonne/photo" className="ml-auto rounded-lg bg-sky-700 px-4 py-3 text-sm font-medium">
+            Photo étiquettes
+          </a>
           <button
             type="button"
             onClick={() => setCamera((c) => !c)}
