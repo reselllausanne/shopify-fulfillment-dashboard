@@ -85,6 +85,8 @@ export type SupplierRow = {
   expressBuyPrice: unknown;
   lastSyncAt: Date | string | null;
   updatedAt: Date | string | null;
+  /** Found under another barcode of the same model and size (KickDB), not under the line's own. */
+  otherBarcode?: boolean;
 };
 
 export type BestSourceOffer = {
@@ -110,6 +112,8 @@ export type BestSourceOffer = {
   url: string | null;
   seenAt: string | null;
   stale: boolean;
+  /** Found under another barcode of the same model and size (KickDB): check the pair before buying. */
+  otherBarcode?: boolean;
 };
 
 export type StockxReference = { chf: number; source: "LIVE" | "CATALOG"; lane: StockxLane | null; checkedAt: string | null };
@@ -354,6 +358,7 @@ export function buildBestSource(input: BestSourceInput): BestSourceResult {
         url,
         seenAt,
         stale: ageMs(seenAt, now) > STALE_AFTER_MS,
+        ...(row.otherBarcode ? { otherBarcode: true } : {}),
       });
     }
   }
@@ -376,6 +381,7 @@ export function buildBestSource(input: BestSourceInput): BestSourceResult {
   }
   if (channel && saleChf == null) notes.push("Prix de vente inconnu : la marge ne peut pas être calculée.");
   if (best && best.sizeMatches !== false && offers.some((o) => o.sizeMatches === false)) notes.push("Une offre au même code-barres annonce une autre taille : elle est signalée, pas proposée.");
+  if (offers.some((o) => o.otherBarcode)) notes.push("Offre trouvée sous un autre code-barres du même modèle et de la même taille (KickDB) : vérifier la paire avant d'acheter.");
   if (best?.stale) notes.push("Le prix de la meilleure offre a plus de deux jours : le vérifier chez le fournisseur.");
 
   const economics = channel ? CHANNEL_ECONOMICS[channel] : null;
@@ -409,7 +415,11 @@ export function buildBestSource(input: BestSourceInput): BestSourceResult {
 
 // ───────────────────────────── Reads ─────────────────────────────
 
-export type BestSourceDb = Pick<PrismaClient, "orderBookUnit" | "buyerLineVerdict" | "orderMatch" | "galaxusOrderLine" | "decathlonOrderLine" | "variantMapping" | "supplierVariant" | "partner">;
+export type BestSourceDb = Pick<PrismaClient, "orderBookUnit" | "buyerLineVerdict" | "orderMatch" | "galaxusOrderLine" | "decathlonOrderLine" | "variantMapping" | "supplierVariant" | "partner"> &
+  Partial<Pick<PrismaClient, "kickDBVariant">>;
+
+/** At most this many other barcodes of the same model and size are searched. */
+export const MAX_SIBLING_GTINS = 12;
 
 const ROW_SELECT = {
   id: true,
@@ -432,8 +442,54 @@ const ROW_SELECT = {
   updatedAt: true,
 } as const;
 
-/** Supplier rows of one barcode: SupplierVariant.gtin, plus the rows a VariantMapping ties to it. */
+/**
+ * The other barcodes of the same model and size (KickDB: same product, same EU or US size). A shop may list the
+ * pair under its American barcode while the order carries the European one: without this it stays « introuvable ».
+ * Indexed reads only (KickDBVariant.gtin / .ean, then .productId). Never fails: no KickDB, no sibling.
+ */
+export async function siblingGtins(db: BestSourceDb, gtin: string): Promise<string[]> {
+  const spellings = gtinSpellings(gtin);
+  if (!spellings.length || !db.kickDBVariant) return [];
+  try {
+    const own = await db.kickDBVariant.findMany({
+      where: { OR: [{ gtin: { in: spellings } }, { ean: { in: spellings } }] },
+      select: { productId: true, sizeEu: true, sizeUs: true },
+      take: 5,
+    });
+    const sizes = own.flatMap((v) => [v.sizeEu ? { productId: v.productId, sizeEu: v.sizeEu } : null, v.sizeUs ? { productId: v.productId, sizeUs: v.sizeUs } : null]).filter((w): w is NonNullable<typeof w> => Boolean(w));
+    if (!sizes.length) return [];
+    const same = await db.kickDBVariant.findMany({ where: { OR: sizes }, select: { gtin: true, ean: true }, take: 40 });
+    const mine = new Set(spellings.map((g) => gtinKey(g)));
+    const out = new Set<string>();
+    for (const v of same) for (const g of [v.gtin, v.ean]) if (gtinKey(g) && !mine.has(gtinKey(g))) out.add(String(g).replace(/\D/g, ""));
+    return [...out].slice(0, MAX_SIBLING_GTINS);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Supplier rows of one barcode: SupplierVariant.gtin, plus the rows a VariantMapping ties to it, plus the rows of the
+ * other barcodes of the same model and size (marked `otherBarcode`). A StockX row under another barcode is left out
+ * when the line's own barcode has one: it is the same ask.
+ */
 export async function loadSupplierRows(db: BestSourceDb, gtin: string): Promise<SupplierRow[]> {
+  const [own, siblings] = await Promise.all([loadBarcodeRows(db, gtin), siblingGtins(db, gtin)]);
+  if (!siblings.length) return own;
+  const seen = new Set(own.map((r) => r.id));
+  const ownStockx = own.some((r) => supplierKeyOf(r.supplierVariantId, r.providerKey) === "stx");
+  const more = (await Promise.all(siblings.map((g) => loadBarcodeRows(db, g).catch(() => [] as SupplierRow[])))).flat();
+  const extra: SupplierRow[] = [];
+  for (const r of more) {
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    if (ownStockx && supplierKeyOf(r.supplierVariantId, r.providerKey) === "stx") continue;
+    extra.push({ ...r, otherBarcode: true });
+  }
+  return [...own, ...extra].slice(0, MAX_ROWS);
+}
+
+async function loadBarcodeRows(db: BestSourceDb, gtin: string): Promise<SupplierRow[]> {
   const spellings = gtinSpellings(gtin);
   if (!spellings.length) return [];
   const mapped = await db.variantMapping.findMany({

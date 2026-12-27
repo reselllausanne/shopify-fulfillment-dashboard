@@ -311,7 +311,9 @@ export function shouldRebuyCancelled(input: {
   if (input.alreadyRebought) return { rebuy: false, reason: "already_rebought" };
   const p = String(input.precheckStatus ?? "");
   if (p === "oos_no_ask") return { rebuy: false, reason: "sold_out" };
-  if (p === "excluded_brand" || p === "no_variant_match") return { rebuy: false, reason: p };
+  if (p === "excluded_brand") return { rebuy: false, reason: p };
+  // `no_variant_match` = our price table lacks the pair, not a verdict on StockX (#7890, blocked for weeks): the
+  // buyer goes to the page, whose own margin and size checks decide, exactly as for a first buy.
   if (p === "too_expensive") return { rebuy: false, reason: "too_expensive" };
   return { rebuy: true, reason: p === "buyable" ? "buyable" : `precheck_${p || "unknown"}` };
 }

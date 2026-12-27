@@ -43,11 +43,12 @@ export function sizeVerdictFromVariants(
   // Same US-numbers chart, and the Shopify label came from that column: it is a US size the
   // KickDB rows simply lack (#8175 361 Degrees "8.5" vs 5…13). The US path converts it.
   if (!hits.length && usNumbersChart && Number(eu) > 0 && Number(eu) < 16) return { kind: "no_eu_chart" };
-  // Letter size whose row lacks the EU label (#8225 FOG Essentials hoodie: M only as "US M").
+  // Letter size: the US label carries the same letter, whether the row has the EU label too (#8299 FOG
+  // hoodie "US S" / "S", refused 20 times) or lacks it (#8225 FOG hoodie: M only as "US M").
+  const usLetter = (us: string | null) => euKey(String(us ?? "").replace(/^US\s*/i, ""));
   if (
-    !hits.length &&
     /^(?:x{0,3}s|m|x{0,3}l)$/.test(eu) &&
-    variants.some((x) => euKey(String(x.sizeUs ?? "").replace(/^US\s*/i, "")) === eu)
+    (hits.length ? hits.every((h) => usLetter(h.sizeUs) === eu) : variants.some((x) => usLetter(x.sizeUs) === eu))
   ) {
     return { kind: "exact", us: eu.toUpperCase() };
   }
