@@ -1,7 +1,7 @@
 import { deflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { autoPostForm, CookieJar, cookieMatches, downloadDue, exportUrl } from "../portalDownload";
-import { xlsxRows } from "../xlsxRows";
+import { xlsxRows, xmlPieces } from "../xlsxRows";
 
 /** A minimal zip (deflated entries) for the Excel reader. */
 function zip(files: Record<string, string>): Buffer {
@@ -34,6 +34,17 @@ function zip(files: Record<string, string>): Buffer {
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, dir, end]);
 }
+
+describe("xmlPieces (sheets larger than Node's longest string)", () => {
+  const xml = "<d>" + Array.from({ length: 50 }, (_, i) => `<row r="${i}"><c>é${i}</c></row>`).join("") + "</d>";
+  it("loses nothing and never cuts a row, whatever the piece size", () => {
+    for (const size of [1, 10, 37, 200, 10_000]) {
+      const pieces = [...xmlPieces(Buffer.from(xml), "</row>", size)];
+      expect(pieces.join("")).toBe(xml);
+      for (const p of pieces.slice(0, -1)) expect(p.endsWith("</row>")).toBe(true);
+    }
+  });
+});
 
 describe("xlsxRows", () => {
   it("reads shared strings, inline strings, numbers and skipped cells", () => {

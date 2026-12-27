@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
 import { CookieJar, PORTAL, PORTAL_DIR, PORTAL_SESSION, SessionExpired, UA, browse, readSession, writeJson } from "./portalDownload";
-import { xlsxRows } from "./xlsxRows";
+import { xlsxRowIter } from "./xlsxRows";
 
 /**
  * Galaxus « Assortment errors » (supplier portal → Assortment → Errors → « Download Error Report »): every product
@@ -12,7 +12,9 @@ import { xlsxRows } from "./xlsxRows";
  *
  *   .data/galaxus-portal/YYYY-MM-DD/assortment-errors.xlsx    the file as it came
  *   .data/galaxus-portal/assortment-errors.json              summary of the last download, and its status
- *   table GalaxusAssortmentError                              one line per product and error, replaced each day
+ *   table GalaxusAssortmentError                              one line per product and error, replaced each day;
+ *                                                             an error with more than MAX_STORED_PER_ERROR lines is
+ *                                                             counted in the summary and left in the file only
  *
  *   GALAXUS_ASSORTMENT_ERRORS=0   off (on with GALAXUS_PORTAL_SYNC=1)
  */
@@ -61,9 +63,11 @@ export type AssortmentErrorRow = {
 };
 
 /** Pure: the sheet's rows → one line per product and error (header names as Galaxus writes them). */
-export function errorRowsOf(rows: string[][]): AssortmentErrorRow[] {
-  const [head, ...data] = rows;
-  if (!head) return [];
+export function errorRowsOf(rows: Iterable<string[]>): AssortmentErrorRow[] {
+  const data = rows[Symbol.iterator]();
+  const first = data.next();
+  if (first.done) return [];
+  const head = first.value;
   const at = (name: string) => head.findIndex((h) => String(h).trim().toLowerCase() === name.toLowerCase());
   const col = {
     key: at("Partner Product Id"),
@@ -82,7 +86,8 @@ export function errorRowsOf(rows: string[][]): AssortmentErrorRow[] {
   const txt = (r: string[], i: number) => (i >= 0 ? String(r[i] ?? "").trim() || null : null);
   const seen = new Set<string>();
   const out: AssortmentErrorRow[] = [];
-  for (const r of data) {
+  for (let n = data.next(); !n.done; n = data.next()) {
+    const r = n.value;
     const providerKey = txt(r, col.key);
     const errorTitle = txt(r, col.title);
     if (!providerKey || !errorTitle) continue;
@@ -194,6 +199,17 @@ export async function fetchAssortmentErrorReport(jar: CookieJar, deps: Deps = {}
   return buf;
 }
 
+/**
+ * Since 2026-12-25 Galaxus reports ~700,000 lines, mostly one error of its own (« Product Type assignment is
+ * missing »). Rewriting all of them in the database every day would cost far more than anyone reads there.
+ */
+export const MAX_STORED_PER_ERROR = 100_000;
+export function storedRows(rows: AssortmentErrorRow[], max = MAX_STORED_PER_ERROR): AssortmentErrorRow[] {
+  const count = new Map<string, number>();
+  for (const r of rows) count.set(r.errorTitle, (count.get(r.errorTitle) ?? 0) + 1);
+  return rows.filter((r) => (count.get(r.errorTitle) ?? 0) <= max);
+}
+
 const INSERT_SQL = `
   INSERT INTO "GalaxusAssortmentError" ("providerKey", "errorTitle", "further", "gtin", "brand", "productName", "category",
     "errorValue", "feedField", "actionType", "failureDate", "reportDay")
@@ -210,7 +226,7 @@ export async function storeAssortmentErrors(rows: AssortmentErrorRow[], day: str
       await tx.$executeRawUnsafe(`DELETE FROM "GalaxusAssortmentError"`);
       for (let i = 0; i < rows.length; i += 2_000) await tx.$executeRawUnsafe(INSERT_SQL, JSON.stringify(rows.slice(i, i + 2_000)), day);
     },
-    { timeout: 120_000 }
+    { timeout: 600_000 }
   );
 }
 
@@ -244,9 +260,9 @@ export async function downloadAssortmentErrors(now: Date = new Date()): Promise<
     const day = zurichDay(now);
     await fs.mkdir(path.join(PORTAL_DIR, day), { recursive: true });
     await fs.writeFile(path.join(PORTAL_DIR, day, "assortment-errors.xlsx"), file);
-    const rows = errorRowsOf(xlsxRows(file));
+    const rows = errorRowsOf(xlsxRowIter(file));
     if (rows.length === 0 && (before.summary?.lines ?? 0) > 1_000) throw new Error("Rapport d'erreurs Galaxus vide alors que le précédent ne l'était pas : table gardée telle quelle.");
-    await storeAssortmentErrors(rows, day);
+    await storeAssortmentErrors(storedRows(rows), day);
     const summary = summarize(rows, now, day);
     await writeJson(SUMMARY, { lastTryAt: tried.lastTryAt, lastOkAt: now.toISOString(), error: null, summary } satisfies AssortmentErrorStatus, 0o644);
     return summary;
