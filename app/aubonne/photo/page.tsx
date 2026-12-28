@@ -5,10 +5,10 @@ import type { PhotoItem, PhotoSize } from "@/lib/aubonne/photoVerdict";
 import type { ScanEntry } from "@/lib/aubonne/scanLog";
 
 /** `items` null: being read. `blob` kept while the server has not received it. */
-type Shot = { id: string; thumb: string; items: PhotoItem[] | null; error: string | null; blob?: Blob };
+type Shot = { id: string; serverId?: string; thumb: string; items: PhotoItem[] | null; error: string | null; blob?: Blob };
 
 /** Small print on the tags needs pixels: keep the photo this wide. */
-const UPLOAD_WIDTH = 2400;
+const UPLOAD_WIDTH = 2000;
 
 const BOX: Record<PhotoItem["code"], string> = {
   ACHETER: "bg-emerald-600 text-white",
@@ -26,7 +26,7 @@ function toJpeg(source: HTMLVideoElement | ImageBitmap, width: number, height: n
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
   canvas.getContext("2d")!.drawImage(source, 0, 0, canvas.width, canvas.height);
-  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Photo illisible"))), "image/jpeg", 0.85));
+  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Photo illisible"))), "image/jpeg", 0.8));
 }
 
 export default function AubonnePhotoPage() {
@@ -55,17 +55,32 @@ export default function AubonnePhotoPage() {
     };
   }, []);
 
-  // What was already scanned stays on the server: show it again after a reload.
-  useEffect(() => {
+  // What was already scanned stays on the server: show it again after a reload, and pick up later lookups.
+  const reload = useCallback(() => {
     fetch("/api/aubonne/photo", { cache: "no-store" })
       .then((r) => r.json())
       .then((data) => {
         if (!data.ok) return;
-        const kept: Shot[] = (data.entries as ScanEntry[]).map((e) => ({ id: e.id, thumb: `/api/aubonne/photo?photo=${e.id}`, items: e.items, error: e.error }));
-        setShots((prev) => [...prev, ...kept.filter((k) => !prev.some((p) => p.id === k.id))]);
+        const kept = new Map<string, Shot>(
+          (data.entries as ScanEntry[]).map((e) => [e.id, { id: e.id, thumb: `/api/aubonne/photo?photo=${e.id}`, items: e.items, error: e.error }])
+        );
+        setShots((prev) => {
+          const updated = prev.map((p) => kept.get(p.serverId ?? p.id) ?? p);
+          const shownIds = new Set(updated.map((p) => p.serverId ?? p.id));
+          return [...updated, ...[...kept.values()].filter((k) => !shownIds.has(k.id))];
+        });
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => reload(), [reload]);
+
+  const pending = shots.some((s) => s.items?.some((i) => (i as { pending?: boolean }).pending));
+  useEffect(() => {
+    if (!pending) return;
+    const timer = window.setInterval(reload, 6_000);
+    return () => window.clearInterval(timer);
+  }, [pending, reload]);
 
   const upload = useCallback(async (id: string, blob: Blob) => {
     if (sending.current.has(id)) return;
@@ -79,7 +94,7 @@ export default function AubonnePhotoPage() {
       const data = await res.json();
       if (!data.ok) throw new Error(data.error);
       const entry = data.entry as ScanEntry;
-      patch({ items: entry.items, error: entry.error, blob: undefined });
+      patch({ items: entry.items, error: entry.error, blob: undefined, serverId: entry.id });
       if (entry.items.some((i) => i.code === "ACHETER")) navigator.vibrate?.([80, 60, 80]);
     } catch {
       patch({ items: [], error: "Pas envoyée : nouvel essai tout seul, garde la page ouverte." });

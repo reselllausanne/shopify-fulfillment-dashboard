@@ -23,11 +23,31 @@ async function refreshShelf(tag: ShopTag): Promise<void> {
   await Promise.race([check, new Promise((r) => setTimeout(r, NIKE_WAIT_MS))]);
 }
 
-async function itemFor(tag: ShopTag): Promise<ScanEntry["items"][number]> {
-  await refreshShelf(tag).catch((err) => console.warn("aubonne photo: shelf refresh failed", tag.styleColor, err));
+type Item = ScanEntry["items"][number];
+
+async function itemFor(tag: ShopTag): Promise<Item> {
   const scan = await scanAubonneCode(tag.styleColor);
   const shelf = scan.ok ? scan.sizes.map((s) => ({ gtin: s.gtin, sizeEu: s.sizeEu, level: s.level })) : [];
   return { ...photoItem(tag, scan), retailChf: tag.retailChf, shelf };
+}
+
+/** Answer at once from what we already hold; a style the store scan never met is looked up afterwards. */
+async function quickItem(tag: ShopTag): Promise<Item> {
+  const known = await prisma.aubonneStoreStock.count({ where: { styleColor: tag.styleColor } });
+  if (known) return itemFor(tag);
+  const placeholder = photoItem(tag, { ok: false, error: "" });
+  return { ...placeholder, note: "Gardé. Recherche en cours, reviens voir la liste.", retailChf: tag.retailChf, shelf: [], pending: true };
+}
+
+/** After the answer: today's sizes at Nike (and the slow lookups), written over the same scan. */
+async function complete(entry: ScanEntry, tags: ShopTag[]): Promise<void> {
+  const items = await Promise.all(
+    tags.map(async (tag) => {
+      await refreshShelf(tag).catch((err) => console.warn("aubonne photo: shelf refresh failed", tag.styleColor, err));
+      return itemFor(tag).catch(() => entry.items.find((i) => i.styleColor === tag.styleColor)!);
+    })
+  );
+  await appendScan({ ...entry, items });
 }
 
 /** One photo of shelf tags → kept on the server, then one line per style: buy or not, which sizes. */
@@ -40,12 +60,15 @@ export async function POST(req: NextRequest) {
     }
     const photo = Buffer.from(await file.arrayBuffer());
     const entry: ScanEntry = { id: await savePhoto(photo), at: new Date().toISOString(), items: [], error: null };
+    let tags: ShopTag[] = [];
     try {
-      entry.items = await Promise.all((await readShopTags(photo)).map(itemFor));
+      tags = await readShopTags(photo);
+      entry.items = await Promise.all(tags.map(quickItem));
     } catch (err) {
       entry.error = err instanceof Error ? err.message : String(err);
     }
     await appendScan(entry);
+    if (tags.length) void complete(entry, tags).catch((err) => console.warn("aubonne photo: completion failed", entry.id, err));
     return NextResponse.json({ ok: true, entry }, { headers: noStore });
   } catch (err) {
     return NextResponse.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
