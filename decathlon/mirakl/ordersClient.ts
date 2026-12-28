@@ -103,7 +103,8 @@ export function buildDecathlonOrdersClient() {
     /** Mirakl RT11 returns API (seller). */
     listReturnsRt11: (params?: Record<string, string | number | boolean>) =>
       fetchJson(buildUrl(auth.baseUrl, "/api/returns", params), auth),
-    getOrder: (orderId: string) => fetchJson(buildUrl(auth.baseUrl, `/api/orders/${orderId}`), auth),
+    /** One order, as `{ orders: [order] }`: `/api/orders/{id}` is gone at Decathlon (410), OR11 filters by id. */
+    getOrder: (orderId: string) => fetchJson(buildUrl(auth.baseUrl, "/api/orders", { order_ids: orderId }), auth),
     listCarriers: () => fetchJson(buildUrl(auth.baseUrl, "/api/shipping/carriers"), auth),
     acceptOrder: (orderId: string, payload: unknown) =>
       putJson(buildUrl(auth.baseUrl, `/api/orders/${orderId}/accept`), auth, payload),

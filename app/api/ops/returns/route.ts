@@ -179,6 +179,8 @@ export async function GET(req: NextRequest) {
           { platform: "shopify", localStatus: { in: DONE }, completedAt: { gte: since } },
           // Other marketplaces: the desk expects their parcels like any other; the SAV console only sees the ones to put flat.
           { platform: { not: "shopify" }, localStatus: { in: warehouse ? ["pending_receipt", "failed", "inspecting", "inspected"] : ["pending_receipt", "failed"] } },
+          // Refunded by itself right after the control (Decathlon): its pair may still have to be taken in.
+          ...(warehouse ? [{ platform: { not: "shopify" }, localStatus: "completed", completedAt: { gte: since }, rawJson: { path: ["opsInspection", "restocked"], equals: true } }] : []),
         ],
       },
       orderBy: { createdAt: "desc" },

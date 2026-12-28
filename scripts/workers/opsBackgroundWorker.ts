@@ -11,6 +11,7 @@ import { runStxPriceStockRefresh, runStxSync } from "@/galaxus/jobs/stxSync";
 import { claimJob, completeJob, failJob, touchJob } from "@/galaxus/jobs/queue";
 import { runOpsJob } from "@/galaxus/ops/jobRunner";
 import { startStxSnapshotReconcileLoop } from "@/galaxus/ops/stxSnapshotReconcile";
+import { startDecathlonLoop } from "@/decathlon/stock/loop";
 import { startAlertsLoop } from "@/lib/alerts/loop";
 import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
 import { startLostParcelLoop } from "@/lib/lostParcel/loop";
@@ -71,6 +72,8 @@ async function run() {
   startStockxSyncLoop();
   // Off unless WAREHOUSE_GALAXUS_MIRROR is set (shadow | live): shelves → WarehouseChannelStock → Galaxus feed.
   startWarehouseChannelStockLoop(defaultOrigin);
+  // Off unless WAREHOUSE_DECATHLON_MIRROR is set (shadow | live): Decathlon orders, warehouse offers, returns and payout check.
+  startDecathlonLoop();
   // On with the sales link unless WAREHOUSE_AUTO_RESERVE=0: every order line served from the stock gets its pair at once,
   // cheapest sellable first, so a depositor's sale is his the moment the order arrives (lib/warehouse/autoReserve.ts).
   startWarehouseAutoReserveLoop();

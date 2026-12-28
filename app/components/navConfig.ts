@@ -215,7 +215,7 @@ const LEGACY: NavGroup = {
     {
       title: "Anciens tableaux",
       links: [
-        { label: "Decathlon (vue générale)", href: "/decathlon" },
+        { label: "Decathlon", href: "/decathlon" },
         { label: "Galaxus factures", href: "/galaxus/invoices" },
         { label: "Galaxus base de données", href: "/galaxus/db" },
         { label: "Écran TV", href: "/tv" },

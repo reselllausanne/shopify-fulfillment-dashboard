@@ -1,3 +1,4 @@
+import { settlesByItself } from "@/decathlon/returns/receipt/settleRule";
 import { prisma } from "@/app/lib/prisma";
 import { validateGtin } from "@/app/lib/normalize";
 import { extractGtinFromOfferSku } from "@/decathlon/returns/restockFromReturnLine";
@@ -199,7 +200,7 @@ export function returnTaskQuote(row: Pick<FileRow, "platform" | "returnAmount" |
  * whatever the channel. The SAV refunds a Shopify return from its sheet; a Decathlon or Galaxus one on the portal.
  * Never fails the control: an error comes back as null and is logged.
  */
-async function openTaskForInspectedFile(row: FileRow, raw: any, inspection: ReturnInspection, pairs: ReturnPair[]): Promise<{ id: string; title: string } | null> {
+export async function openTaskForInspectedFile(row: FileRow, raw: any, inspection: ReturnInspection, pairs: ReturnPair[]): Promise<{ id: string; title: string } | null> {
   try {
     const first = pairs[0] ?? null;
     const line = Array.isArray(raw.lineItems) ? raw.lineItems[0] : null;
@@ -340,10 +341,13 @@ export async function inspectShopifyReturn(input: {
         }),
       },
     });
-    const savTask = await openTaskForInspectedFile(row, raw, inspection, side?.pairs ?? []);
+    // A Decathlon pair checked ok is refunded by itself within minutes (decathlon/returns/receipt/settle.ts): nothing
+    // to decide, customer service hears of it only when Decathlon keeps refusing.
+    const autoRefund = settlesByItself({ ...row, localStatus: "inspected", rawJson: { ...raw, opsInspection: inspection } });
+    const savTask = autoRefund ? null : await openTaskForInspectedFile(row, raw, inspection, side?.pairs ?? []);
     // A size exchange checked ok: the new size goes to the buyer now (never on a pair that came back not ok).
     if (restocked) await releaseExchangeAfterCheck(row.id, input.by);
-    return { ok: true, restocked, returnId: row.id, platform: row.platform, orderName: raw?.order?.name ?? row.externalOrderId, pairs: side?.pairs ?? [], savTask };
+    return { ok: true, restocked, returnId: row.id, platform: row.platform, orderName: raw?.order?.name ?? row.externalOrderId, pairs: side?.pairs ?? [], savTask, autoRefund };
   } catch (error) {
     await prisma.marketplaceReturn.update({
       where: { id: row.id },

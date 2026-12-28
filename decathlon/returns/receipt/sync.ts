@@ -26,6 +26,7 @@ import {
   mapTerminalMiraklStatusToProcessStep,
   resolveRemoteReturnStatus,
 } from "./remoteStatus";
+import { canSettleDecathlonReturn } from "./settleRule";
 import {
   extractReturnLabelNumberFromPdf,
   pickReturnLabelDocumentId,
@@ -220,7 +221,7 @@ async function reconcileClosedPendingReturns(options: {
   const pendingRows = await prisma.marketplaceReturn.findMany({
     where: {
       platform: options.platform,
-      localStatus: { in: ["pending_receipt", "failed", "processing"] },
+      localStatus: { in: ["pending_receipt", "failed", "processing", "inspected"] },
     },
     orderBy: { updatedAt: "desc" },
     take: 200,
@@ -228,6 +229,8 @@ async function reconcileClosedPendingReturns(options: {
 
   let reconciled = 0;
   for (const row of pendingRows) {
+    // Checked « ok » here: closed at Decathlon does not say the customer was paid back, the settlement checks it.
+    if (canSettleDecathlonReturn(row)) continue;
     const remoteStatus = await resolveRemoteReturnStatus({
       client: options.client,
       externalReturnId: row.externalReturnId,
@@ -378,11 +381,12 @@ export async function syncMarketplaceReturns(options?: {
 
     const existing = await prisma.marketplaceReturn.findUnique({
       where: { platform_externalReturnId: { platform, externalReturnId } },
-      select: { localStatus: true, returnLabelNumber: true },
+      select: { localStatus: true, returnLabelNumber: true, rawJson: true },
     });
 
-    const terminalLocal = new Set(["completed", "rejected", "processing", "failed", "received"]);
-    const preserveLocalStatus = Boolean(existing && terminalLocal.has(String(existing.localStatus)));
+    // Only a file still waiting for its parcel follows Mirakl: anything done here (controlled at the desk, refunded,
+    // refused) is ours and never goes back to « waiting » because Mirakl has not closed the return yet.
+    const preserveLocalStatus = Boolean(existing && String(existing.localStatus) !== "pending_receipt");
 
     const returnLabelNumber = await resolveReturnLabelNumber({
       client,
@@ -403,6 +407,8 @@ export async function syncMarketplaceReturns(options?: {
       preserveLocalStatus,
       existingLocalStatus: existing?.localStatus,
     });
+    // The control written by the desk (state of the pair, pairs taken in) lives in the same JSON: kept.
+    fields.rawJson = { ...((existing?.rawJson as Record<string, unknown> | null) ?? {}), ...(ret ?? {}) };
 
     await prisma.marketplaceReturn.upsert({
       where: { platform_externalReturnId: { platform, externalReturnId } },
