@@ -1,11 +1,12 @@
 /** What the GOAT buyer reads and writes in our own systems (buyer.ts holds the logic). */
 import path from "node:path";
+import { normalizeGoatOrder } from "@/app/lib/goat/normalize";
 import { prisma } from "@/app/lib/prisma";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 import { listOpenUnits, setUnitSupply, type BookUnit } from "@/lib/orderbook/book";
 import { ALERT_MAX_AGE_MS } from "@/lib/orderbook/goatOrderAlert";
 import { goatSalesOf, styleOfSku } from "@/lib/orderbook/goatSale";
-import { goatEta } from "@/lib/orderbook/goatSync";
+import { goatEta, goatWord } from "@/lib/orderbook/goatSync";
 import { plainRef } from "@/lib/orderbook/rules";
 import { buildTodo } from "@/lib/orderbook/todo";
 import { filterRebuyHits, findUnlinkedStockxMatches, searchGmailPurchaseHits } from "@/lib/stockxAutoCheckout/prebuyDedupe";
@@ -18,6 +19,7 @@ import type { BuyDeps, GoatJob } from "./buyer";
 import { withGoatCheckout } from "./checkout";
 import { pairKeyOf } from "./claims";
 import { linkGoatPurchase } from "./link";
+import { readGoatOrders } from "./read";
 
 /** A Galaxus attempt leaves no closing mark when nothing changed: past this age it is an old one. */
 const GALAXUS_ATTEMPT_MS = 30 * 60_000;
@@ -148,6 +150,7 @@ export function liveBuyDeps(): BuyDeps {
   return {
     taken,
     checkout: withGoatCheckout,
+    history: async () => new Map((await readGoatOrders()).map((raw) => normalizeGoatOrder(raw)).flatMap((o) => (o ? [o.number, o.orderNumber].filter(Boolean).map((n) => [String(n), goatWord(o.statusKey, o.statusTitle)] as const) : []))),
     model: goatCostModel,
     record: async (job, goatOrder, chf) => {
       await setUnitSupply(prisma, { unitId: job.unitId, source: "GOAT", actor: "acheteur GOAT", supplierName: "GOAT", supplierRef: goatOrder, purchasedAt: new Date(), eta: goatEta(new Date()), note: `Achetée sur GOAT par l'acheteur automatique, environ ${Math.round(chf)} CHF tout compris.` });

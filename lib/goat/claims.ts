@@ -9,15 +9,14 @@ import { zurichParts } from "@/lib/alerts/time";
  */
 export type ClaimStatus =
   | "busy" // the page is open, nothing sent
-  | "paying" // written just before the click: whatever happens next, a payment may have left
+  | "waiting" // PayPal's link is on the phone: a person may confirm it at any moment
   | "paid"
-  | "unknown" // the payment left, no clear answer: a person looks
   | "refused"; // nothing paid; the pair is free again, the GOAT buyer comes back to it after REFUSED_MS
-export type Claim = { key: string; unitId: string; orderRef: string; title: string; at: number; status: ClaimStatus; goatOrder?: string; chf?: number; reason?: string };
+export type Claim = { key: string; unitId: string; orderRef: string; title: string; at: number; status: ClaimStatus; goatOrder?: string; chf?: number; reason?: string; /** PayPal's page for this order. */ payUrl?: string };
 
 export const REFUSED_MS = 12 * 3_600_000;
-/** The card was refused: no purchase at all for this long, then one try tells whether it was topped up. */
-export const CARD_PAUSE_MS = 3 * 3_600_000;
+/** PayPal keeps an order 3 h until it is opened, then 3 h until it is confirmed: past this the link is dead. */
+export const LINK_MS = 7 * 3_600_000;
 /** A page left open by a crash; a purchase takes 1 to 6 minutes. */
 export const STALE_MS = 20 * 60_000;
 
@@ -25,8 +24,6 @@ const dir = () => process.env.GOAT_BUYER_DIR || path.join(process.cwd(), ".data"
 const claimFile = (key: string) => path.join(dir(), "claims", `${key.replace(/[^\w.-]+/g, "_")}.json`);
 /** A person's switch. Absent: nothing is bought without a named order. */
 export const onFile = () => path.join(dir(), "goat.on");
-/** Set when a payment has no clear answer: no more purchase until a person says so. */
-export const haltFile = () => path.join(dir(), "goat.halt");
 
 /** Pure: "shopify:12:rebuy:ab:9" → "shopify:12"; "galaxus:<line>:0" stays. */
 export const pairKeyOf = (key: string): string => key.split(":").slice(0, key.startsWith("galaxus:") ? 3 : 2).join(":");
@@ -84,27 +81,13 @@ export function takenByGoat(key: string): boolean {
   return c === "broken" || (c != null && c.status !== "refused");
 }
 
-/** Pure: GOAT's refusal is about the card (empty, blocked), not about the pair. */
-export const cardRefused = (reason: string | null | undefined): boolean => /insufficient funds|card (was |has been )?declined|payment.{0,40}declined/i.test(reason ?? "");
-/** Pure: the card was refused a moment ago. */
-export const cardPaused = (claims: Claim[], now: Date): boolean => claims.some((c) => c.status === "refused" && cardRefused(c.reason) && now.getTime() - c.at < CARD_PAUSE_MS);
-
-/** Pure: what today's purchases cost, those without a clear answer included. */
+/** Pure: what today's purchases cost, those waiting on the phone included. */
 export function spentToday(claims: Claim[], now: Date): number {
   const today = zurichParts(now).ymd;
-  return claims.filter((c) => ["paying", "paid", "unknown"].includes(c.status) && zurichParts(new Date(c.at)).ymd === today).reduce((s, c) => s + (c.chf ?? 0), 0);
+  return claims.filter((c) => ["waiting", "paid"].includes(c.status) && zurichParts(new Date(c.at)).ymd === today).reduce((s, c) => s + (c.chf ?? 0), 0);
 }
 
 export const isGoatBuyerOn = (): boolean => fs.existsSync(onFile());
-export const goatHalt = (): string | null => {
-  try {
-    return fs.readFileSync(haltFile(), "utf8").trim() || "arrêté";
-  } catch {
-    return null;
-  }
-};
-export const haltGoat = (why: string): void => write(haltFile(), why);
-export const resumeGoat = (): void => fs.rmSync(haltFile(), { force: true });
 export const switchGoat = (on: boolean): void => (on ? write(onFile(), new Date().toISOString()) : fs.rmSync(onFile(), { force: true }));
 
 /** One purchase at a time, whoever starts it (the loop or a person). Null: another one is running. */
