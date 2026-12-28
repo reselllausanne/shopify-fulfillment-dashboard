@@ -33,6 +33,7 @@ import {
 import { attachAvailableStock } from "@/inventory/availableStock";
 import {
   calcSuggestedRetailFromStoredStxBuyPrice,
+  suggestedRetailNearOurPrice,
 } from "@/galaxus/pricing/suggestedSellPrice";
 import { publishStxStockFromAsks } from "@/galaxus/stx/stockPublish";
 import {
@@ -441,6 +442,16 @@ export async function GET(request: Request) {
       } else if (shelf.srpInclVat != null) {
         suggestedRetailPriceInclVat = shelf.srpInclVat.toFixed(2);
       }
+    }
+    // Our own pair, or a price typed by hand: the StockX suggested price has nothing to do with it.
+    const pairsInHouse = Number((gtinKey ? physicalByGtin.get(gtinKey)?.qty : 0) ?? 0);
+    if (suggestedRetailPriceInclVat && (manualLock || pairsInHouse > 0)) {
+      const near = suggestedRetailNearOurPrice({
+        suggestedInclVat: parseNumber(suggestedRetailPriceInclVat),
+        priceExVat: priceValue,
+        vatRate,
+      });
+      if (near !== null) suggestedRetailPriceInclVat = near.toFixed(2);
     }
     if (!Number.isFinite(effectiveStock) || effectiveStock <= 0) {
       continue;
