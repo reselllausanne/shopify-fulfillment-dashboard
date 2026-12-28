@@ -679,9 +679,9 @@ function OrderCard({ file, actionsEnabled, decidesAlone, openReturnId, onChanged
                   </div>
                 ) : null}
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {d.verdict === "ASK" && !req ? (
-                    <Btn variant={decidesAlone ? "plain" : "primary"} onClick={() => setAsk(askFromDecision(d))}>
-                      {decidesAlone ? "Demander à Théo (si tu hésites)" : "Demander à Théo"}
+                  {d.verdict === "ASK" && !req && !decidesAlone ? (
+                    <Btn variant="primary" onClick={() => setAsk(askFromDecision(d))}>
+                      Demander à Théo
                     </Btn>
                   ) : null}
                   {allowed && (d.action === "RETURN" || d.action === "WRONG_ITEM") ? (
