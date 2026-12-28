@@ -5,7 +5,7 @@ import type { ScanResult } from "@/app/lib/scanEngine/types";
 import type { ShippingRow } from "@/lib/warehouse/shipping";
 import PrintStationWizard from "@/app/scan/PrintStationWizard";
 import { shortRefOf } from "../_lib/format";
-import { Btn, Card, Chip, Modal, Thumb, cx } from "../_components/ui";
+import { Btn, Card, Chip, Modal, Notice, Thumb, cx } from "../_components/ui";
 import { isPicked, locationLabel } from "../prelevement/pick";
 import { siblingAdvice, type Sibling } from "./desk";
 import { orderRef, orderState, type Explanation } from "./explain";
@@ -14,6 +14,7 @@ import { QZ_TRAY_DOWNLOAD_URL, STATION_TEST_LABEL_PDF_BASE64 } from "@/lib/print
 import { checkQz, guessPrinters, setLabelPrinter, type QzCheck } from "@/app/lib/printStationClient";
 import type { PackEntry, Parcel } from "./pack";
 import type { Reprint } from "./ship";
+import type { ScanFeedback } from "../_components/scan";
 
 /** Pieces of the packing desk screen. No buyer words here (no late alerts, no purchase actions, no customer mails). */
 
@@ -213,6 +214,38 @@ export function carrierOf(r: Pick<ShippingRow, "channel" | "countryCode">): stri
 }
 
 /** The parcels closed at this desk (kept in this browser), with a reprint button. */
+/** The parcels already said OK whose label is on its way to the printer. */
+export function SendingList({ rows }: { rows: ShippingRow[] }) {
+  if (!rows.length) return null;
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+      <span className="font-semibold">{rows.length > 1 ? `${rows.length} étiquettes en cours :` : "Étiquette en cours :"}</span>
+      {rows.map((r) => (
+        <Chip key={r.key}>{r.orderRef}</Chip>
+      ))}
+    </div>
+  );
+}
+
+/** Refusals the next scan pushed off the banner before they could be read. */
+export function MissedList({ items, onSeen }: { items: ScanFeedback[]; onSeen: () => void }) {
+  if (!items.length) return null;
+  return (
+    <Notice tone="red" className="flex items-start justify-between gap-3">
+      <ul className="space-y-1">
+        {items.map((m) => (
+          <li key={`${m.at}-${m.message}`}>
+            <span className="font-semibold">{m.message}</span> {m.detail}
+          </li>
+        ))}
+      </ul>
+      <Btn size="sm" onClick={onSeen}>
+        Vu
+      </Btn>
+    </Notice>
+  );
+}
+
 export function ShippedList({ items, busy, onReprint }: { items: ShippedItem[]; busy: boolean; onReprint: (i: ShippedItem) => void }) {
   if (!items.length) return null;
   return (

@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
@@ -749,11 +749,23 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // The order is read once, its two parts together (each read is a round trip to Shopify): the person waits for the label.
+    const orderReads = new Map<string, [ReturnType<typeof fetchOrderFulfillmentMap>, ReturnType<typeof fetchOrderShippingInfo>]>();
+    const readOrder = (orderId: string) => {
+      let reads = orderReads.get(orderId);
+      if (!reads) {
+        reads = [fetchOrderFulfillmentMap(orderId), fetchOrderShippingInfo(orderId)];
+        // Awaited (and reported) where each part is used.
+        for (const read of reads) read.catch(() => undefined);
+        orderReads.set(orderId, reads);
+      }
+      return reads;
+    };
+
     // Multi-product / qty>1: refuse whole-order ship without explicit unit selection.
     if (selectedMatches.length === 1 && selectedMatches[0]?.shopifyOrderId) {
       try {
-        const map = await fetchOrderFulfillmentMap(selectedMatches[0].shopifyOrderId);
-        const info = await fetchOrderShippingInfo(selectedMatches[0].shopifyOrderId);
+        const [map, info] = await Promise.all(readOrder(selectedMatches[0].shopifyOrderId));
         if (map.order && info?.lineItems?.nodes) {
           const openUnits = listAllOpenUnits({
             orderLineItems: info.lineItems.nodes,
@@ -813,6 +825,8 @@ export async function POST(req: NextRequest) {
         }
       } catch (err: any) {
         console.warn("[FULFILL-FROM-AWB] open-units check failed:", err?.message || err);
+        // Read again below: one failed read must not refuse the parcel.
+        orderReads.clear();
       }
     }
 
@@ -880,9 +894,7 @@ export async function POST(req: NextRequest) {
           where: { trackingNumber: awb },
         });
 
-    const map = await withContext("fetchOrderFulfillmentMap", () =>
-      fetchOrderFulfillmentMap(shopifyOrderId)
-    );
+    const map = await withContext("fetchOrderFulfillmentMap", () => readOrder(shopifyOrderId)[0]);
     if (!map.order) {
       return NextResponse.json(
         {
@@ -920,9 +932,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const orderInfo = await withContext("fetchOrderShippingInfo", () =>
-      fetchOrderShippingInfo(shopifyOrderId)
-    );
+    const orderInfo = await withContext("fetchOrderShippingInfo", () => readOrder(shopifyOrderId)[1]);
     if (orderInfo?.cancelledAt) {
       return NextResponse.json(
         {
@@ -1437,6 +1447,11 @@ export async function POST(req: NextRequest) {
       lineItemsByFulfillmentOrder,
     };
 
+    // A date for our statistics only: read while Shopify works, never a reason to fail.
+    const deliveredRead = resolveStockxDeliveredForMatches(selectedMatches.map((m) => m.id)).catch((err: any) => {
+      console.error("[FULFILL-FROM-AWB] resolveStockxDelivered failed:", err?.message || err);
+      return { stockxDeliveredAt: null, stockxDeliveredMilestoneKey: null };
+    });
     const result = await withContext("createFulfillment", () =>
       createFulfillment(fulfillmentInput)
     );
@@ -1521,23 +1536,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (shouldCallSwissPost && swissPostLabelId) {
-      try {
-        await createFulfillmentEvent({
-          fulfillmentId: fulfillment.id,
-          status: "LABEL_PRINTED",
-          message: "Etiquette Swiss Post créée",
-          happenedAt: new Date().toISOString(),
-        });
-      } catch (eventError: any) {
-        console.error("[FULFILL-FROM-AWB] Swiss Post event failed:", eventError?.message || eventError);
-      }
-    }
-
     const requestCompletedAt = new Date();
-    const stockxDelivered = await withContext("resolveStockxDelivered", () =>
-      resolveStockxDeliveredForMatches(selectedMatches.map((m) => m.id))
-    );
+    const stockxDelivered = await deliveredRead;
     const timingFields = buildFulfillmentTimingFields({
       actorRole: staffRole,
       scanSessionKey,
@@ -1585,51 +1585,6 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Parcel physically scanned = ground truth AWB. StockX API can lag (stale states / reseller swap),
-    // leaving OrderMatch.stockxAwb null forever. Never overwrite an existing AWB. Only a real carrier number
-    // is stored: a product barcode (GTIN path, or an EAN scanned on a damaged parcel) or a typed SKU never is.
-    if (awb && (await mayPersistAwb())) {
-      await prisma.orderMatch
-        .updateMany({
-          where: {
-            id: { in: selectedMatches.map((m) => m.id) },
-            OR: [{ stockxAwb: null }, { stockxAwb: "" }],
-          },
-          data: { stockxAwb: awb },
-        })
-        .catch((err: any) => {
-          console.error("[FULFILL-FROM-AWB] stockxAwb backfill failed", err?.message ?? String(err));
-        });
-    }
-
-    // Auto Business ship+fulfill cost for shoe orders (idempotent; recoverable via note marker).
-    await upsertShopifyFulfillmentExpenses({
-      shopifyOrderId,
-      shopifyOrderName: map.order.name,
-      fulfilledAt: record.labelGeneratedAt ?? record.createdAt,
-    }).catch((err: any) => {
-      console.error("[FULFILL-FROM-AWB] fulfillment expense upsert failed", {
-        shopifyOrderId,
-        message: err?.message ?? String(err),
-      });
-    });
-
-    if (notifyCustomer && swissPostLabelId) {
-      await notifyCustomerShippedViaLaPoste({
-        shopifyOrderId,
-        shopifyOrderName: map.order.name,
-        trackingNumber: swissPostLabelId,
-        trackingUrl,
-        trackingCompany: "Swiss Post",
-        matchIds: selectedMatches.map((m) => m.id),
-      }).catch((err: any) => {
-        console.error("[FULFILL-FROM-AWB] customer ship email failed", {
-          shopifyOrderId,
-          message: err?.message ?? String(err),
-        });
-      });
-    }
-
     const successPayload = {
       ok: true,
       status: "FULFILLED" as FulfillStatus,
@@ -1667,6 +1622,68 @@ export async function POST(req: NextRequest) {
         err?.message || err
       );
     });
+    // The label is ready: the person gets it now. What follows is not needed to print it; each step reports its own failure.
+    const shippedOrderName = map.order.name;
+    after(async () => {
+      if (shouldCallSwissPost && swissPostLabelId) {
+        try {
+          await createFulfillmentEvent({
+            fulfillmentId: fulfillment.id,
+            status: "LABEL_PRINTED",
+            message: "Etiquette Swiss Post créée",
+            happenedAt: new Date().toISOString(),
+          });
+        } catch (eventError: any) {
+          console.error("[FULFILL-FROM-AWB] Swiss Post event failed:", eventError?.message || eventError);
+        }
+      }
+
+      // Parcel physically scanned = ground truth AWB. StockX API can lag (stale states / reseller swap),
+      // leaving OrderMatch.stockxAwb null forever. Never overwrite an existing AWB. Only a real carrier number
+      // is stored: a product barcode (GTIN path, or an EAN scanned on a damaged parcel) or a typed SKU never is.
+      if (awb && (await mayPersistAwb())) {
+        await prisma.orderMatch
+          .updateMany({
+            where: {
+              id: { in: selectedMatches.map((m) => m.id) },
+              OR: [{ stockxAwb: null }, { stockxAwb: "" }],
+            },
+            data: { stockxAwb: awb },
+          })
+          .catch((err: any) => {
+            console.error("[FULFILL-FROM-AWB] stockxAwb backfill failed", err?.message ?? String(err));
+          });
+      }
+
+      // Auto Business ship+fulfill cost for shoe orders (idempotent; recoverable via note marker).
+      await upsertShopifyFulfillmentExpenses({
+        shopifyOrderId,
+        shopifyOrderName: shippedOrderName,
+        fulfilledAt: record.labelGeneratedAt ?? record.createdAt,
+      }).catch((err: any) => {
+        console.error("[FULFILL-FROM-AWB] fulfillment expense upsert failed", {
+          shopifyOrderId,
+          message: err?.message ?? String(err),
+        });
+      });
+
+      if (notifyCustomer && swissPostLabelId) {
+        await notifyCustomerShippedViaLaPoste({
+          shopifyOrderId,
+          shopifyOrderName: shippedOrderName,
+          trackingNumber: swissPostLabelId,
+          trackingUrl,
+          trackingCompany: "Swiss Post",
+          matchIds: selectedMatches.map((m) => m.id),
+        }).catch((err: any) => {
+          console.error("[FULFILL-FROM-AWB] customer ship email failed", {
+            shopifyOrderId,
+            message: err?.message ?? String(err),
+          });
+        });
+      }
+    });
+
     lockResolved = true;
     // Reference kept so `fulfillScanIdempotencyKey` import stays legitimate
     // for consumers reading the cache key format from server logs.

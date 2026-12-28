@@ -59,15 +59,21 @@ export function cleanScan(raw: string): string {
   return fixSwappedUpsCode(String(raw ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim());
 }
 
+/** A refusal pushed off the banner by the next result this soon was probably not read: it stays listed (`missed`). */
+const UNREAD_MS = 15_000;
+
 /**
- * One scan at a time. While a request is in flight nothing is buffered; an identical code
- * arriving within 500 ms (double read) is ignored. Every outcome goes through `notify`
+ * One scan at a time. With `submit`, while a request is in flight nothing is buffered; an identical code
+ * arriving within 500 ms (double read) is ignored. `enqueue` keeps the work instead and runs it next, in order
+ * (the packing desk: parcels scanned one after the other). Every outcome goes through `notify`
  * (banner + beep). An exception thrown by the handler becomes a red banner.
  */
 export function useScanFlow(handler: (code: string) => Promise<void>) {
   const { muted } = useWarehouse();
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<ScanFeedback | null>(null);
+  const [{ feedback, missed }, setTold] = useState<{ feedback: ScanFeedback | null; missed: ScanFeedback[] }>({ feedback: null, missed: [] });
+  const [waiting, setWaiting] = useState(0);
+  const queueRef = useRef<Array<() => Promise<void>>>([]);
   const busyRef = useRef(false);
   const lastRef = useRef<{ code: string; at: number } | null>(null);
   const handlerRef = useRef(handler);
@@ -76,7 +82,11 @@ export function useScanFlow(handler: (code: string) => Promise<void>) {
   mutedRef.current = muted;
 
   const notify = useCallback((kind: ScanTone, message: string, detail?: ReactNode) => {
-    setFeedback({ tone: kind, message, detail, at: Date.now() });
+    const next: ScanFeedback = { tone: kind, message, detail, at: Date.now() };
+    setTold(({ feedback: prev, missed: kept }) => {
+      const unread = prev && (prev.tone === "error" || prev.tone === "warn") && next.at - prev.at < UNREAD_MS && prev.message !== message;
+      return { feedback: next, missed: unread ? [prev, ...kept].slice(0, 8) : kept };
+    });
     if (!mutedRef.current) beep(kind);
   }, []);
 
@@ -101,12 +111,25 @@ export function useScanFlow(handler: (code: string) => Promise<void>) {
         notifyError(err);
       } finally {
         busyRef.current = false;
-        setBusy(false);
+        const next = queueRef.current.shift();
+        setWaiting(queueRef.current.length);
+        if (next) void runRef.current(next);
+        else setBusy(false);
       }
       return true;
     },
     [notifyError]
   );
+  const runRef = useRef(run);
+  runRef.current = run;
+
+  /** Work that is never refused: done now, or right after what is running, in order. */
+  const enqueue = useCallback((fn: () => Promise<void>) => {
+    if (busyRef.current) {
+      queueRef.current.push(fn);
+      setWaiting(queueRef.current.length);
+    } else void runRef.current(fn);
+  }, []);
 
   const submit = useCallback(
     (raw: string) => {
@@ -122,9 +145,10 @@ export function useScanFlow(handler: (code: string) => Promise<void>) {
     [run]
   );
 
-  const clearFeedback = useCallback(() => setFeedback(null), []);
+  const clearFeedback = useCallback(() => setTold((t) => ({ ...t, feedback: null })), []);
+  const clearMissed = useCallback(() => setTold((t) => ({ ...t, missed: [] })), []);
 
-  return { busy, feedback, notify, notifyError, clearFeedback, submit, run };
+  return { busy, feedback, missed, waiting, notify, notifyError, clearFeedback, clearMissed, submit, run, enqueue };
 }
 
 export type ScanFlow = ReturnType<typeof useScanFlow>;
@@ -178,6 +202,7 @@ export function ScanInput({
   prompt,
   hint,
   busy,
+  queued,
   disabled,
   onScan,
   onEmptyEnter,
@@ -191,6 +216,8 @@ export function ScanInput({
   prompt: string;
   hint?: ReactNode;
   busy: boolean;
+  /** Given: scans are taken even while busy (the caller queues them), and this many wait. */
+  queued?: number;
   disabled?: boolean;
   onScan: (code: string) => void;
   onEmptyEnter?: () => void;
@@ -307,9 +334,9 @@ export function ScanInput({
             if (!busy) emptyEnterRef.current?.();
             return;
           }
-          // While a request is in flight nothing is buffered: the scan is dropped, visibly.
+          // While a request is in flight nothing is buffered (the scan is dropped, visibly), unless the caller queues.
           setValue("");
-          if (!busy && !disabled) onScan(code);
+          if ((!busy || queued !== undefined) && !disabled) onScan(code);
         }}
       >
         <div className="relative">
@@ -330,14 +357,16 @@ export function ScanInput({
             spellCheck={false}
             enterKeyHint="send"
             aria-label={prompt}
-            placeholder={busy ? "Traitement…" : placeholder}
+            placeholder={busy && queued === undefined ? "Traitement…" : placeholder}
             className={cx(
               "h-16 w-full rounded-lg border-2 bg-white px-4 font-mono text-xl text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none dark:bg-slate-900 dark:text-slate-100 md:text-2xl",
-              busy ? "border-amber-400" : "border-slate-300 focus:border-[#02C73A] dark:border-slate-600"
+              busy && queued === undefined ? "border-amber-400" : "border-slate-300 focus:border-[#02C73A] dark:border-slate-600"
             )}
           />
           {busy ? (
-            <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 rounded-md bg-amber-400 px-2 py-1 text-sm font-semibold text-slate-950">Traitement…</span>
+            <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 rounded-md bg-amber-400 px-2 py-1 text-sm font-semibold text-slate-950">
+              {queued ? `${queued + 1} scans à traiter` : queued === 0 ? "Recherche…" : "Traitement…"}
+            </span>
           ) : null}
         </div>
       </form>

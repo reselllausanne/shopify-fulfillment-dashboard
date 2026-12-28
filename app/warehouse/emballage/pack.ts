@@ -72,7 +72,14 @@ const no = (message: string, tone: "warn" | "error" = "warn"): Choice => ({ ok: 
 const productRank = (r: ShippingRow): number => (r.step === "ARRIVED" ? 0 : r.step === "ON_THE_WAY" ? 1 : r.step === "OTHER_STOCK" ? 2 : 3);
 
 /** The unit is served by a labelled pair of the shelves (reserved, picked or merely proposed). */
-export const isShelfPair = (r: ShippingRow): boolean => r.step === "PICK" && r.pair !== null;
+export const isShelfPair = (r: Pick<ShippingRow, "step" | "pair">): boolean => r.step === "PICK" && r.pair !== null;
+
+/**
+ * A-Post by default (owner, 2026-12-28, after the holidays): an order sold as express, or a pair that was in our own
+ * stock. Everything else leaves in B-Post. The person can still tick or untick « Express A-Post » on the order.
+ */
+export const leavesInAPost = (r: Pick<ShippingRow, "channel" | "express" | "step" | "pair">, unitId: string | null = null): boolean =>
+  r.channel === "SHOPIFY" && (r.express || Boolean(unitId) || isShelfPair(r));
 
 export const SHELF_PAIR_NEEDS_LABEL = "Paire de rayon : scanner son étiquette.";
 

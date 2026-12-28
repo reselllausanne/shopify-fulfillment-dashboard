@@ -16,10 +16,10 @@ import { markBook } from "../_lib/book";
 import { setAutoPrintKinds } from "../_lib/autoPrint";
 import { useWarehouse } from "../_lib/context";
 import { useLoad } from "../_lib/hooks";
-import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
+import { FeedbackBanner, ScanInput, cleanScan, useScanFlow } from "../_components/scan";
 import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, ShadowBadge, Tabs, Td, Th, inputCls, rowCls, tableCls, theadCls } from "../_components/ui";
 import { isPicked } from "../prelevement/pick";
-import { isGtinCode, rowForTarget, siblingForCode, siblingsOf, type Sibling } from "./desk";
+import { isGtinCode, rowForTarget, sameId, siblingForCode, siblingsOf, type Sibling } from "./desk";
 import { whFetch } from "./origin";
 import { warmQz } from "@/app/lib/printStationClient";
 import { loadA4Printer } from "./print";
@@ -32,6 +32,7 @@ import {
   chooseRow,
   isHere,
   isShelfPair,
+  leavesInAPost,
   orderEntriesOf,
   orderLane,
   orderParcelKey,
@@ -46,8 +47,10 @@ import {
   type ScanSessionEntry,
 } from "./pack";
 import { explainNothing, oldestGalaxusTarget, orderRef, type Explanation } from "./explain";
+import { parcelIndex, printTurns, rowOfParcel, slots, type Turn } from "./line";
 import { haystackOf, isQuickQuery, matchRank, rowMatches, searchTokens } from "./search";
-import { Article, carrierOf, EmptyBox, ExplainCard, OrderPairsDialog, ParcelCard, PendingDocs, PrintSetup, ShippedList, Where, type OrderPairsRequest, type ShippedItem } from "./parts";
+import { normalizeAwb } from "@/app/scan/awbCodes";
+import { Article, carrierOf, EmptyBox, ExplainCard, OrderPairsDialog, MissedList, ParcelCard, PendingDocs, PrintSetup, SendingList, ShippedList, Where, type OrderPairsRequest, type ShippedItem } from "./parts";
 import { addToBox, closeBox, decathlonReprint, decathlonShip, fulfillShopify, galaxusDirectLabel, reprint, returnToHome, shipParcel, warehouseShipmentLabel, type ParcelCode, type ShipResult } from "./ship";
 
 /**
@@ -57,7 +60,9 @@ import { addToBox, closeBox, decathlonReprint, decathlonShip, fulfillShopify, ga
  *   - one parcel per order: a multi-pair order fills its parcel pair by pair, shows where its other pairs are, and
  *     leaves whole, or partially when the person decides (only the units in the parcel are sent to the channel);
  *   - every open order at hand, with its photo, searchable (a SKU or a style code typed in the scan bar too);
- *   - the last parcels of this desk, with a reprint button.
+ *   - the last parcels of this desk, with a reprint button;
+ *   - parcels scanned one after the other: the book already says which order a parcel number belongs to, so the scan
+ *     is answered at once and the label is made and printed behind, in scan order (see line.ts).
  * Every channel call carries the warehouse marker; a « shadow » answer leaves the parcel unshipped.
  */
 
@@ -68,6 +73,14 @@ const DEFAULT_BOXES = [
   { key: "wohlen", label: "Wohlen" },
   { key: "buelach", label: "Bülach" },
 ];
+
+/** Label requests at the same time. */
+const LABELS_AT_ONCE = 3;
+/** A pair whose label just came out stays « taken » until the list forgets it, this long at most. */
+const GONE_MS = 5 * 60_000;
+
+/** A pair whose label is being made. */
+type Sending = { row: ShippingRow; code: string | null; settled: Promise<void> };
 
 const headOf = (r: ShippingRow) => `${r.productName}${r.sizeLabel ? ` ${r.sizeLabel}` : ""}`;
 const SHIPPED_KEY = "resell.emballage.shipped.v1";
@@ -133,17 +146,12 @@ export default function PackingPage() {
       setPairsRequest(req);
     });
   const [shown, setShown] = useState(PAGE);
-  /** Shopify leaves in Swiss Post A-Post by default. Orders the person unticked « Express A-Post » (back to what the order says), by order parcel key: read when the parcel ships. */
-  const [notExpressOrders, setNotExpressOrders] = useState<ReadonlySet<string>>(new Set());
-  const notExpressRef = useRef(notExpressOrders);
-  notExpressRef.current = notExpressOrders;
-  const toggleExpress = (key: string, on: boolean) =>
-    setNotExpressOrders((prev) => {
-      const next = new Set(prev);
-      if (on) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+  /** « Express A-Post » ticked or unticked by the person, by order parcel key (else leavesInAPost decides): read when the parcel ships. */
+  const [expressChoice, setExpressChoice] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const expressRef = useRef(expressChoice);
+  expressRef.current = expressChoice;
+  const toggleExpress = (key: string, on: boolean) => setExpressChoice((prev) => new Map(prev).set(key, on));
+  const inAPost = (r: ShippingRow, unitId: string | null = null): boolean => expressRef.current.get(orderParcelKey(r)) ?? leavesInAPost(r, unitId);
   /** The parcels closed at this desk, kept in this browser (reprint after a reload too). */
   const [shipped, setShipped] = useState<ShippedItem[]>([]);
   useEffect(() => setShipped(loadShipped()), []);
@@ -228,35 +236,93 @@ export default function PackingPage() {
     if (r.ok) remember({ label, message: detail, tone: r.alreadyDone ? "warn" : "ok", tracking: r.tracking, shadow: false, reprint: r.reprint });
   };
 
-  /** One customer order: the channel makes the label and its shipping record, the book notes it. */
-  const closeOrder = async (parcel: Parcel) => {
+  // ── Labels made behind the scans ──
+  const turns = useRef(printTurns()).current;
+  const labels = useRef(slots(LABELS_AT_ONCE)).current;
+  /** The print turn of the scan being treated, until its parcel takes it. */
+  const scanTurn = useRef<Turn | null>(null);
+  const takeTurn = (): Turn => {
+    const t = scanTurn.current;
+    scanTurn.current = null;
+    return t ?? turns.take();
+  };
+  const sending = useRef(new Map<string, Sending>());
+  const [sendingRows, setSendingRows] = useState<ShippingRow[]>([]);
+  const gone = useRef(new Map<string, number>());
+  /** Pairs whose label is being made or just came out: never sent a second time, whatever the list still shows. */
+  const isAway = (key: string): boolean => sending.current.has(key) || Date.now() - (gone.current.get(key) ?? 0) < GONE_MS;
+  const awayKeys = (): string[] => [...sending.current.keys(), ...gone.current.keys()].filter(isAway);
+  // Closing the page while labels are being made would lose their print.
+  useEffect(() => {
+    if (!sendingRows.length) return;
+    const hold = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", hold);
+    return () => window.removeEventListener("beforeunload", hold);
+  }, [sendingRows.length]);
+
+  /**
+   * One pair, alone in its order: said OK now, its label made and printed behind while the next parcels are scanned.
+   * A refusal comes back in red with its sound, and the pair can be scanned again.
+   */
+  const sendBehind = (parcel: Parcel, code: string | null, turn: Turn) => {
+    const [{ row, key }] = parcel.entries;
+    const settled = closeOrder(parcel, turn, true)
+      .then((left) => {
+        if (left) gone.current.set(key, Date.now());
+      })
+      .catch((err) => flow.notify("error", `${parcel.label} : résultat inconnu, vérifier la commande avant de rescanner.`, errorMessage(err)))
+      .finally(() => {
+        sending.current.delete(key);
+        setSendingRows([...sending.current.values()].map((s) => s.row));
+        // The list is read again once, when the last label is out.
+        if (!sending.current.size) void reload.current();
+      });
+    sending.current.set(key, { row, code, settled });
+    setSendingRows([...sending.current.values()].map((s) => s.row));
+    flow.notify("ok", parcel.label, headOf(row));
+  };
+
+  /**
+   * One customer order: the channel makes the label and its shipping record, the book notes it. true: it left.
+   * `behind`: made while other parcels are scanned, so only what needs the person is said.
+   */
+  const closeOrder = async (parcel: Parcel, turn?: Turn, behind = false): Promise<boolean> => {
     const keys = new Set(parcel.entries.map((e) => e.key));
     // This station's pairs of the parcel, as the session holds them right now.
     const inside = orders.store.getSnapshot().mine.filter((e) => keys.has(e.key));
     const codes: ParcelCode[] = parcel.entries.filter((e) => e.scanCode && e.via && e.via !== "LABEL").map((e) => ({ key: e.key, lineRef: e.row.lineRef, code: e.scanCode!, via: e.via as ParcelCode["via"] }));
-    const express = !parcel.entries.some((e) => notExpressRef.current.has(orderParcelKey(e.row)));
-    const result = await shipParcel(
-      parcel.entries.map((e) => e.row),
-      codes,
-      { express }
-    );
+    const express = parcel.entries.some((e) => inAPost(e.row, e.unitId));
+    // The label is asked for now (a few at a time) and printed in its turn: labels come out in the order of the scans.
+    const print = turn ?? takeTurn();
+    let result: ShipResult;
+    try {
+      result = await labels.run((release) =>
+        shipParcel(
+          parcel.entries.map((e) => e.row),
+          codes,
+          { express, gate: { ready: () => (release(), print.mine()), labelOut: print.done } }
+        )
+      );
+    } finally {
+      print.done();
+    }
     if (result.shadow) {
       setSimulated((m) => ({ ...m, [parcel.key]: result.message }));
       flow.notify("warn", `${parcel.label} · À blanc — rien n'est parti`, result.message);
       remember({ label: parcel.label, message: result.message, tone: "warn", tracking: null, shadow: true, reprint: null });
-      return;
+      return false;
     }
     // Nothing left: the pairs leave the parcel, so the next scan of the same pair tries again instead of
     // « Cette paire est déjà dans un colis » (2026-12-15, #8045 stuck after a refusal).
     if (result.needsUnitSelection) {
       await orders.store.remove(inside);
       flow.notify("error", `${parcel.label} : Shopify demande le choix des articles.`, result.message);
-      return;
+      return false;
     }
     if (!result.ok && !result.alreadyDone) {
       await orders.store.remove(inside);
       flow.notify("error", `${parcel.label} : rien n'est parti.`, result.message);
-      return;
+      return false;
     }
     const marks = await Promise.all(
       parcel.entries.map((e) => markBook(e.row, "LABELLED", { outTracking: result.tracking, note: result.alreadyDone ? "Déjà expédiée côté canal, constaté à l'emballage." : "Étiquette créée à l'emballage." }))
@@ -266,9 +332,12 @@ export default function PackingPage() {
     setSimulated(({ [parcel.key]: _gone, ...rest }) => rest);
     const unwritten = marks.find((m) => !m.ok);
     const detail = [result.message, result.printed, unwritten ? `Carnet non mis à jour : ${unwritten.error}` : null].filter(Boolean).join(" ");
-    flow.notify(result.ok && !result.alreadyDone ? "ok" : "warn", `${parcel.label} · colis fermé`, detail);
+    const fine = result.ok && !result.alreadyDone;
+    if (!behind || !fine || unwritten) flow.notify(fine && !unwritten ? "ok" : "warn", `${parcel.label} · colis fermé`, detail);
     remember({ label: parcel.label, message: detail, tone: result.ok && !result.alreadyDone ? "ok" : "warn", tracking: result.tracking, shadow: false, reprint: result.reprint });
-    await board.reload();
+    // Not waited for: the next scan does not depend on it.
+    if (!behind) void board.reload();
+    return true;
   };
 
   /** One carton for a Galaxus warehouse: the scan screen's route makes the shipment and its three documents. */
@@ -298,7 +367,7 @@ export default function PackingPage() {
       flow.notify("ok", `${parcel.label} · carton fermé`, `${gone.length} ${gone.length > 1 ? "paires" : "paire"}. ${words}`);
       remember({ label: `Carton ${parcel.label}`, message: `${gone.length} paire(s). ${words}`, tone: "ok", tracking: result.shipments[0]?.tracking ?? null, shadow: false, reprint: result.documents.length ? { kind: "URLS", docs: result.documents } : null });
     } else flow.notify("error", `${parcel.label} : carton non fermé.`, words);
-    await board.reload();
+    void board.reload();
   };
 
   /** The board, read again only when it does not know this unit yet (by version: unchanged costs a few bytes). */
@@ -321,7 +390,7 @@ export default function PackingPage() {
     return {
       cartons: boxes.all,
       // Another station's order parcel holds nothing: a pair not sent is free to be scanned here (the parcel comes over).
-      taken: new Set([...parcels.all.filter((e) => !e.station).map((e) => e.key), ...boxes.all.map(sessionUnitKey)]),
+      taken: new Set([...parcels.all.filter((e) => !e.station).map((e) => e.key), ...boxes.all.map(sessionUnitKey), ...awayKeys()]),
       pairs: new Set([...parcels.all.filter((e) => !e.station).map((e) => e.unitId), ...boxes.all.map((e) => e.warehouseUnitId)].filter((id): id is string => Boolean(id))),
     };
   };
@@ -430,6 +499,8 @@ export default function PackingPage() {
       const others = siblingsOf(entry.parcel, known, new Set(parcel.entries.map((e) => e.key)), new Set(), parcel.entries.map((e) => e.scanCode ?? "").filter(Boolean));
       // Several open pairs: the person sees where each one is (here, its arrival date, not bought) and ticks the
       // ones that leave in this parcel. One parcel, one label for the ticked pairs; « Attendre » keeps it open.
+      // The parcels scanned meanwhile do not wait for the answer to print.
+      scanTurn.current?.done();
       const keys = await askPairs({ orderLabel: entry.parcelLabel, inParcel: parcel.entries, siblings: others });
       if (keys === null) {
         const now = parcelsOf(orderEntriesOf(orders.store.getSnapshot().all), known).find((p) => p.key === entry.parcel) ?? parcel;
@@ -505,7 +576,9 @@ export default function PackingPage() {
    * A pair of a customer order. Alone in its order (no other open pair): it leaves at once, no parcel at all (scan →
    * label). With other open pairs: its order's parcel, and the person chooses which pairs leave together.
    */
-  const orderScan = async (row: ShippingRow, unitId: string | null, scanCode: string | null, via: PackEntry["via"], known: ShippingRow[]) => {
+  const orderScan = async (row: ShippingRow, unitId: string | null, scanCode: string | null, via: PackEntry["via"], list: ShippingRow[], turn?: Turn) => {
+    // A pair whose label just came out may still be in the list: it is no longer a pair of this order to wait for.
+    const known = list.filter((r) => r.key === row.key || !isAway(r.key));
     if (siblingsOf(orderParcelKey(row), known, new Set([row.key])).length) {
       const got = await intoOrderParcel(row, unitId, scanCode, via);
       if (got) await afterClaim(got.entry, null, got.parceled, known);
@@ -523,7 +596,7 @@ export default function PackingPage() {
         return;
       }
     }
-    await closeOrder({ key: entry.parcel, kind: "ORDER", foreign: null, label: row.orderRef, channelLabel: row.channelLabel, entries: [entry], expected: 1, complete: true });
+    sendBehind({ key: entry.parcel, kind: "ORDER", foreign: null, label: row.orderRef, channelLabel: row.channelLabel, entries: [entry], expected: 1, complete: true }, scanCode, turn ?? takeTurn());
   };
 
   /** Our own pair label (shelf pairs): the warehouse decides which line it serves (exact pair), never /scan. */
@@ -553,10 +626,11 @@ export default function PackingPage() {
   };
 
   /** /scan named an order line (Shopify, Galaxus direct, Decathlon): the unit enters its order's parcel, else ships as on /scan. */
-  const orderLine = async (a: Extract<ScanAction, { kind: "GALAXUS_DIRECT" | "SHOPIFY_FULFILL" | "DECATHLON_SHIP" }>, code: string, scan: ScanResult) => {
+  const orderLine = async (a: Extract<ScanAction, { kind: "GALAXUS_DIRECT" | "SHOPIFY_FULFILL" | "DECATHLON_SHIP" }>, code: string, scan: ScanResult, reading: ReturnType<typeof takenNow> = takenNow()): Promise<void> => {
     const target = a.target;
     if (!target || !target.lineRef) return shipLikeScan(a, code, scan);
-    const { taken } = await takenNow();
+    const { taken } = await reading;
+    for (const k of awayKeys()) taken.add(k);
     let known = rowsRef.current;
     let found = rowForTarget(known, target, taken, code);
     if (!found.ok && found.reason === "NOT_ON_BOARD") {
@@ -566,6 +640,14 @@ export default function PackingPage() {
     if (!found.ok) {
       // A line the order book does not list (yet): shipped exactly as /scan ships it.
       if (found.reason === "NOT_ON_BOARD") return shipLikeScan(a, code, scan);
+      // Two identical pairs scanned in a row: the first one's label is still being made, so the channel still names its
+      // order. Once it is out, the same barcode names the next order.
+      const before = [...sending.current.values()].filter((s) => s.row.channel === target.channel && sameId(s.row.lineRef, target.lineRef));
+      if (found.reason === "ALL_TAKEN" && isGtinCode(code) && before.length) {
+        scanTurn.current?.done();
+        await Promise.all(before.map((s) => s.settled));
+        return treatScan(code);
+      }
       flow.notify("warn", found.message);
       return;
     }
@@ -577,7 +659,9 @@ export default function PackingPage() {
    * The /scan way, for a line the board does not know: the scanned pair only (one scan, one pair; the other pairs of
    * the order stay open and leave with their own scan). No question asked.
    */
-  const shipLikeScan = async (a: Extract<ScanAction, { kind: "GALAXUS_DIRECT" | "SHOPIFY_FULFILL" | "DECATHLON_SHIP" }>, code: string, scan: ScanResult) => {
+  const shipLikeScan = async (a: Extract<ScanAction, { kind: "GALAXUS_DIRECT" | "SHOPIFY_FULFILL" | "DECATHLON_SHIP" }>, code: string, scan: ScanResult): Promise<void> => {
+    // Its label prints as soon as it is made: after the parcels scanned before.
+    await scanTurn.current?.mine();
     if (a.kind === "GALAXUS_DIRECT") {
       const selection: DirectShipSelection = [{ lineId: a.lineId, quantity: 1 }];
       return report(`Galaxus ${a.orderLabel}`, await galaxusDirectLabel({ orderDbId: a.orderDbId, selection, requiresDeliveryNote: a.requiresDeliveryNote }));
@@ -600,7 +684,6 @@ export default function PackingPage() {
       selectedUnits,
       unitSelectionConfirmed: several || a.unitSelectionConfirmed,
       gtinFulfill: a.gtinFulfill,
-      forceExpress: true,
       trackingUrl: m.trackingUrl ?? null,
       idempotencyKey: shopifyScanIdempotencyKey(awb, scannedId, selectedUnits, "emballage"),
     });
@@ -623,7 +706,8 @@ export default function PackingPage() {
     flow.notify("info", `Recherche « ${q} »`, "Choisir la commande dans la liste, ou scanner la paire.");
   };
 
-  const flow = useScanFlow(async (code) => {
+  /** A scan the book of this screen does not answer alone: asked to the server, one after the other. */
+  const treatScan = async (code: string): Promise<void> => {
     setWhy(null);
     setUnknownCode(null);
     // The surplus card waits for the box barcode: this scan names the pair, nothing else happens.
@@ -640,6 +724,9 @@ export default function PackingPage() {
     // Typed by hand (SKU, style code, name): a search, never an action.
     if (looksLikeManualQuery(code)) return searchFor(code);
     const auto = shouldAllowScanAutoActions({ code, fromScannerBurst: true });
+    // Read while the server looks the code up.
+    const reading = takenNow();
+    reading.catch(() => undefined);
     setSuggestions([]);
     setHistory([]);
     // The /scan engine: AWB of any carrier, live StockX lookup, inbound packages, Galaxus/Decathlon tracking,
@@ -670,7 +757,7 @@ export default function PackingPage() {
         case "GALAXUS_DIRECT":
         case "SHOPIFY_FULFILL":
         case "DECATHLON_SHIP":
-          await orderLine(a, code, scan);
+          await orderLine(a, code, scan, reading);
           acted = true;
           break;
         case "DECATHLON_REPRINT":
@@ -685,7 +772,7 @@ export default function PackingPage() {
           break;
         }
         case "PACK_BOX": {
-          const got = await packBox(code, null, null, acted || a.mainScanHandled);
+          const got = await packBox(code, null, null, acted || a.mainScanHandled, (await reading).cartons);
           if (got) {
             await afterClaim(got.entry, got.boxed, null, got.known);
             acted = true;
@@ -721,7 +808,66 @@ export default function PackingPage() {
       setShown(PAGE);
       setTab("all");
     }
-  });
+  };
+  const flow = useScanFlow(treatScan);
+
+  /** Which open pair each parcel number was bought for, ready before the scan. */
+  const index = useMemo(() => parcelIndex(rows), [rows]);
+  const lastScan = useRef<{ code: string; at: number } | null>(null);
+  /** Parcel numbers waiting for their answer: read twice, they are treated once (two identical pairs share a barcode, not a parcel). */
+  const inLine = useRef(new Set<string>());
+
+  /** The rest of a scan, after the ones before it. It holds its print turn until its parcel takes it, or it is over. */
+  const inTurn = (code: string, turn: Turn, work: () => Promise<void>) => {
+    if (!isGtinCode(code)) inLine.current.add(code);
+    flow.enqueue(async () => {
+      scanTurn.current = turn;
+      try {
+        await work();
+      } finally {
+        if (scanTurn.current === turn) {
+          scanTurn.current = null;
+          turn.done();
+        }
+        inLine.current.delete(code);
+      }
+    });
+  };
+
+  /**
+   * Every scan of the desk, taken at once even while others are treated. A parcel number the book knows is answered on
+   * the spot; the rest is asked to the server, in order.
+   */
+  const onScan = (raw: string) => {
+    const code = cleanScan(raw);
+    if (!code) return;
+    const now = Date.now();
+    const last = lastScan.current;
+    if (last && last.code === code && now - last.at < 500) return;
+    lastScan.current = { code, at: now };
+    if (inLine.current.has(code)) return flow.notify("info", "Déjà scanné : recherche en cours.");
+    const row = surplus?.verdict.needsBarcode ? null : rowOfParcel(index, rows, code);
+    if (!row) return inTurn(code, turns.take(), () => treatScan(code));
+    if (sending.current.has(row.key)) return flow.notify("info", `${row.orderRef} : déjà scanné, étiquette en cours.`);
+    const held = [...orders.store.getSnapshot().all.filter((e) => !e.station).map((e) => e.key), ...packing.store.getSnapshot().all.map(sessionUnitKey)];
+    // Already in a parcel, or just left: the server says where it is.
+    if (held.includes(row.key) || isAway(row.key)) return inTurn(code, turns.take(), () => treatScan(code));
+    setWhy(null);
+    setUnknownCode(null);
+    setSurplus(null);
+    setSuggestions([]);
+    setHistory([]);
+    const awb = normalizeAwb(code) || code;
+    if (row.channel === BOX_CHANNEL) {
+      return inTurn(code, turns.take(), async () => {
+        const got = await packBox(code, null, null, false, packing.store.getSnapshot().all);
+        if (got) await afterClaim(got.entry, got.boxed, null, got.known);
+      });
+    }
+    const alone = !siblingsOf(orderParcelKey(row), rows.filter((r) => !isAway(r.key)), new Set([row.key])).length;
+    if (alone) return void orderScan(row, null, awb, "AWB", rows, turns.take());
+    inTurn(code, turns.take(), () => orderScan(row, null, awb, "AWB", rowsRef.current));
+  };
 
   /** Remember the barcode for this model and size, then scan it again: the engine takes the oldest order of the pair. */
   const learnBarcode = async (row: ShippingRow) => {
@@ -739,7 +885,7 @@ export default function PackingPage() {
     setUnknownCode(null);
     setSurplus(null);
     setSearch("");
-    flow.submit(code);
+    onScan(code);
   };
 
   /**
@@ -818,13 +964,18 @@ export default function PackingPage() {
     if (gone.length) void orders.store.remove(gone);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [d, rows]);
+  // A pair that left is forgotten once the list no longer shows it.
+  useEffect(() => {
+    const open = new Set(rows.map((r) => r.key));
+    for (const key of gone.current.keys()) if (!open.has(key)) gone.current.delete(key);
+  }, [rows]);
 
   const inParcels = useMemo(() => [...entries, ...boxEntriesOf(session, rows)], [entries, session, rows]);
   // Each station sees its own parcels and cartons only; another station's stay theirs (the server still refuses a pair they hold).
   const parcels = useMemo(() => parcelsOf(inParcels, rows).filter((p) => !p.foreign), [inParcels, rows]);
   // Hidden from the lists: pairs of a Galaxus carton (any station) and of this station's parcels. A pair in another
   // station's order parcel stays listed: it is not sent, any station may scan it.
-  const inParcel = useMemo(() => new Set(inParcels.filter((e) => e.box || !e.station).map((e) => e.key)), [inParcels]);
+  const inParcel = useMemo(() => new Set([...inParcels.filter((e) => e.box || !e.station).map((e) => e.key), ...sendingRows.map((r) => r.key)]), [inParcels, sendingRows]);
   const siblingsByParcel = useMemo(() => {
     const out = new Map<string, ReturnType<typeof siblingsOf>>();
     for (const p of parcels) {
@@ -901,8 +1052,9 @@ export default function PackingPage() {
           prompt="Scanner un colis ou une paire"
           hint="Numéro de colis (StockX, UPS, DHL, Poste…), code-barres de la paire, étiquette de rayon. Taper un SKU, une référence, une commande ou un nom : les commandes ouvertes qui correspondent s'affichent tout de suite."
           busy={flow.busy}
+          queued={flow.waiting}
           disabled={wh.readOnly}
-          onScan={flow.submit}
+          onScan={onScan}
           onTyping={onTyping}
           clearKey={clearScan}
         />
@@ -935,6 +1087,8 @@ export default function PackingPage() {
           </Card>
         ) : null}
         <FeedbackBanner feedback={flow.feedback} />
+        <MissedList items={flow.missed} onSeen={flow.clearMissed} />
+        <SendingList rows={sendingRows} />
         {why && (why.explanation.lines.length > 1 || (why.scan?.gtin?.orders?.length ?? 0) > 0) ? <ExplainCard explanation={why.explanation} scan={why.scan} onClose={() => setWhy(null)} /> : null}
         {!shared ? (
           <Notice tone="amber">Colis et cartons ouverts : serveur injoignable ou non installé. Ce poste travaille seul (colis gardés dans ce navigateur, renvoyés au retour du serveur).</Notice>
@@ -978,7 +1132,7 @@ export default function PackingPage() {
               simulated={simulated[p.key] ?? null}
               siblings={siblingsByParcel.get(p.key) ?? []}
               orders={p.kind === "BOX" ? new Set(p.entries.map((e) => e.box?.orderDbId)).size : undefined}
-              onClose={() => void flow.run(() => (p.kind === "BOX" ? closeCarton(p) : closeOrder(p)))}
+              onClose={() => void flow.run(async () => void (await (p.kind === "BOX" ? closeCarton(p) : closeOrder(p))))}
               onRemove={removeEntry}
               onEmpty={p.kind === "BOX" && !p.foreign ? () => void flow.run(() => emptyCarton(p)) : undefined}
             />
@@ -1140,7 +1294,7 @@ export default function PackingPage() {
                               <input
                                 type="checkbox"
                                 className="h-4 w-4 accent-amber-500"
-                                checked={!notExpressOrders.has(orderParcelKey(r))}
+                                checked={expressChoice.get(orderParcelKey(r)) ?? leavesInAPost(r)}
                                 onChange={(e) => toggleExpress(orderParcelKey(r), e.target.checked)}
                               />
                               Express A-Post
@@ -1169,7 +1323,7 @@ export default function PackingPage() {
         express={(() => {
           const r = pairsRequest?.inParcel[0]?.row;
           if (!r || r.channel !== "SHOPIFY" || (r.countryCode && r.countryCode !== "CH" && r.countryCode !== "LI")) return null;
-          return !notExpressOrders.has(orderParcelKey(r));
+          return expressChoice.get(orderParcelKey(r)) ?? (pairsRequest?.inParcel.some((e) => leavesInAPost(e.row, e.unitId)) || false);
         })()}
         onExpress={(on) => {
           const r = pairsRequest?.inParcel[0]?.row;
