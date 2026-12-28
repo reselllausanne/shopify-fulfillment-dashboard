@@ -310,6 +310,12 @@ const SIZE_KEY_BY_KIND: Partial<Record<GalaxusProductKind, string>> = {
   swim_trunks: "Swimming trunks size",
   gloves: "Glove size",
   ski_gloves: "Glove size",
+  jeans: "Trouser size",
+  suit: "Suit size",
+  bodysuit: "Body size",
+  bikini: "Bikini size",
+  bra: "Bra size",
+  hosiery: "Stocking size",
 };
 
 export function resolveGalaxusSizeSpecKey(

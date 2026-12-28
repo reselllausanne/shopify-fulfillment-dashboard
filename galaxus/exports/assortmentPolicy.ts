@@ -662,6 +662,8 @@ export function isGalaxusFashionKept(
   if (FASHION_EXEMPT_SUPPLIERS.has(supplierKey)) return true;
   if (FASHION_EXEMPT_KINDS.has(kind)) return true;
   if (FASHION_EXEMPT_PROVIDER_KEYS.has(String(input.providerKey ?? "").trim().toUpperCase())) return true;
+  // Companys and Tally Weijl name their category themselves: without one, « unknown » would go out as sneakers.
+  if (kind === "unknown" && (supplierKey === "cpy" || supplierKey === "tly")) return false;
   if (hasFashionEvidence(input)) return true;
   // Unclassified falls back to the Sneakers path — only trustworthy for sneaker suppliers.
   if (kind === "unknown") return FASHION_UNKNOWN_KIND_SUPPLIERS.has(supplierKey);

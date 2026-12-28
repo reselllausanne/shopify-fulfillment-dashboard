@@ -159,12 +159,12 @@ function pickTrait(traits: any, keys: string[]) {
   return null;
 }
 
-function parseReicheltNoteDescription(manualNote: unknown): string | null {
+/** A text the scraper wrote in manualNote: `descriptionText` (Reichelt, Companys, Tally Weijl), `material`. */
+function readNoteText(manualNote: unknown, field: "descriptionText" | "material"): string | null {
   if (!manualNote || typeof manualNote !== "string") return null;
   try {
-    const parsed = JSON.parse(manualNote);
-    const text = String(parsed?.descriptionText ?? "").trim();
-    return text || null;
+    const value = JSON.parse(manualNote)?.[field];
+    return typeof value === "string" ? value.trim() || null : null;
   } catch {
     return null;
   }
@@ -307,7 +307,7 @@ export function buildMasterRowsFromCandidates(
       supplierProductType
     );
     const signals = extractKickdbClassificationSignals(rawKickdbJson);
-    const noteDescription = parseReicheltNoteDescription(supplierVariant?.manualNote);
+    const noteDescription = readNoteText(supplierVariant?.manualNote, "descriptionText");
     let description = resolveGalaxusDescription({
       description: payload?.description ?? noteDescription ?? null,
       title: fallbackTitle,
@@ -428,7 +428,7 @@ export function buildSpecsRowsFromCandidates(exportCandidates: FeedExportCandida
       pickTrait(traits, ["color", "colour"]) || String(variant?.supplierColorway ?? "").trim() || null;
     const gender =
       pickTrait(traits, ["gender", "sex", "target"]) || String(variant?.supplierGender ?? "").trim() || null;
-    const material = pickTrait(traits, ["material"]);
+    const material = pickTrait(traits, ["material"]) || readNoteText(variant?.manualNote, "material");
     if (color) {
       rows.push({ ProviderKey: providerKey, SpecificationKey: "Color", SpecificationValue: color });
     }

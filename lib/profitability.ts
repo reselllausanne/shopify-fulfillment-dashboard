@@ -157,7 +157,7 @@ export type PurchaseCost = {
 };
 
 /** Scraped shops whose stored price is their own price + shipping + our resale margin (galaxus/exports/pricing.ts). */
-const SHELF_PRICE_SUPPLIER_KEYS = new Set(["rei", "wrk", "fan", "haw", "exl", "bae", "ven", "tus", "alt"]);
+const SHELF_PRICE_SUPPLIER_KEYS = new Set(["rei", "wrk", "fan", "haw", "exl", "bae", "ven", "tus", "alt", "cpy", "tly"]);
 
 /**
  * Supplier code of a SupplierVariant: the prefix of its id before the first ":" or "_" (`stx_…`, `ner:…`), the
