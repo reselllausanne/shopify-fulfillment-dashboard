@@ -107,6 +107,25 @@ describe("NEVER_BUY_STOCKX", () => {
   });
 });
 
+describe("PlayStation controllers (user 2026-12-28)", () => {
+  it("blocks DualSense and DualShock, warehouse and direct delivery", () => {
+    for (const title of [
+      "Sony DualSense Wireless Controller - Grand Theft Auto VI Limited Edition (PS5)",
+      "Sony Official PlayStation 5 - DualSense Wireless Controller - Remix Green",
+      "Sony Playstation PS5 DualSense The Last of Us Edition Wireless Controller",
+      "Sony DualShock 4 Wireless Controller Black",
+    ]) {
+      expect(isNeverBuyStockx({ title }).label, title).toBe("ps_controller");
+      expect(isNeverBuyStockx({ title }, { directDelivery: true }).label, title).toBe("ps_controller");
+    }
+  });
+
+  it("leaves other pads and PlayStation games buyable", () => {
+    expect(isNeverBuyStockx({ title: "Kubii Manette N64 USB" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "Sony PlayStation 5 Slim Disc Edition" }).blocked).toBe(false);
+  });
+});
+
 describe("beanies / toques (user 2026-12-15)", () => {
   it("blocks beanie, toque, bonnet, mütze, watch cap", () => {
     for (const title of [
