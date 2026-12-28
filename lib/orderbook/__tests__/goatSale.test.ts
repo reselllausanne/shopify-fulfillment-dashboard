@@ -18,7 +18,7 @@ const unit = (o: Partial<AlertUnit> = {}): AlertUnit => ({ id: "u1", gtin: "1961
 
 describe("a pair sold at a GOAT price", () => {
   it("is found by barcode, whatever its spelling", async () => {
-    expect((await goatSalesOf(db(), [unit()])).get("u1")).toEqual({ usd: 130, chf: 188.2, sizeUs: "12", url: "https://www.goat.com/sneakers/dunk-low" });
+    expect((await goatSalesOf(db(), [unit()])).get("u1")).toEqual({ usd: 130, chf: 188.2, sizeUs: "12", url: "https://www.goat.com/sneakers/dunk-low", goatId: 7, slug: "dunk-low" });
   });
 
   it("without a barcode, by style id and size: another size of the model is not it", async () => {
@@ -36,16 +36,16 @@ describe("a pair sold at a GOAT price", () => {
   });
 
   it("a clothing size is written as on the GOAT page", () => {
-    expect(goatSaleTag({ usd: 57, chf: 120, sizeUs: "s", url: "x" }, null, NOW).label).toBe("À acheter sur GOAT ≈ 120 CHF · S");
+    expect(goatSaleTag({ usd: 57, chf: 120, sizeUs: "s", url: "x", goatId: 7, slug: null }, null, NOW).label).toBe("À acheter sur GOAT ≈ 120 CHF · S");
   });
 
   it("above the sale + 10 % the tag is greyed and does not say to buy there", () => {
-    expect(goatSaleTag({ usd: 130, chf: 188, sizeUs: "12", url: "x" }, 150, NOW)).toMatchObject({ fits: false, label: "GOAT ≈ 188 CHF · US 12" });
+    expect(goatSaleTag({ usd: 130, chf: 188, sizeUs: "12", url: "x", goatId: 7, slug: null }, 150, NOW)).toMatchObject({ fits: false, label: "GOAT ≈ 188 CHF · US 12" });
   });
 });
 
 describe("the phone", () => {
-  const sale = { usd: 130, chf: 188.2, sizeUs: "12", url: "https://www.goat.com/sneakers/dunk-low" };
+  const sale = { usd: 130, chf: 188.2, sizeUs: "12", url: "https://www.goat.com/sneakers/dunk-low", goatId: 7, slug: "dunk-low" };
   const deps = (units: AlertUnit[], toBuy: string[]) => ({ openUnits: async () => units, sales: async (us: AlertUnit[]) => new Map(us.map((u) => [u.id, sale])), toBuy: vi.fn(async () => new Set(toBuy)), notify: vi.fn(async () => true) });
 
   it("rings for a pair to buy, not for one bought or on our shelf, express, or older than 72 h", async () => {

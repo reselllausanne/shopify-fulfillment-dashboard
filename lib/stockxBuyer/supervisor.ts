@@ -60,6 +60,7 @@ import { maybeMorningReport } from "@/lib/stockxBuyer/morningReport";
 import { CARD_DECLINED_HALT_REASON } from "@/lib/stockxPaymentDiag";
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
 import { checkGoat, goatAlertText, goatPlan } from "@/lib/stockxBuyer/goatWatch";
+import { takenByGoat } from "@/lib/goat/claims";
 import { netMargin, purchaseCost } from "@/lib/profitability";
 import { goatUsesFor } from "@/pckt/goatPrices";
 import { galaxusChannel, recordVerdict, type VerdictChannel, type VerdictSource } from "@/lib/stockxBuyer/verdictStore";
@@ -661,6 +662,7 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
   for (const j of ordered) {
     if (batch.length >= rt.cfg.batchSize) break;
     if (!(await isOn()) && !rt.cfg.once) break;
+    if (takenByGoat(j.key)) continue;
     let supplierVariantId: string | null = null;
     if (rt.cfg.liveGate) {
       const sv = await resolveSupplierVariantForLine({
@@ -767,6 +769,13 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
         slug: j.slug,
       });
     }
+    // Attempt written first, claim read after; the GOAT buyer does the reverse (lib/goat/claims.ts).
+    for (const j of batch.filter((b) => takenByGoat(b.key))) {
+      batch.splice(batch.indexOf(j), 1);
+      await appendEvent({ t: Date.now(), ev: "release", key: j.key, by: "goat_buyer" });
+      log(`${j.orderRef} left to the GOAT buyer`);
+    }
+    if (!batch.length) return 0;
   }
   const pageBatch: ShopifyJob[] = [];
   const used = new Set<number>();
@@ -992,6 +1001,7 @@ async function galaxusPhase(rt: Runtime, beforeMs: number | null = null): Promis
     if (!(await isOnSup()) || (await isHalted()) || (await exists(NIGHT_HALT_FILE))) break;
     if (await capAlreadyHit(rt)) break;
     const key = jobKey("galaxus", { orderRef: pair.galaxusOrderId, lineId: pair.lineId, unitIndex: pair.unitIndex });
+    if (takenByGoat(key)) continue;
     rt.phase = `galaxus:${pair.galaxusOrderId}:${pair.unitIndex}`;
     const forced = overrideForLine(overrides, pair);
     let liveQuote: LiveQuoteHint | null = null;
@@ -1061,6 +1071,12 @@ async function galaxusPhase(rt: Runtime, beforeMs: number | null = null): Promis
         orderRef: pair.galaxusOrderId,
         title: pair.productName,
       });
+      // Attempt written first, claim read after; the GOAT buyer does the reverse (lib/goat/claims.ts).
+      if (takenByGoat(key)) {
+        await appendEvent({ t: Date.now(), ev: "release", key, by: "goat_buyer" });
+        log(`galaxus ${pair.galaxusOrderId} u${pair.unitIndex} left to the GOAT buyer`);
+        continue;
+      }
     }
     const lineCapChf = forced?.capChf ?? caps.get(String(pair.galaxusOrderId));
     if (forced) log(`line-override ${pair.galaxusOrderId} ${pair.lineId} max=${lineCapChf}`);

@@ -3,7 +3,8 @@ import type { NtfyMessage } from "@/lib/notify/ntfy";
 import { goatSalesOf, goatSizeWords, type GoatSale } from "./goatSale";
 
 /**
- * The phone rings when a customer orders a pair that is on sale at a GOAT price: a person buys it on GOAT.
+ * The phone rings when a customer orders a pair that is on sale at a GOAT price: a person buys it on GOAT
+ * (or the GOAT buyer when it is on, lib/goat/buyer.ts, which rings by itself).
  * Every 10 minutes, 08:00–22:00 in Zurich, inside the ops background worker; once per pair. Nothing is ever bought.
  *
  *   on by default      GOAT_ORDER_ALERT=0 stops it
@@ -17,7 +18,7 @@ export type AlertUnit = { id: string; gtin: string | null; sku: string | null; s
 export type AlertDeps = {
   openUnits: () => Promise<AlertUnit[]>;
   sales: (units: AlertUnit[]) => Promise<Map<string, GoatSale>>;
-  /** Of these, the ones nobody has bought and our shelves do not hold. */
+  /** Of these, the ones nobody has bought, our shelves do not hold and the GOAT buyer (when on) does not take. */
   toBuy: () => Promise<Set<string>>;
   notify: (m: NtfyMessage) => Promise<boolean>;
 };
@@ -64,8 +65,10 @@ function liveDeps(): AlertDeps {
     sales: async (units) => goatSalesOf((await import("@/app/lib/prisma")).prisma, units),
     toBuy: async () => {
       const [{ prisma }, { buildTodo }] = await Promise.all([import("@/app/lib/prisma"), import("./todo")]);
-      const { units } = await buildTodo(prisma, new Date(), { elsewhere: false });
-      return new Set(units.filter((u) => u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED").map((u) => u.id));
+      const { goatHalt, isGoatBuyerOn } = await import("@/lib/goat/claims");
+      const [{ units }, robot] = await Promise.all([buildTodo(prisma, new Date(), { elsewhere: false }), isGoatBuyerOn() && !goatHalt() ? import("@/lib/goat/buyerDeps").then((m) => m.findGoatJobs()) : []]);
+      const its = new Set(robot.map((j) => j.unitId));
+      return new Set(units.filter((u) => (u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED") && !its.has(u.id)).map((u) => u.id));
     },
     notify: async (m) => (await import("@/lib/notify/ntfy")).notifyNtfy(m),
   };

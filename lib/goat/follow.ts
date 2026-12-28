@@ -4,7 +4,8 @@ import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
 import { normalizeGoatOrder, type NormalizedGoatOrder } from "@/app/lib/goat/normalize";
 import { notifyNtfy } from "@/lib/notify/ntfy";
-import { applyGoatOrders } from "@/lib/orderbook/goatSync";
+import { applyGoatOrders, goatWord } from "@/lib/orderbook/goatSync";
+import { dropClaim, listClaims } from "./claims";
 import { GOAT_SESSION_FILE, goatSessionExpiry, readGoatOrders } from "./read";
 
 const STATE_FILE = path.join(process.cwd(), ".data", "goat-follow.json");
@@ -20,6 +21,17 @@ async function warn(message: string): Promise<void> {
   await notifyNtfy({ title: "Resell · suivi GOAT", message, priority: "default", tags: ["warning"], dedupeKey: "goat-follow" });
 }
 
+/** A purchase of the GOAT buyer that GOAT cancelled: the StockX buyer may have the pair again. */
+export async function freeCancelled(orders: Array<Pick<NormalizedGoatOrder, "number" | "orderNumber" | "statusKey" | "statusTitle">>, release: (key: string) => Promise<unknown> = async (key) => (await import("@/lib/stockxBuyer/control")).release(key)): Promise<string[]> {
+  const gone = new Set(orders.filter((o) => goatWord(o.statusKey, o.statusTitle) === "CANCELLED").flatMap((o) => [o.number, o.orderNumber]));
+  const freed = listClaims().filter((c) => c.status === "paid" && c.goatOrder && gone.has(c.goatOrder));
+  for (const c of freed) {
+    await release(c.key);
+    dropClaim(c.key);
+  }
+  return freed.map((c) => c.key);
+}
+
 async function tick(now = new Date()): Promise<void> {
   if (!(await fs.stat(GOAT_SESSION_FILE).catch(() => null))) return;
   const state: State = await fs.readFile(STATE_FILE, "utf8").then((t) => JSON.parse(t) as State).catch(() => ({}));
@@ -28,6 +40,7 @@ async function tick(now = new Date()): Promise<void> {
   try {
     const orders = (await readGoatOrders()).map((raw) => normalizeGoatOrder(raw)).filter((o): o is NormalizedGoatOrder => Boolean(o));
     const r = await applyGoatOrders(prisma, orders, now);
+    await freeCancelled(orders);
     console.info("[goat] history read", { orders: orders.length, matched: r.matched, said: r.said });
     state.lastOkAt = now.toISOString();
     state.error = null;

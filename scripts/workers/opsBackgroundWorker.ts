@@ -24,6 +24,7 @@ import { startGoatOrderAlertLoop } from "@/lib/orderbook/goatOrderAlert";
 import { startExchangeLoop } from "@/lib/sav/exchangeLoop";
 import { startSavWeeklyLoop } from "@/lib/sav/weekly";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
+import { startGoatBuyerLoop } from "@/lib/goat/buyer";
 import { startGoatFollowLoop } from "@/lib/goat/follow";
 import { startGalaxusPortalLoop } from "@/lib/galaxus/portalDownload";
 import { startPartnerPayoutsLoop } from "@/lib/partnerPayouts/loop";
@@ -70,6 +71,7 @@ async function run() {
   startOrderBookLoop();
   startGalaxusPortalLoop();
   startGoatFollowLoop();
+  startGoatBuyerLoop();
   startMailTrackingLoop();
   startStockxSyncLoop();
   // Off unless WAREHOUSE_GALAXUS_MIRROR is set (shadow | live): shelves → WarehouseChannelStock → Galaxus feed.
