@@ -5049,6 +5049,31 @@ model WarehouseShopifyCreation {
   @@schema("public")
 }
 
+/// A product taken off one sales channel by hand (lib/channelSwitch, page « Où c'est en vente »).
+model ProductChannelBlock {
+  id                String    @id
+  /// GALAXUS | SHOPIFY | DECATHLON
+  channel           String
+  name              String    @default("")
+  /// Barcodes without leading zeros: every size known when the product was taken off.
+  gtinKeys          String[]  @default([])
+  /// KickDBProduct.id: a size StockX adds later is covered too.
+  kickdbProductIds  String[]  @default([])
+  /// Pages put back to draft by this switch (SHOPIFY).
+  shopifyProductIds String[]  @default([])
+  createdBy         String?
+  createdAt         DateTime  @default(now())
+  /// Put back on sale. NULL = in force.
+  endedAt           DateTime?
+  endedBy           String?
+  /// The channel was told of the current position. NULL = the worker still has to.
+  toldAt            DateTime?
+  lastError         String?
+
+  @@index([channel, endedAt])
+  @@schema("public")
+}
+
 /// One row: when the worker last refreshed WarehouseChannelStock. The exports ignore a table left stale.
 model WarehouseChannelStockMeta {
   id        String    @id @default("default")

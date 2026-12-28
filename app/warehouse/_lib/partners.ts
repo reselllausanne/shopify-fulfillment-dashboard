@@ -23,10 +23,9 @@ export type WarehousePartnerRow = {
   currency: string | null;
 };
 
-export function agreementSummary(p: Pick<WarehousePartnerRow, "agreementId" | "saleAllowed" | "pricingMode" | "pricingFactor" | "commissionRate" | "fixedFee" | "currency">): string {
+export function agreementSummary(p: Pick<WarehousePartnerRow, "agreementId" | "pricingMode" | "pricingFactor" | "commissionRate" | "fixedFee" | "currency">): string {
   if (!p.agreementId) return "Aucun accord de dépôt";
-  const parts = [p.saleAllowed ? "Vente autorisée" : "Stockage seul"];
-  parts.push(p.pricingMode === "STOCKX_BUYNOW_FACTOR" ? `StockX × ${fmtFactor(p.pricingFactor)}` : "Prix saisis à la main");
+  const parts = [p.pricingMode === "STOCKX_BUYNOW_FACTOR" ? `StockX × ${fmtFactor(p.pricingFactor)}` : "Prix saisis à la main"];
   // An agreement without a stated commission applies the owner default of 10 % (lib/partnerPayouts).
   parts.push(p.commissionRate !== null ? `commission ${fmtPercent(p.commissionRate)}` : "commission 10 % (défaut)");
   if (p.fixedFee !== null && Number(p.fixedFee) > 0) parts.push(`frais fixes ${fmtMoney(p.fixedFee, p.currency)}`);

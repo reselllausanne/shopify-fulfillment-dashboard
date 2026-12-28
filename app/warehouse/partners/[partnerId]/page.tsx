@@ -72,7 +72,6 @@ function PricePair({ publicPrice, sellerNet, fees, currency, muted }: { publicPr
 function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: string; agreements: AgreementRow[]; canEdit: boolean; onSaved: () => void }) {
   const active = agreements.find((a) => a.status === "ACTIVE") ?? null;
   const [f, setF] = useState({
-    saleAllowed: false,
     pricingMode: "MANUAL",
     pricingFactor: "0.7",
     pricingBasisIs: "UNCONFIRMED",
@@ -80,7 +79,6 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
     fixedFee: "",
     currency: "CHF",
     notes: "",
-    channels: "",
     // Payout terms (defaults of 2026-12-10: 14 days, CHF 50, every two weeks, no fees).
     commissionMin: "",
     handlingFee: "",
@@ -98,7 +96,6 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
   useEffect(() => {
     if (!active) return;
     setF({
-      saleAllowed: active.saleAllowed,
       pricingMode: active.pricingMode,
       pricingFactor: active.pricingFactor === null ? "0.7" : fmtFactor(active.pricingFactor),
       pricingBasisIs: active.pricingBasisIs,
@@ -106,7 +103,6 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
       fixedFee: active.fixedFee === null ? "" : String(Number(active.fixedFee)),
       currency: active.currency,
       notes: active.notes ?? "",
-      channels: (active.channels ?? []).join(", "),
       commissionMin: active.commissionMinRappen > 0 ? String(active.commissionMinRappen / 100) : "",
       handlingFee: active.handlingFeeRappen > 0 ? String(active.handlingFeeRappen / 100) : "",
       returnWindowDays: String(active.returnWindowDays),
@@ -127,7 +123,8 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
     try {
       const pct = num(f.commissionPct);
       await whPost(`partners/${partnerId}/agreements`, {
-        saleAllowed: f.saleAllowed,
+        // Kept as they are: nothing on this form decides where a pair sells (lib/channelSwitch does).
+        saleAllowed: active?.saleAllowed ?? true,
         pricingMode: f.pricingMode,
         pricingFactor: f.pricingMode === "STOCKX_BUYNOW_FACTOR" ? num(f.pricingFactor) : null,
         pricingBasisIs: f.pricingBasisIs,
@@ -135,7 +132,7 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
         fixedFee: num(f.fixedFee),
         currency: f.currency.trim().toUpperCase() || "CHF",
         notes: f.notes.trim() || null,
-        channels: f.channels.split(",").map((c) => c.trim().toUpperCase()).filter(Boolean),
+        channels: active?.channels ?? [],
         // Amounts in CHF here, rappen on the server (× 100).
         commissionMinRappen: num(f.commissionMin) === null ? 0 : Math.round((num(f.commissionMin) as number) * 100),
         handlingFeeRappen: num(f.handlingFee) === null ? 0 : Math.round((num(f.handlingFee) as number) * 100),
@@ -165,20 +162,9 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
             <strong>Base de prix à confirmer.</strong> Tant que le partenaire n'a pas dit si « StockX × coefficient » désigne le prix public ou son net, chaque proposition est lue comme un prix public et marquée « base à confirmer ».
           </Notice>
         ) : null}
-        {!active ? <Notice tone="amber">Aucun accord de dépôt actif : la vente ne peut pas être autorisée et les frais ne sont pas calculés.</Notice> : null}
+        {!active ? <Notice tone="amber">Aucun accord de dépôt actif : ses paires ne sont en vente nulle part et les frais ne sont pas calculés.</Notice> : null}
 
         <fieldset disabled={!canEdit || busy} className="space-y-4">
-          <div>
-            <div className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-300">Vente des paires en dépôt</div>
-            <Segmented<"yes" | "no">
-              value={f.saleAllowed ? "yes" : "no"}
-              onChange={(v) => setF({ ...f, saleAllowed: v === "yes" })}
-              options={[
-                { value: "no", label: "Stockage seul" },
-                { value: "yes", label: "Vente autorisée" },
-              ]}
-            />
-          </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Mode de prix">
               <select value={f.pricingMode} onChange={(e) => setF({ ...f, pricingMode: e.target.value })} className={inputCls}>
@@ -210,9 +196,6 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
             </Field>
             <Field label="Devise">
               <input value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value.toUpperCase() })} maxLength={3} className={inputCls + " font-mono"} />
-            </Field>
-            <Field label="Canaux de vente" hint="Séparés par des virgules (ex. GALAXUS, SHOP). Vide = tous." className="sm:col-span-2">
-              <input value={f.channels} onChange={(e) => setF({ ...f, channels: e.target.value })} className={inputCls + " font-mono"} placeholder="GALAXUS, SHOP" />
             </Field>
             <Field label="Notes" className="sm:col-span-2">
               <textarea value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} rows={2} className={inputCls + " py-2"} />
@@ -900,12 +883,19 @@ export default function PartnerPage() {
         </div>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
           {agreementSummary(partner)}
+          {isAdmin ? (
+            <>
+              {" · "}
+              <Link href={`/admin/canaux?owner=${encodeURIComponent(partner.key)}`} className="underline">
+                Où ses paires sont en vente
+              </Link>
+            </>
+          ) : null}
         </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <KpiTile label="Paires détenues" value={partner.unitsHeld} href={`/warehouse/stock?ownerKind=PARTNER&ownerPartnerId=${partner.id}&tab=all`} />
-        <KpiTile label="Vente autorisée" value={partner.unitsSaleAuthorized} tone="green" />
         <KpiTile label="Avec prix" value={partner.unitsPriced} sub={`sur ${partner.unitsHeld}`} />
         <KpiTile label="Prix à valider" value={partner.pricesToValidate} tone={partner.pricesToValidate > 0 ? "amber" : undefined} />
         <KpiTile label="Demandes ouvertes" value={partner.openRequests} tone={partner.openRequests > 0 ? "amber" : undefined} />

@@ -122,6 +122,7 @@ const ADMIN: NavGroup = {
     {
       title: "Ventes",
       links: [
+        { label: "Où c'est en vente", href: "/admin/canaux" },
         { label: "Ventes du stock", href: "/admin/prix-stock?vue=ventes" },
         { label: "Publicités", href: "/admin/ads-analytics" },
       ],

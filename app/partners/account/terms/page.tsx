@@ -25,11 +25,7 @@ const FREQUENCY: Record<string, string> = { WEEKLY: "Chaque semaine", BIWEEKLY: 
 const percent = (rate: string | null): string | null => (rate === null ? null : `${(Number(rate) * 100).toLocaleString("fr-CH", { maximumFractionDigits: 2 })} %`);
 
 function rowsOf(a: AgreementSummary): [string, string][] {
-  const rows: [string, string][] = [
-    ["Version", String(a.version)],
-    ["Vente", a.saleAllowed ? "Autorisée" : "Stockage seul"],
-  ];
-  if (a.channels.length > 0) rows.push(["Canaux", a.channels.join(", ")]);
+  const rows: [string, string][] = [["Version", String(a.version)]];
   rows.push(["Prix", a.pricingMode === "STOCKX_BUYNOW_FACTOR" ? `StockX × ${a.pricingFactor ?? "?"}` : "Saisis par vous"]);
   rows.push(["Le prix s'entend", BASIS[a.pricingBasisIs] ?? a.pricingBasisIs]);
   // No commission in the agreement = the default of 10 % applies (the same rule as the settlement).

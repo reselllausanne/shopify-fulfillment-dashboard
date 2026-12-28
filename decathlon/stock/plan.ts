@@ -32,6 +32,7 @@ export const EXCLUSIONS = {
   ADIDAS: "adidas : interdit chez Decathlon par contrat",
   BRAND: "marque hors de la liste acceptée par Decathlon",
   ONITSUKA: "Onitsuka : codes-barres pas fiables chez Decathlon",
+  REMOVED: "retiré de Decathlon à la main (Admin, « Où c'est en vente »)",
   NO_PRICE: "pas de prix fixé à l'entrepôt",
   OVER_CAP: "prix au-dessus du plafond de 400 CHF",
   NOT_IN_CATALOGUE: "fiche absente du catalogue Decathlon",
@@ -129,6 +130,8 @@ export function planDecathlonOffers(input: {
   states: Map<string, OfferState>;
   /** Units sold on Decathlon that the warehouse count has not held back yet, per barcode key. */
   soldNotCounted?: Map<string, number>;
+  /** Barcodes taken off Decathlon by hand (lib/channelSwitch). */
+  blocked?: Set<string>;
   commissionRate?: number | null;
 }): { targets: Target[]; excluded: Excluded[] } {
   const targets: Target[] = [];
@@ -136,9 +139,9 @@ export function planDecathlonOffers(input: {
   for (const row of input.rows) {
     if (row.qty <= 0) continue;
     const out = (reason: Exclusion) => excluded.push({ gtinKey: row.gtinKey, name: row.name, sizeLabel: row.sizeLabel, qty: row.qty, reason });
-    const brand = brandVerdict(row);
-    if (brand) {
-      out(brand);
+    const refused = input.blocked?.has(row.gtinKey) ? "REMOVED" : brandVerdict(row);
+    if (refused) {
+      out(refused);
       continue;
     }
     const facts = shopFacts(row);

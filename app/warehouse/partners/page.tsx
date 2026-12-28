@@ -27,7 +27,6 @@ export default function PartnersPage() {
                 <tr>
                   <Th>Partenaire</Th>
                   <Th className="text-right">Paires détenues</Th>
-                  <Th className="text-right">Vente autorisée</Th>
                   <Th className="text-right">Avec prix</Th>
                   <Th className="text-right">Prix à valider</Th>
                   <Th className="text-right">Demandes ouvertes</Th>
@@ -49,7 +48,6 @@ export default function PartnersPage() {
                       </div>
                     </Td>
                     <Td className="text-right text-base font-semibold tabular-nums">{p.unitsHeld}</Td>
-                    <Td className="text-right tabular-nums">{p.unitsSaleAuthorized}</Td>
                     <Td className="text-right tabular-nums">
                       {p.unitsPriced}
                       {p.unitsHeld > 0 ? <span className="text-xs text-slate-400"> / {p.unitsHeld}</span> : null}
