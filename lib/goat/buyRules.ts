@@ -10,6 +10,8 @@ import { goatAllInChf, normGoatSize, type GoatCostModel } from "@/lib/stockxBuye
 /** Théo, 2026-12-28: at most 500 CHF for one pair and 1,000 CHF in one day, everything included. */
 export const PAIR_CAP_CHF = 500;
 export const DAY_CAP_CHF = 1000;
+/** Théo, 2026-12-28: « on buy si petite perte » when it unblocks an order. 15 % is what the StockX buyer accepts too. */
+export const smallLossChf = (saleChf: number): number => Math.min(25, Math.round(saleChf * 15) / 100);
 
 /** GOAT charges the card in dollars: the bank's exchange fee. 2 % until the statement says better (GOAT_CARD_FX). */
 export const cardFxRate = (env: NodeJS.ProcessEnv = process.env): number => {
@@ -47,7 +49,7 @@ export function readDraft(raw: unknown): GoatDraft | null {
 
 export const AT_A_LOSS = "à perte";
 
-export type Wanted = { goatId: number; sizeUs: string; saleChf: number | null; channel: SaleChannel };
+export type Wanted = { goatId: number; sizeUs: string; saleChf: number | null; channel: SaleChannel; /** Waiting for 3 days or more: a small loss is accepted. */ stuck?: boolean };
 export type Limits = { addressId: number; spentTodayChf: number; model: GoatCostModel; /** A person's own limit for this pair. */ maxChf?: number | null };
 
 /** What the pair costs once here: GOAT's total (shipping in it), the card's exchange fee, Swiss VAT, average import fee. */
@@ -70,7 +72,7 @@ export function draftProblem(d: GoatDraft, want: Wanted, l: Limits): string | nu
   if (!(want.saleChf && want.saleChf > 0)) return "prix de vente inconnu";
   const purchase = purchaseCost({ supplierKey: "goat", priceChf: cost });
   const margin = purchase ? netMargin({ channel: want.channel, saleChf: want.saleChf, purchase }) : null;
-  if (!margin || margin.marginChf < 0) return `${AT_A_LOSS} : ${Math.round(cost)} CHF tout compris pour une vente à ${Math.round(want.saleChf)} CHF`;
+  if (!margin || margin.marginChf < (want.stuck ? -smallLossChf(want.saleChf) : 0)) return `${AT_A_LOSS} : ${Math.round(cost)} CHF tout compris pour une vente à ${Math.round(want.saleChf)} CHF`;
   return null;
 }
 
