@@ -1,0 +1,10 @@
+[Unit]
+Description=Resell own page for each StockX product (pages shared by two products, approved list)
+After=network.target docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/resell
+ExecStart=/usr/bin/env bash -lc 'docker compose exec -T web npx tsx scripts/shopify/split-shared-pages.ts --list=scripts/shopify/data/shared-pages-2026-12-29.json --apply'
+StandardOutput=journal
+StandardError=journal
