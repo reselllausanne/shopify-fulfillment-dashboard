@@ -2,9 +2,8 @@
 /**
  * Shopify → DB location-stock mirror — VPS cron entrypoint (no HTTP curl to web).
  *
- * Recovery runs in the same pass: a restock is only sellable once the GTIN has a
- * catalog row + mapping, so mirroring without recovering would leave new physical
- * stock invisible to marketplaces until the next slow job.
+ * It copies stock and never makes an offer: the pairs on hand reach Galaxus from the warehouse (WHS_ rows). The step
+ * that made `ner:` offers from the shop's stock was removed on 28.12.2026, it sold our own pairs twice, without VAT.
  *
  * GTINs whose physical qty moved are then re-exported into the Galaxus snapshot and
  * one stock-price push is queued, so admin stock edits reach Galaxus within a run
@@ -15,7 +14,6 @@
  *   --gtins=A,B            also patch these GTINs
  */
 import { syncAllLocationsBulk } from "@/shopify/inventory/locationMirror";
-import { recoverPhysicalStockForGalaxus } from "@/galaxus/jobs/physicalStockRecovery";
 import { loadRecentPhysicalGtins, patchFeedForPhysicalGtins } from "@/galaxus/ops/physicalStockFeedPatch";
 
 function readFlag(name: string): string | null {
@@ -37,29 +35,6 @@ async function main() {
     changedSample: result.changedGtins.slice(0, 20),
     wallMs: Date.now() - wallStarted,
   });
-
-  let recoveryChanged = false;
-  try {
-    const recovery = await recoverPhysicalStockForGalaxus({
-      dryRun: false,
-      triggerFeedPush: false,
-    });
-    recoveryChanged =
-      recovery.mappingInsertedOrUpdated +
-        recovery.mappingRealigned +
-        recovery.supplierVariantsCreated +
-        recovery.supplierVariantsUpdated +
-        recovery.standInsRetired +
-        recovery.catalogRowsHydrated >
-      0;
-    console.info("[LOCATION-MIRROR] recovery done", recovery);
-  } catch (error) {
-    console.error(
-      "[LOCATION-MIRROR] recovery failed",
-      error instanceof Error ? error.message : error
-    );
-    process.exitCode = 1;
-  }
 
   const gtins = new Set(result.changedGtins);
   const allPhysical = readFlag("all-physical");
@@ -86,7 +61,7 @@ async function main() {
     }
   }
 
-  if (patched > 0 || recoveryChanged) {
+  if (patched > 0) {
     const { enqueueFeedPushTrigger } = await import("@/galaxus/ops/feedPipelineCore");
     const queued = await enqueueFeedPushTrigger({
       scope: "stock-price",
