@@ -762,7 +762,7 @@ export function priceForMode(
   else if (mode === "NET") {
     // An agreement without a stated commission applies the 10 % default (same rule as the settlement).
     const rate = effectiveCommissionRate(ctx.terms);
-    if (!ctx.terms || rate === null) return { price: null, skipped: "pas d'accord de dépôt, donc pas de calcul du net : l'entrepôt doit le saisir, ou choisissez « Prix public affiché »" };
+    if (!ctx.terms || rate === null) return { price: null, skipped: "votre accord de dépôt n'est pas encore activé. Contactez Resell Lausanne, puis saisissez à nouveau vos prix" };
     if (rate >= 1) return { price: null, skipped: "Commission de 100 % ou plus" };
     price = round2((value + (ctx.terms.fixedFee ?? 0)) / (1 - rate));
   } else if (mode === "PERCENT") {
