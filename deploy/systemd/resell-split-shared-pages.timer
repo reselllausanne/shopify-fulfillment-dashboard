@@ -1,0 +1,10 @@
+[Unit]
+Description=Next batch of shared pages, once a day until the list is done
+
+[Timer]
+OnCalendar=*-*-* 23:50:00
+Persistent=true
+Unit=resell-split-shared-pages.service
+
+[Install]
+WantedBy=timers.target
