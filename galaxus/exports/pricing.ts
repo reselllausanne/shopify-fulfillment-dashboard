@@ -164,10 +164,12 @@ export function resolvePricingOverrides(overrides?: PricingOverrides | null) {
  * - ner: partner buy = sell
  * - rei / wrk / fan / haw / exl / bae / ven / tus / alt: scrapers already store landed×margin shelf
  * - whs: our warehouse (lib/warehouseCatalog) stores the price the pair sells at
+ * - the: « Fournisseur test » (lib/supplierLots), the price typed on the page is the price sent
  */
 const GALAXUS_ZERO_MARGIN_SUPPLIER_KEYS = new Set([
   "whs",
   "ner",
+  "the",
   "rei",
   "wrk",
   "fan",

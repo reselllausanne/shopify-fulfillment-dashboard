@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { shouldForceGalaxusStockZero, resolveGalaxusDirectDeliverySupported } from "@/galaxus/exports/feedEligibility";
+import { resolveGalaxusSellExVatForChannel } from "@/galaxus/exports/pricing";
 import { otherSupplier } from "@/lib/orderbook/feeders/common";
 import { draftLot, isSupplierLotRow, lotStockDelta, matchSize, parseLots, type CatalogSize } from "./core";
 
@@ -57,6 +58,11 @@ describe("lot rows in the rest of the app", () => {
       else process.env.GALAXUS_STOCK_POSITIVE_ALLOWLIST = before;
     }
     expect(resolveGalaxusDirectDeliverySupported({ isStx: false, deliveryType: null })).toBe("1");
+  });
+  it("sends the typed price as it is, without the 10 % added to other partners", () => {
+    const partners = new Set(["the", "sjr", "ner"]);
+    expect(resolveGalaxusSellExVatForChannel(189, "the", partners)).toBe(189);
+    expect(resolveGalaxusSellExVatForChannel(189, "sjr", partners)).toBeCloseTo(207.9, 2);
   });
   it("takes pairs down on a sale, gives them back on a release, ignores a customer return", () => {
     expect([lotStockDelta("SALE", 2), lotStockDelta("RELEASE", 2), lotStockDelta("RETURN", 2)]).toEqual([-2, 2, 0]);
