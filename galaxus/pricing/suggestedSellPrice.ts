@@ -195,3 +195,24 @@ export function calcSuggestedRetailFromStoredStxBuyPrice(input: {
     deliveryType: input.deliveryType,
   });
 }
+
+/** A suggested price we send may sit at most this far above our own consumer price (Théo, 2026-12-28). */
+export const GALAXUS_SUGGESTED_RETAIL_MAX_OVER_OURS = 0.15;
+
+/**
+ * Suggested retail for a row whose price is OURS (warehouse pair or manual price), CHF incl. VAT.
+ * The stored value follows the StockX ask, not the price we chose: NeeDoh sent at 16 went out with 149 suggested
+ * and Galaxus showed 123. Kept between our price incl. VAT and +15 %. No stored value: null, nothing is sent.
+ */
+export function suggestedRetailNearOurPrice(input: {
+  suggestedInclVat: number | null;
+  priceExVat: number;
+  vatRate: number;
+}): number | null {
+  const { suggestedInclVat, priceExVat, vatRate } = input;
+  if (suggestedInclVat === null || !Number.isFinite(suggestedInclVat) || suggestedInclVat <= 0) return null;
+  if (!Number.isFinite(priceExVat) || priceExVat <= 0) return suggestedInclVat;
+  const ours = priceExVat * (1 + vatRate);
+  const cents = (n: number) => Math.floor(n * 100 + 1e-6) / 100;
+  return Math.min(Math.max(suggestedInclVat, cents(ours)), cents(ours * (1 + GALAXUS_SUGGESTED_RETAIL_MAX_OVER_OURS)));
+}
