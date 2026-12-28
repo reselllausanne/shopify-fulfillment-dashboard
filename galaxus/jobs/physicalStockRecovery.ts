@@ -5,6 +5,7 @@ import { isGalaxusCatalogReady } from "@/galaxus/exports/feedEligibility";
 import { resolvePhysicalCatalogIdentity } from "@/galaxus/jobs/physicalCatalogHydrate";
 import { hydrateSupplierVariantsMissingCatalog } from "@/galaxus/jobs/hydrateCatalogIdentity";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
+import { isWarehouseGalaxusMirrorLive, mirrorCombineMode } from "@/lib/warehouseChannelStock/config";
 
 const VAT_DIVISOR = 1.081;
 const FALLBACK_PRICE_CHF = 150;
@@ -14,6 +15,15 @@ const PHYSICAL_LOCATION_NAMES = [
   "THE LAB CONCEPT STORE",
   "COLD BIEN",
 ] as const;
+
+/**
+ * The warehouse is the only source of pairs on hand and has its own rows (WHS_, lib/warehouseCatalog). A `ner:` stand-in
+ * made from the shop's copy would be a second offer of the same pair, at the site price without VAT: 7.5 % cheaper, it
+ * took the barcode from the real pair on Galaxus and lowered the depositors' automatic prices (28.12.2026).
+ */
+export function standInsAllowed(env: Record<string, string | undefined> = process.env): boolean {
+  return !(isWarehouseGalaxusMirrorLive(env) && mirrorCombineMode(env) === "replace");
+}
 
 type RecoverPhysicalStockOptions = {
   dryRun?: boolean;
@@ -413,7 +423,8 @@ export async function recoverPhysicalStockForGalaxus(
     alreadyOk += 1;
   }
 
-  const targets = options.limit && options.limit > 0 ? needSv.slice(0, options.limit) : needSv;
+  const missing = standInsAllowed() ? needSv : [];
+  const targets = options.limit && options.limit > 0 ? missing.slice(0, options.limit) : missing;
 
   let mappingInsertedOrUpdated = 0;
   let mappingRealigned = 0;
