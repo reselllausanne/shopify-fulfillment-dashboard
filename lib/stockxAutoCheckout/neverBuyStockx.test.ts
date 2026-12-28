@@ -107,6 +107,27 @@ describe("NEVER_BUY_STOCKX", () => {
   });
 });
 
+describe("Nike Dunk (user 2026-12-28)", () => {
+  it("blocks Dunk Low, High and SB, warehouse and direct delivery", () => {
+    for (const title of [
+      "Nike Dunk Low Retro (39)",
+      "Nike Shoes Dunk Low Retro (40.5)",
+      "Nike SB Dunk Low The Wizard of Oz Poppy Field (37.5)",
+      "Nike Dunk High I Got Next (44)",
+      "Nike Dunk (47.5)",
+      "Nike Dunk Genesis Low RTFKT Ghost (Edition of 8461)",
+    ]) {
+      expect(isNeverBuyStockx({ title }).label, title).toBe("nike_dunk");
+      expect(isNeverBuyStockx({ title }, { directDelivery: true }).label, title).toBe("nike_dunk");
+    }
+  });
+
+  it("does not match Dunkelblau or other Nike shoes", () => {
+    expect(isNeverBuyStockx({ title: "Nike Air Force 1 Low White" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "Adidas Trainingsjacke Dunkelblau (M)" }).blocked).toBe(false);
+  });
+});
+
 describe("beanies / toques (user 2026-12-15)", () => {
   it("blocks beanie, toque, bonnet, mütze, watch cap", () => {
     for (const title of [
@@ -166,7 +187,7 @@ describe("runtime never-buy file", () => {
     const prev = process.env.STOCKX_NEVER_BUY_FILE;
     process.env.STOCKX_NEVER_BUY_FILE = file;
     try {
-      const line = { title: "Nike Dunk Low Panda", sku: "DD1391-100-42" };
+      const line = { title: "Nike Air Force 1 Low Panda", sku: "DD1391-100-42" };
       expect(isNeverBuyStockx(line).blocked).toBe(false); // no file yet
       fs.writeFileSync(file, JSON.stringify([{ token: "DD1391-100", label: "panda_stock" }]));
       expect(isNeverBuyStockx(line)).toEqual({ blocked: true, label: "panda_stock" });

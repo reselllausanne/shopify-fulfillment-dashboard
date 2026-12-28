@@ -51,6 +51,16 @@ export function isBeanieHat(line: NeverBuyLine): boolean {
   return BEANIE_HAT_RE.test(hay);
 }
 
+/**
+ * Nike Dunk (Low, High, SB) are sourced elsewhere, never auto-bought on StockX (user 2026-12-28).
+ * Whole word only: "Dunkelblau" on a boxer line is not a Dunk.
+ */
+const NIKE_DUNK_RE = /\bdunk\b/i;
+
+export function isNikeDunk(line: NeverBuyLine): boolean {
+  return NIKE_DUNK_RE.test(String(line.title ?? ""));
+}
+
 export const NEVER_BUY_STOCKX_REASON = "never_buy_stockx";
 
 /**
@@ -245,5 +255,7 @@ export function isNeverBuyStockx(line: NeverBuyLine, opts: NeverBuyOptions = {})
   for (const e of runtimeNeverBuyEntries()) {
     if (hay.includes(e.token.toUpperCase())) return { blocked: true, label: e.label };
   }
+  // Last: a specific token rule (runtime panda stock, GTIN lists) keeps its own label.
+  if (isNikeDunk(line)) return { blocked: true, label: "nike_dunk" };
   return { blocked: false };
 }

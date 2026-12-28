@@ -37,7 +37,7 @@ const stxLine = {
   supplierPid: "STX_4580760525839",
   supplierSku: "stx_4580760525839",
   supplierVariantId: "stx_4580760525839",
-  productName: "Nike Dunk Low (42)",
+  productName: "Nike Air Max 90 (42)",
   quantity: 1,
   lineNetAmount: "150.00",
 };
