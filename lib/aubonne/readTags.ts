@@ -54,9 +54,10 @@ function screens(rgb: Buffer, W: number, H: number, is: Colour): Box[] {
     const h = y1 - y0 + 1;
     // A screen is a solid red rectangle a bit wider than high; posters and boxes are read too and hold no code.
     if (w >= 18 && h >= 14 && n / (w * h) > 0.45 && w / h > 0.8 && w / h < 2.4) {
-      const left = x0 * CELL + 4;
-      const top = y0 * CELL + 4;
-      boxes.push({ left, top, width: Math.min(W - left, (x1 - x0) * CELL + CELL / 2), height: Math.min(H - top, (y1 - y0) * CELL + CELL / 2), cells: n });
+      // Whole cells: a code printed against the edge of the screen must not lose its first character.
+      const left = x0 * CELL;
+      const top = y0 * CELL;
+      boxes.push({ left, top, width: Math.min(W - left, w * CELL), height: Math.min(H - top, h * CELL), cells: n });
     }
   }
   return boxes.sort((a, b) => b.cells - a.cells).slice(0, 4);
@@ -98,7 +99,7 @@ function reader(): Promise<Worker> {
 /** One reader, one photo at a time. */
 let queue: Promise<unknown> = Promise.resolve();
 
-async function readOne(photo: Buffer): Promise<ShopTag[]> {
+async function readOne(photo: Buffer, isKnown: IsKnown): Promise<ShopTag[]> {
   const { data, info } = await sharp(photo)
     .rotate()
     .resize({ width: 3200, height: 3200, fit: "inside", withoutEnlargement: true })
@@ -131,13 +132,22 @@ async function readOne(photo: Buffer): Promise<ShopTag[]> {
     // The whole screen: style code, name, recommended price. Enlarge first, then cut to black and white.
     let tag: ShopTag | null = null;
     let lines: string[] = [];
+    // A code that exists is taken at once; one that does not may be a misread digit, so other settings are tried.
+    let unknown: { tag: ShopTag; lines: string[] } | null = null;
     for (const [wide, level] of tries) {
       const page = await blackOnWhite(sharp(green, screen).resize({ width: wide }), level, lightText);
       await ocr.setParameters({ tessedit_pageseg_mode: "6" as never, tessedit_char_whitelist: "" });
-      lines = (await ocr.recognize(page)).data.text.split("\n").filter((l) => l.trim());
-      tag = parseTagText(lines, "");
-      if (tag) break;
+      const text = (await ocr.recognize(page)).data.text.split("\n").filter((l) => l.trim());
+      const seenTag = parseTagText(text, "");
+      if (!seenTag) continue;
+      if (await isKnown(seenTag.styleColor)) {
+        tag = seenTag;
+        lines = text;
+        break;
+      }
+      unknown ??= { tag: seenTag, lines: text };
     }
+    if (!tag && unknown) ({ tag, lines } = unknown);
     if (!tag || out.has(tag.styleColor)) continue;
 
     // The big price always sits in the bottom band of the screen: read it alone, twice the same or nothing.
@@ -159,8 +169,11 @@ async function readOne(photo: Buffer): Promise<ShopTag[]> {
   return [...out.values()];
 }
 
-export function readShopTags(photo: Buffer): Promise<ShopTag[]> {
-  const run = queue.then(() => readOne(photo));
+/** Tells a real style code from a misread one. */
+export type IsKnown = (styleColor: string) => Promise<boolean>;
+
+export function readShopTags(photo: Buffer, isKnown: IsKnown = async () => true): Promise<ShopTag[]> {
+  const run = queue.then(() => readOne(photo, isKnown));
   queue = run.catch(() => {});
   return run;
 }

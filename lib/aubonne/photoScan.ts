@@ -9,6 +9,12 @@ import type { ShopTag } from "./tagText";
 const NIKE_WAIT_MS = 7000;
 type Item = ScanEntry["items"][number];
 
+/** A code we already hold, from the store scan or the catalogue. */
+export async function isKnownStyle(styleColor: string): Promise<boolean> {
+  if (await prisma.aubonneStoreStock.count({ where: { styleColor } })) return true;
+  return (await prisma.kickDBProduct.count({ where: { styleId: styleColor } })) > 0;
+}
+
 /** Today's sizes on the shelf for this style, also for one the nightly scan never met. Slow or failed: keep what we have. */
 async function refreshShelf(tag: ShopTag): Promise<void> {
   const known = (await loadStyleMeta(prisma, [tag.styleColor])).get(tag.styleColor);
