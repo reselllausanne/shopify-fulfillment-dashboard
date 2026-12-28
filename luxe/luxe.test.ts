@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { luxePrice, luxeRef, productSetInput, type Piece } from "./product";
-import { parseDetail, toFiche, type SupplierDetail } from "./supplier";
+import { parseDetail, titleMaterials, toFiche, yearLabel, type SupplierDetail } from "./supplier";
 
 const detail: SupplierDetail = {
   condition: "Good",
@@ -44,6 +44,21 @@ describe("toFiche", () => {
   ])("keeps out %s", (_, change) => {
     expect(toFiche({ ...detail, ...change })).toHaveProperty("out");
   });
+});
+
+describe("yearLabel", () => {
+  it.each([["2019", "2019"], ["2010-2011", "2010–2011"], ["2010-2026", null], ["", null], [undefined, null]])("%s → %s", (raw, label) => expect(yearLabel(raw)).toBe(label));
+});
+
+describe("titleMaterials", () => {
+  it.each([
+    ["LOEWE", "Small Raffia Anagram Basket Tote", ["raffia"]],
+    ["Celine", "Small Triomphe Coated Canvas Bucket Bag", ["coated"]],
+    ["Louis Vuitton", "Monogram Keepall Bandouliere 55", ["monogram"]],
+    ["Louis Vuitton", "Damier Ebene Alma BB", ["damier"]],
+    ["Saint Laurent", "Calfskin Monogram Blogger Bag", []],
+    ["Dior", "Medium Woven Lambskin and Tweed Lady Dior", ["tweed"]],
+  ])("%s %s", (house, title, codes) => expect(titleMaterials(house, title)).toEqual(codes));
 });
 
 describe("productSetInput", () => {

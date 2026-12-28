@@ -3,6 +3,8 @@
  *
  *   npx tsx --env-file=.env scripts/luxe/import.ts pieces.json            dry run: prices and pages, nothing written
  *   npx tsx --env-file=.env scripts/luxe/import.ts pieces.json --apply    writes; a piece already there is updated
+ *   … --apply --facts                                                     pieces already there: rewrites the facts
+ *                                                                         (condition, description), not the photos
  *
  * The result file (pieces.result.json) keeps product id, preview address and photo addresses per piece.
  */
@@ -16,6 +18,10 @@ const SET = `mutation LuxeSet($input: ProductSetInput!, $identifier: ProductSetI
     product { id handle status onlineStorePreviewUrl collections(first: 30) { nodes { handle } } }
     userErrors { field message code }
   }
+}`;
+
+const UPDATE = `mutation LuxeFacts($product: ProductUpdateInput!) {
+  productUpdate(product: $product) { product { id status } userErrors { message } }
 }`;
 
 type Result = { ref: string; sku: string; productId: string; handle: string; priceChf: number; previewUrl: string; collections: string[] };
@@ -33,11 +39,19 @@ async function main() {
   const out = file.replace(/\.json$/, ".result.json");
   const done: Record<string, Result> = fs.existsSync(out) ? JSON.parse(fs.readFileSync(out, "utf8")) : {};
   const failed: string[] = [];
-  const queue = pieces.filter((p) => !done[p.source.sku]);
+  const factsOnly = flags.includes("--facts");
+  const queue = pieces.filter((p) => Boolean(done[p.source.sku]) === factsOnly);
   const one = async (p: Piece) => {
     const priceChf = luxePrice(p.source.costEur, rate);
     const input = productSetInput(p, { priceChf, locationId: WEBSITE_STOCK });
     if (!apply) return void console.log(`[essai] ${input.title} : ${p.source.costEur} EUR → ${priceChf} CHF, ${p.photos.length} photos, ${input.handle}`);
+    if (factsOnly) {
+      const product = { id: done[p.source.sku]!.productId, descriptionHtml: input.descriptionHtml, seo: input.seo, metafields: input.metafields };
+      const r = await shopifyGraphQL<{ productUpdate: { userErrors: { message: string }[] } }>(UPDATE, { product });
+      const errs = [...(r.errors ?? []), ...(r.data?.productUpdate?.userErrors ?? [])].map((e) => e.message);
+      if (errs.length) failed.push(`${input.title} : ${errs.join("; ").slice(0, 200)}`);
+      return;
+    }
     const res = await shopifyGraphQL<{ productSet: { product: any; userErrors: { message: string }[] } }>(SET, { input, identifier: { handle: input.handle } });
     const errors = [...(res.errors ?? []), ...(res.data?.productSet?.userErrors ?? [])].map((e) => e.message);
     const product = res.data?.productSet?.product;

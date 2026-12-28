@@ -23,7 +23,17 @@ export type Fiche = {
   inclusions: string[];
   /** Photo positions (from 1) that are close-ups: they fill their tile instead of floating on it. */
   closeups: number[];
+  /** Photo positions with white side margins baked in: they are enlarged to fill their tile. */
+  bands: number[];
 };
+
+/** « 2010-2026 » says nothing: a span above ten years is left out. */
+export function yearLabel(raw: string | undefined): string | null {
+  const [from, to] = (raw ?? "").split("-").map((y) => Number.parseInt(y, 10));
+  if (!from) return null;
+  if (!to) return String(from);
+  return to - from > 10 ? null : `${from}–${to}`;
+}
 
 const text = (html: string) =>
   html
@@ -58,10 +68,35 @@ const CONDITIONS: Record<string, Condition> = { Good: "good", Excellent: "excell
 const DIMS: Array<[string, string]> = [["Width", "width"], ["Length", "height"], ["Depth", "depth"], ["Handle Drop", "handle_drop"], ["Shoulder Drop", "strap_drop"]];
 
 /**
+ * Materials the title names. The supplier's own field often gives the leather trim alone: a raffia basket or a canvas
+ * bag is filed under « Calf Leather ».
+ */
+const TITLE_MATERIALS: Array<[RegExp, string]> = [
+  [/\b(Coated Canvas|Goyardine|GG Supreme|Spalmati|GG Imprime)\b/i, "coated"],
+  [/\bDamier\b/i, "damier"],
+  [/\b(Canvas|Toile)\b(?! De Jouy)/i, "canvas"],
+  [/\bRaffia\b/i, "raffia"],
+  [/\b(Nylon|Tessuto)\b/i, "nylon"],
+  [/\bDenim\b/i, "denim"],
+  [/\bVelvet\b/i, "velvet"],
+  [/\bTweed\b/i, "tweed"],
+  [/\bSuede\b/i, "suede"],
+  [/\bShearling\b/i, "shearling"],
+  [/\bMesh\b/i, "mesh"],
+  [/\bWool\b/i, "wool"],
+];
+
+export function titleMaterials(house: string, title: string): string[] {
+  if (house === "Louis Vuitton" && /\bMonogram\b/i.test(title)) return ["monogram"];
+  const hits = TITLE_MATERIALS.filter(([re]) => re.test(title)).map(([, code]) => code);
+  return hits.includes("coated") || hits.includes("damier") ? hits.filter((c) => c !== "canvas") : hits;
+}
+
+/**
  * The piece as our page shows it, or the reason it stays out. Nothing is dropped in silence: a mark, a material or an
  * accessory we have no word for keeps the piece out, so a page never hides a flaw the supplier declares.
  */
-export function toFiche(d: SupplierDetail, checked: { color?: string | null; closeups?: number[] } = {}): { fiche: Fiche } | { out: string } {
+export function toFiche(d: SupplierDetail, checked: { house?: string; title?: string; color?: string | null; closeups?: number[]; bands?: number[] } = {}): { fiche: Fiche } | { out: string } {
   const condition = CONDITIONS[d.condition ?? ""];
   if (!condition) return { out: `état « ${d.condition ?? "?"} »` };
   if (!d.ready || d.location !== "Netherlands") return { out: `stock : ${d.location || "?"}` };
@@ -101,11 +136,12 @@ export function toFiche(d: SupplierDetail, checked: { color?: string | null; clo
       condition,
       defects: [...defects],
       dims,
-      materials: materials.known,
+      materials: [...new Set([...titleMaterials(checked.house ?? "", checked.title ?? ""), ...materials.known])],
       color: checked.color === undefined ? (COLORS[d.spec.Color ?? ""]?.[0] ?? null) : checked.color,
-      year: d.spec["Year of Manufacture"]?.replace("-", "–") || null,
+      year: yearLabel(d.spec["Year of Manufacture"]),
       inclusions: inclusions.known,
       closeups: checked.closeups ?? [],
+      bands: checked.bands ?? [],
     },
   };
 }

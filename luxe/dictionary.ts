@@ -118,6 +118,7 @@ export const COLORS: Record<string, Term> = {
   "Orange": ["orange", "Orange", "Orange", "Orange"],
   "Gold": ["gold", "Doré", "Gold", "Gold"],
   "Silver": ["silver", "Argenté", "Silber", "Silver"],
+  "Black and White": ["bw", "Noir et blanc", "Schwarz und Weiss", "Black and white"],
   "Multicolor": ["multi", "Multicolore", "Mehrfarbig", "Multicolour"],
   "Cream": ["cream", "Crème", "Creme", "Cream"],
   "Gray": ["grey", "Gris", "Grau", "Grey"],
@@ -146,6 +147,8 @@ export const MATERIALS: Record<string, Term> = {
   "Tweed Fabric": ["tweed", "Tweed", "Tweed", "Tweed"],
   "Wool Fabric": ["wool", "Laine", "Wolle", "Wool"],
   "Cotton Fabric": ["cotton", "Coton", "Baumwolle", "Cotton"],
+  "Raffia Natural Material": ["raffia", "Raphia", "Raffiabast", "Raffia"],
+  "Mesh Fabric": ["mesh", "Mesh", "Mesh", "Mesh"],
   "Shearling Natural Material": ["shearling", "Mouton retourné", "Lammfell", "Shearling"],
 };
 
