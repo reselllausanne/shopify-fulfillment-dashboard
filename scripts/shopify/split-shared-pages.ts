@@ -18,6 +18,7 @@ import "dotenv/config";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 import { prisma } from "@/app/lib/prisma";
 import { cleanGtin } from "@/shopify/restock/gtinNormalize";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
@@ -357,7 +358,16 @@ async function main() {
   };
   await Promise.all(Array.from({ length: Math.max(1, Number(arg("concurrency") ?? 2)) }, worker));
   console.log(JSON.stringify({ ...counts, stop: stop || "end of list", room }));
-  if (stop === "a page is half done" || stop === "5 failures in a row") process.exit(1);
+  if (counts.interrupted || stop === "a page is half done" || stop === "5 failures in a row") {
+    if (APPLY) {
+      await notifyNtfy({
+        title: "Pages partagées : à regarder",
+        message: `La séparation des pages s'est arrêtée : ${stop || "une page est restée à moitié faite"}. Aucune autre page n'est touchée.`,
+        dedupeKey: "split-shared-pages-stopped",
+      }).catch(() => undefined);
+    }
+    process.exit(1);
+  }
   process.exit(0);
 }
 

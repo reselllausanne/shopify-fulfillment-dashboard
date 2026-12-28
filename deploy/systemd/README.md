@@ -31,4 +31,4 @@ All units assume repo path `/opt/resell` and dockerized app user with `.env` loa
 
 ## Pages partagées par deux produits StockX (temporaire)
 
-- `resell-split-shared-pages.timer` : chaque jour 23:50 UTC, sépare le lot suivant de la liste approuvée par Théo le 29.12.2026 (`scripts/shopify/data/shared-pages-2026-12-29.json`), au plus 900 nouvelles tailles sur 24 h (Shopify en autorise 1 000). Journal et état d'avant : `.data/split-shared-pages`. À désactiver quand la sortie affiche `end of list` sans page `split`.
+- `resell-split-shared-pages.timer` : chaque jour 23:50 UTC, sépare le lot suivant de la liste approuvée par Théo le 29.12.2026 (`scripts/shopify/data/shared-pages-2026-12-29.json`), au plus 900 nouvelles tailles sur 24 h (Shopify en autorise 1 000). Journal et état d'avant : `.data/split-shared-pages`. S'arrête seul après le 5.01.2027 ; alerte sur le téléphone si une page reste à moitié faite.

@@ -1,8 +1,9 @@
 [Unit]
-Description=Next batch of shared pages, once a day until the list is done
+Description=Next batch of shared pages, once a day, ends by itself on 2027-01-05
 
 [Timer]
-OnCalendar=*-*-* 23:50:00
+OnCalendar=2026-12-29..31 23:50:00
+OnCalendar=2027-01-01..05 23:50:00
 Persistent=true
 Unit=resell-split-shared-pages.service
 
