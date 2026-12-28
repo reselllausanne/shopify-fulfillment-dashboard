@@ -69,6 +69,8 @@ export function draftProblem(d: GoatDraft, want: Wanted, l: Limits): string | nu
   if (cost > PAIR_CAP_CHF) return `${Math.round(cost)} CHF, au-dessus du plafond de ${PAIR_CAP_CHF} CHF par paire`;
   if (l.maxChf != null && cost > l.maxChf) return `${Math.round(cost)} CHF, au-dessus de la limite donnée (${l.maxChf} CHF)`;
   if (l.spentTodayChf + cost > DAY_CAP_CHF) return `plafond de ${DAY_CAP_CHF} CHF par jour atteint (${Math.round(l.spentTodayChf)} CHF déjà dépensés)`;
+  // A person gave the price they accept for this pair: it replaces the loss rule, never the two caps above.
+  if (l.maxChf != null) return null;
   if (!(want.saleChf && want.saleChf > 0)) return "prix de vente inconnu";
   const purchase = purchaseCost({ supplierKey: "goat", priceChf: cost });
   const margin = purchase ? netMargin({ channel: want.channel, saleChf: want.saleChf, purchase }) : null;

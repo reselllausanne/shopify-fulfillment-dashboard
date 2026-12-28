@@ -59,6 +59,14 @@ describe("what may be paid", () => {
     ["at a loss once the card fee is counted", draft(), { saleChf: 178 }, {}, /à perte/],
     ["an unknown sale price", draft(), { saleChf: null }, {}, /inconnu/],
   ])("not %s", (_n, d, w, l, why) => expect(draftProblem(d, { ...want, ...w }, { ...limits, ...l })).toMatch(why));
+  it("a person's own limit accepts a loss, never above that limit nor above the caps", () => {
+    const cost = draftCostChf(draft(), limits.model);
+    const at = (maxChf: number | null, spentTodayChf = 0) => draftProblem(draft(), { ...want, saleChf: 50 }, { ...limits, spentTodayChf, maxChf });
+    expect(at(null)).toMatch(/à perte/);
+    expect(at(Math.ceil(cost))).toBeNull();
+    expect(at(Math.floor(cost) - 1)).toMatch(/limite donnée/);
+    expect(at(Math.ceil(cost), 1000)).toMatch(/par jour/);
+  });
   it("a small loss only when the order has waited: 25 CHF, 15 % of the sale at most", () => {
     const at = (saleChf: number, stuck: boolean) => draftProblem(draft(), { ...want, saleChf, stuck }, limits);
     expect(at(165, false)).toMatch(/à perte/);
