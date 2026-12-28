@@ -58,6 +58,25 @@ describe("the WhatsApp message", () => {
     expect(groups.map((g) => g.sku)).toEqual(["A-1", "B-2"]);
   });
 
+  it("adds the pairs sold and the ones for the stock: one model, one total per size (CF-20261228-01)", () => {
+    const sold = Array.from({ length: 6 }, () => ({ productName: "Nike Dunk Low Retro", sku: "IM6687-262", sizeLabel: "39", gtin: "198486346405", quantity: 1 }));
+    const name = "Nike Dunk Low Retro Khaki Team Red Pearl White (Women's)";
+    const stock = ["36.5", "37.5", "38", "38.5", "39", "40"].map((z) => ({ productName: name, sku: `IM6687-262-${z}`, sizeLabel: z, quantity: 5 }));
+    const groups = groupForMessage([...sold, ...stock, { productName: name, sku: "IM6687-262", sizeLabel: "EU 40.5", quantity: 5 }]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ productName: name, sku: "IM6687-262", quantity: 41 });
+    expect(groups[0].sizes.map((s) => `${s.sizeLabel}×${s.quantity}`)).toEqual(["36.5×5", "37.5×5", "38×5", "38.5×5", "39×11", "40×5", "40.5×5"]);
+  });
+
+  it("a line without reference joins the model with its barcode; two colours stay apart", () => {
+    const groups = groupForMessage([
+      { productName: "Dunk Low Panda", sku: "DD1391-100", sizeLabel: "42", gtin: "0195866137035", quantity: 2 },
+      { productName: "Nike Dunk (42)", gtin: "195866137035", quantity: 1 },
+      { productName: "Dunk Low Panda", sku: "DD1391-103", sizeLabel: "42", quantity: 1 },
+    ]);
+    expect(groups.map((g) => [g.sku, g.quantity])).toEqual([["DD1391-100", 3], ["DD1391-103", 1]]);
+  });
+
   it("sorts sizes the way they are worn", () => {
     expect(["43", "42 2/3", "42.5", "42", "40", "EU 41"].sort((a, b) => sizeValue(a) - sizeValue(b))).toEqual(["40", "EU 41", "42", "42.5", "42 2/3", "43"]);
     expect(["XL", "S", "M", "L"].sort((a, b) => sizeValue(a) - sizeValue(b))).toEqual(["S", "M", "L", "XL"]);

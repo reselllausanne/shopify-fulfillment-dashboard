@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { BookReport } from "@/lib/supplierOrders/book";
-import { buildWhatsAppMessage, whatsappLink } from "@/lib/supplierOrders/message";
+import { buildWhatsAppMessage, groupLines, whatsappLink } from "@/lib/supplierOrders/message";
 import { pictureGroups, picturePages } from "@/lib/supplierOrders/picture";
 import type { OrderDto, OrderLineDto, SupplierDto } from "@/lib/supplierOrders/orders";
 import { CURRENCIES, PO_STATUS_LABEL, type HistoryEntry, type PoStatus } from "@/lib/supplierOrders/types";
@@ -322,6 +322,8 @@ export default function SupplierOrderPage() {
   const [ask, setAsk] = useState<Ask | null>(null);
   const [picker, setPicker] = useState(false);
   const [picture, setPicture] = useState(false);
+  /** Sizes made of several lines whose detail is open. */
+  const [opened, setOpened] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     const note = takeNote(id);
@@ -333,7 +335,7 @@ export default function SupplierOrderPage() {
       order
         ? buildWhatsAppMessage({
             reference: order.reference,
-            lines: order.lines.map((l) => ({ productName: l.productName, sizeLabel: l.sizeLabel, sku: l.sku, quantity: l.quantity, status: l.status })),
+            lines: order.lines.map((l) => ({ productName: l.productName, sizeLabel: l.sizeLabel, sku: l.sku, gtin: l.gtin, quantity: l.quantity, status: l.status })),
           })
         : "",
     [order]
@@ -341,9 +343,12 @@ export default function SupplierOrderPage() {
   const wa = useMemo(() => whatsappLink(order?.supplier.phone ?? null, message), [order, message]);
   const noSize = useMemo(() => (order ? order.lines.filter((l) => l.status !== "CANCELLED" && !l.sizeLabel).length : 0), [order]);
   const picturePageCount = useMemo(
-    () => (order ? picturePages(pictureGroups(order.lines.map((l) => ({ productName: l.productName, sizeLabel: l.sizeLabel, sku: l.sku, quantity: l.quantity, status: l.status }))).length) : 1),
+    () => (order ? picturePages(pictureGroups(order.lines.map((l) => ({ productName: l.productName, sizeLabel: l.sizeLabel, sku: l.sku, gtin: l.gtin, quantity: l.quantity, status: l.status }))).length) : 1),
     [order]
   );
+
+  /** One block per model, one row per size: the pairs sold and the ones for the stock are added up. */
+  const models = useMemo(() => groupLines(order?.lines ?? []), [order]);
 
   const apply = (r: OrderAnswer, done?: string) => {
     load.setData({ order: r.order });
@@ -646,6 +651,112 @@ export default function SupplierOrderPage() {
 
   const t = order.totals;
 
+  const lineRow = (l: OrderLineDto, sizeLabel: string | null, detail: boolean) => (
+    <tr key={l.id} className={cx(rowCls, detail && "bg-slate-50 dark:bg-slate-950/40", l.status === "CANCELLED" && "opacity-60")}>
+      <Td className="text-xs text-slate-500 dark:text-slate-400">{l.lineNo}</Td>
+      <Td>
+        <div className="min-w-[180px] pl-2 text-xs text-slate-500 dark:text-slate-400">
+          {l.gtin ? <span className="font-mono">{l.gtin}</span> : null}
+          {l.note ? <div>{l.note}</div> : null}
+        </div>
+      </Td>
+      <Td>{sizeLabel ?? <span className="text-amber-700 dark:text-amber-400">manquante</span>}</Td>
+      <Td className="text-right tabular-nums">{l.quantity}</Td>
+      <Td className="text-right tabular-nums">
+        {fmtMoney(l.unitPrice, order.currency)}
+        {l.quantity > 1 && l.total != null ? <div className="text-xs text-slate-500 dark:text-slate-400">{fmtMoney(l.total, order.currency)}</div> : null}
+      </Td>
+      <Td>
+        <LineCustomer line={l} />
+      </Td>
+      <Td>
+        <Chip tone={LINE_TONE[l.status] ?? "slate"}>{l.statusLabel}</Chip>
+        {l.status !== "CANCELLED" && (l.quantity > 1 || (l.status === "OPEN" && l.scanned > 0)) ? (
+          <div className="mt-1 text-xs font-medium text-slate-700 dark:text-slate-200">{receivedWords(l.received, l.quantity)}</div>
+        ) : null}
+        {l.lastReceivedAt ? (
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            {fmtDateTime(l.lastReceivedAt)}
+            {l.lastBatchRef ? <span className="font-mono"> · {l.lastBatchRef}</span> : null}
+          </div>
+        ) : null}
+      </Td>
+      <Td className="text-right">
+        <div className="flex flex-wrap justify-end gap-1">
+          {l.status !== "CANCELLED" && order.status !== "CANCELLED" ? (
+            <Btn size="sm" onClick={() => editLine(l)}>
+              Modifier
+            </Btn>
+          ) : null}
+          {draft && l.orderBookUnitId ? (
+            <Btn size="sm" variant="ghost" onClick={() => detachLine(l)}>
+              Détacher
+            </Btn>
+          ) : null}
+          {draft ? (
+            <Btn size="sm" variant="ghost" className="text-red-600 dark:text-red-400" onClick={() => removeLine(l)}>
+              Retirer
+            </Btn>
+          ) : null}
+          {moving && l.status === "OPEN" ? (
+            <Btn size="sm" variant="ghost" className="text-red-600 dark:text-red-400" onClick={() => cancelLine(l)}>
+              Annuler
+            </Btn>
+          ) : null}
+          {moving && l.status === "OPEN" ? <OverflowMenu items={[{ label: "Marquer reçu (secours)", onSelect: () => receiveLine(l) }]} /> : null}
+        </div>
+      </Td>
+    </tr>
+  );
+
+  /** A size bought for customers and for the stock at once: one row with the total, its lines behind « Détail ». */
+  const sizeRows = (modelKey: string, size: (typeof models)[number]["sizes"][number]) => {
+    if (size.lines.length === 1) return lineRow(size.lines[0], size.sizeLabel, false);
+    const live = size.lines.filter((l) => l.status !== "CANCELLED");
+    const sum = (list: OrderLineDto[]) => list.reduce((n, l) => n + l.quantity, 0);
+    const total = sum(live);
+    const forClients = sum(live.filter((l) => l.orderBookUnitId));
+    const received = live.reduce((n, l) => n + l.received, 0);
+    const warnings = live.filter((l) => l.warning).length;
+    const prices = [...new Set(live.map((l) => l.unitPrice))];
+    const key = `${modelKey}|${size.sizeLabel ?? ""}`;
+    const open = opened.has(key);
+    const toggle = () =>
+      setOpened((prev) => {
+        const next = new Set(prev);
+        if (!next.delete(key)) next.add(key);
+        return next;
+      });
+    return (
+      <Fragment key={key}>
+        <tr className={cx(rowCls, !live.length && "opacity-60")}>
+          <Td className="text-xs text-slate-500 dark:text-slate-400">{size.lines.map((l) => l.lineNo).join(", ")}</Td>
+          <Td>
+            <span className="pl-2 font-mono text-xs text-slate-500 dark:text-slate-400">{size.lines.find((l) => l.gtin)?.gtin ?? ""}</span>
+          </Td>
+          <Td>{size.sizeLabel ?? <span className="text-amber-700 dark:text-amber-400">manquante</span>}</Td>
+          <Td className="text-right font-semibold tabular-nums">{total}</Td>
+          <Td className="text-right tabular-nums">{prices.length === 1 ? fmtMoney(prices[0], order.currency) : prices.length ? "plusieurs" : "—"}</Td>
+          <Td>
+            <div className="text-xs text-slate-700 dark:text-slate-200">
+              {[forClients ? `${forClients} pour des clients` : null, total - forClients ? `${total - forClients} pour le stock` : null].filter(Boolean).join(" + ")}
+            </div>
+            {warnings ? <Chip tone="amber">{`${warnings} à regarder`}</Chip> : null}
+          </Td>
+          <Td>
+            {live.length ? <div className="text-xs font-medium text-slate-700 dark:text-slate-200">{receivedWords(received, total)}</div> : <Chip tone="red">Annulées</Chip>}
+          </Td>
+          <Td className="text-right">
+            <Btn size="sm" aria-expanded={open} onClick={toggle}>
+              {open ? "Fermer" : `Détail (${size.lines.length})`}
+            </Btn>
+          </Td>
+        </tr>
+        {open ? size.lines.map((l) => lineRow(l, size.sizeLabel, true)) : null}
+      </Fragment>
+    );
+  };
+
   return (
     <div className="mx-auto max-w-7xl">
       <BackLink />
@@ -749,70 +860,28 @@ export default function SupplierOrderPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {order.lines.map((l) => (
-                      <tr key={l.id} className={cx(rowCls, l.status === "CANCELLED" && "opacity-60")}>
-                        <Td className="text-xs text-slate-500 dark:text-slate-400">{l.lineNo}</Td>
-                        <Td>
-                          <div className="flex min-w-[220px] items-center gap-3">
-                            <Thumb src={l.imageUrl} size={40} />
-                            <div className="min-w-0">
-                              <div className="font-medium text-slate-900 dark:text-slate-100">{l.productName}</div>
-                              <div className="text-xs text-slate-500 dark:text-slate-400">
-                                {l.sku ? <span className="font-mono">{l.sku}</span> : null}
-                                {l.gtin ? <span className="ml-2 font-mono">{l.gtin}</span> : null}
+                    {models.map((m) => {
+                      const lines = m.sizes.flatMap((x) => x.lines);
+                      return (
+                        <Fragment key={m.key}>
+                          <tr className="border-t border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60">
+                            <Td colSpan={8}>
+                              <div className="flex items-center gap-3">
+                                <Thumb src={lines.find((l) => l.imageUrl)?.imageUrl ?? null} size={40} />
+                                <div className="min-w-0">
+                                  <div className="font-medium text-slate-900 dark:text-slate-100">{m.productName}</div>
+                                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                                    {m.sku ? <span className="mr-2 font-mono">{m.sku}</span> : null}
+                                    {pairWord(lines.reduce((n, l) => n + (l.status === "CANCELLED" ? 0 : l.quantity), 0))}
+                                  </div>
+                                </div>
                               </div>
-                              {l.note ? <div className="text-xs text-slate-500 dark:text-slate-400">{l.note}</div> : null}
-                            </div>
-                          </div>
-                        </Td>
-                        <Td>{l.sizeLabel ?? <span className="text-amber-700 dark:text-amber-400">manquante</span>}</Td>
-                        <Td className="text-right tabular-nums">{l.quantity}</Td>
-                        <Td className="text-right tabular-nums">
-                          {fmtMoney(l.unitPrice, order.currency)}
-                          {l.quantity > 1 && l.total != null ? <div className="text-xs text-slate-500 dark:text-slate-400">{fmtMoney(l.total, order.currency)}</div> : null}
-                        </Td>
-                        <Td>
-                          <LineCustomer line={l} />
-                        </Td>
-                        <Td>
-                          <Chip tone={LINE_TONE[l.status] ?? "slate"}>{l.statusLabel}</Chip>
-                          {l.status !== "CANCELLED" && (l.quantity > 1 || (l.status === "OPEN" && l.scanned > 0)) ? (
-                            <div className="mt-1 text-xs font-medium text-slate-700 dark:text-slate-200">{receivedWords(l.received, l.quantity)}</div>
-                          ) : null}
-                          {l.lastReceivedAt ? (
-                            <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                              {fmtDateTime(l.lastReceivedAt)}
-                              {l.lastBatchRef ? <span className="font-mono"> · {l.lastBatchRef}</span> : null}
-                            </div>
-                          ) : null}
-                        </Td>
-                        <Td className="text-right">
-                          <div className="flex flex-wrap justify-end gap-1">
-                            {l.status !== "CANCELLED" && order.status !== "CANCELLED" ? (
-                              <Btn size="sm" onClick={() => editLine(l)}>
-                                Modifier
-                              </Btn>
-                            ) : null}
-                            {draft && l.orderBookUnitId ? (
-                              <Btn size="sm" variant="ghost" onClick={() => detachLine(l)}>
-                                Détacher
-                              </Btn>
-                            ) : null}
-                            {draft ? (
-                              <Btn size="sm" variant="ghost" className="text-red-600 dark:text-red-400" onClick={() => removeLine(l)}>
-                                Retirer
-                              </Btn>
-                            ) : null}
-                            {moving && l.status === "OPEN" ? (
-                              <Btn size="sm" variant="ghost" className="text-red-600 dark:text-red-400" onClick={() => cancelLine(l)}>
-                                Annuler
-                              </Btn>
-                            ) : null}
-                            {moving && l.status === "OPEN" ? <OverflowMenu items={[{ label: "Marquer reçu (secours)", onSelect: () => receiveLine(l) }]} /> : null}
-                          </div>
-                        </Td>
-                      </tr>
-                    ))}
+                            </Td>
+                          </tr>
+                          {m.sizes.map((x) => sizeRows(m.key, x))}
+                        </Fragment>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

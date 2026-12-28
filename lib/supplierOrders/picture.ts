@@ -1,5 +1,4 @@
-import { groupForMessage, type MessageGroup, type MessageLine } from "./message";
-import { splitSizeFromName } from "./sizeInName";
+import { groupForMessage, groupLines, type MessageGroup, type MessageLine } from "./message";
 
 /**
  * The picture of a supplier order for WhatsApp (Théo 23.12: the supplier wants the photos next to the models, like
@@ -17,19 +16,13 @@ export type PhotoSlot = { no: number; imageUrl: string | null; left: number; top
 export type PictureLayout = { svg: string; width: number; height: number; photos: PhotoSlot[] };
 
 const squash = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
-const groupKey = (name: unknown, sku: unknown) => `${squash(name).toLowerCase()}|${squash(sku).toLowerCase()}`;
 const pairs = (n: number) => `${n} ${n === 1 ? "pair" : "pairs"}`;
 
 /** The models as the WhatsApp text lists them, numbered the same, each with the first photo one of its lines has. */
 export function pictureGroups(lines: PictureLine[]): PictureGroup[] {
-  const photo = new Map<string, string>();
-  for (const l of lines) {
-    if (l.status === "CANCELLED") continue;
-    const url = squash(l.imageUrl);
-    const k = groupKey(splitSizeFromName(l.productName, l.sizeLabel).productName, l.sku);
-    if (url && /^https?:\/\//i.test(url) && !photo.has(k)) photo.set(k, url);
-  }
-  return groupForMessage(lines).map((g, i) => ({ ...g, no: i + 1, imageUrl: photo.get(groupKey(g.productName, g.sku)) ?? null }));
+  const kept = lines.filter((l) => l.status !== "CANCELLED");
+  const photos = groupLines(kept).map((g) => g.sizes.flatMap((s) => s.lines).sort((a, b) => kept.indexOf(a) - kept.indexOf(b)).map((l) => squash(l.imageUrl)).find((url) => /^https?:\/\//i.test(url)) ?? null);
+  return groupForMessage(kept).map((g, i) => ({ ...g, no: i + 1, imageUrl: photos[i] }));
 }
 
 export function picturePages(models: number): number {

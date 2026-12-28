@@ -36,7 +36,7 @@ function stockCell(i: RestockItem): Cell {
   return {
     key: `item:${i.itemId}`,
     label: shortSize(i.sizeLabel),
-    line: { productName: i.name, sizeLabel: i.sizeLabel, gtin: i.gtin, sku: i.styleCode, imageUrl: i.imageUrl },
+    line: { productName: i.name, sizeLabel: i.sizeLabel, gtin: i.gtin, sku: modelOf(i), imageUrl: i.imageUrl },
     source: "stock",
     onShelf: i.onShelf,
     received: i.received,
@@ -59,7 +59,7 @@ function catalogCells(product: CatalogProduct, have: Cell[], title: string, imag
         : {
             key: `site:${s.key}`,
             label: shortSize(s.sizeLabel),
-            line: { productName: title, sizeLabel: s.sizeLabel, gtin: s.gtin, sku: s.sku, imageUrl },
+            line: { productName: title, sizeLabel: s.sizeLabel, gtin: s.gtin, sku: modelCode(s.sku, s.sizeLabel), imageUrl },
             source: s.onSite ? "site" : "stockx",
             onShelf: 0,
             received: 0,
@@ -92,12 +92,15 @@ export function RestockTab({
   query,
   onlyMany,
   picks,
+  customers,
   onPick,
 }: {
   stock: { data: RestockResult | null; error: unknown; loading: boolean; reload: () => Promise<void> };
   query: string;
   onlyMany: boolean;
   picks: Picks;
+  /** Customer pairs already picked in the other tab, by barcode: they come on top of the quantity typed here. */
+  customers: Map<string, number>;
   onPick: (key: string, pick: RestockPick) => void;
 }) {
   const q = query.trim().toLowerCase();
@@ -225,6 +228,7 @@ export function RestockTab({
         <div className="flex flex-wrap gap-2">
           {g.cells.map((c) => {
             const n = picks[c.key]?.n ?? 0;
+            const sold = customers.get(gtinKey(c.line.gtin)) ?? 0;
             return (
               <label
                 key={c.key}
@@ -255,6 +259,9 @@ export function RestockTab({
                   placeholder="0"
                   onChange={(e) => setQty(c, e.target.value)}
                 />
+                {sold ? (
+                  <span className="mt-1 text-center text-[11px] font-medium leading-tight text-blue-700 dark:text-blue-400">{`${n ? "+ " : ""}${sold} ${sold > 1 ? "vendues" : "vendue"}${n ? ` = ${n + sold}` : ""}`}</span>
+                ) : null}
               </label>
             );
           })}
