@@ -44,7 +44,8 @@ export async function toDraft(page: Page, slug: string, sizeUs: string): Promise
       throw new GoatPageProblem(`la page GOAT ne répond pas (${what})`);
     });
   };
-  await step("taille", size.click({ timeout: 8_000 }));
+  // On some pages the product's name lies over the size: the click goes to the size itself.
+  await step("taille", size.click({ timeout: 4_000 }).catch(() => size.dispatchEvent("click", {}, { timeout: 4_000 })));
   await step("neuf", page.locator('[data-qa="new_condition"]').first().click({ timeout: 8_000 }));
   await step("offre", page.locator('[data-qa="product_variant_select"]').first().click({ timeout: 8_000 }));
   await step("commande", page.waitForURL(/\/checkout\?.*orderNumber=\d+/, { timeout: 40_000, waitUntil: "domcontentloaded" }));

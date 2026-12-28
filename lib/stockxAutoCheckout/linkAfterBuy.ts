@@ -306,10 +306,16 @@ export async function linkStockxBuyToShopify(input: LinkAfterBuyInput): Promise<
   let enrichOk = false;
   let enrichReason: string | null = null;
   try {
-    const enriched = await enrichOrderMatchFromStockxOrderNumber({
-      orderMatchId: match.id,
-      stockxOrderNumber,
-    });
+    // A GOAT purchase is not in the StockX lists: its date comes from the caller, its status from lib/goat/follow.ts.
+    const goat = /^GOAT-/i.test(stockxOrderNumber);
+    const enriched = goat
+      ? await prisma.orderMatch
+          .update({ where: { id: match.id }, data: { stockxLatestEstimatedDelivery: input.estimatedDelivery ? new Date(input.estimatedDelivery) : null } })
+          .then(() => ({ ok: true, reason: null }))
+      : await enrichOrderMatchFromStockxOrderNumber({
+          orderMatchId: match.id,
+          stockxOrderNumber,
+        });
     enrichOk = enriched.ok;
     enrichReason = enriched.reason;
     if (!enriched.ok) {

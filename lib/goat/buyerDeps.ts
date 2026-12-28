@@ -5,6 +5,7 @@ import { notifyNtfy } from "@/lib/notify/ntfy";
 import { listOpenUnits, setUnitSupply, type BookUnit } from "@/lib/orderbook/book";
 import { ALERT_MAX_AGE_MS } from "@/lib/orderbook/goatOrderAlert";
 import { goatSalesOf, styleOfSku } from "@/lib/orderbook/goatSale";
+import { goatEta } from "@/lib/orderbook/goatSync";
 import { plainRef } from "@/lib/orderbook/rules";
 import { buildTodo } from "@/lib/orderbook/todo";
 import { filterRebuyHits, findUnlinkedStockxMatches, searchGmailPurchaseHits } from "@/lib/stockxAutoCheckout/prebuyDedupe";
@@ -16,6 +17,7 @@ import { linkedBuyBlocksNewPurchase } from "@/lib/stockxBuyer/refundRelease";
 import type { BuyDeps, GoatJob } from "./buyer";
 import { withGoatCheckout } from "./checkout";
 import { pairKeyOf } from "./claims";
+import { linkGoatPurchase } from "./link";
 
 /** A Galaxus attempt leaves no closing mark when nothing changed: past this age it is an old one. */
 const GALAXUS_ATTEMPT_MS = 30 * 60_000;
@@ -106,6 +108,10 @@ async function taken(job: GoatJob): Promise<{ why: string; tell: boolean } | nul
     const id = u.lineRef.replace(/\D/g, "");
     const m = await prisma.orderMatch.findMany({ where: { shopifyLineItemId: { in: [u.lineRef, id, `gid://shopify/LineItem/${id}`] } }, select: { stockxOrderNumber: true, stockxStatus: true } });
     if (m.some((x) => linkedBuyBlocksNewPurchase(x))) return no("déjà achetée sur StockX");
+    // The shop itself, now: a line refunded, cancelled or shipped since the last reading is gone from the open lines.
+    const { loadShopifyLine } = await import("@/lib/stockxCheckout");
+    const live = await loadShopifyLine(u.orderRef, u.lineRef, { strictLine: true }).then(() => null, (err: Error) => err.message);
+    if (live) return no(`la boutique ne confirme pas la ligne : ${live.slice(0, 120)}`);
   } else {
     const where = { galaxusOrderLineId: u.lineRef, unitIndex: u.unitIndex };
     const [m, ext] = await Promise.all([prisma.galaxusStockxMatch.findMany({ where, select: { stockxOrderNumber: true, stockxStatus: true } }), prisma.galaxusExternalBuy.count({ where: { ...where, cancelledAt: null } })]);
@@ -144,7 +150,10 @@ export function liveBuyDeps(): BuyDeps {
     checkout: withGoatCheckout,
     model: goatCostModel,
     record: async (job, goatOrder, chf) => {
-      await setUnitSupply(prisma, { unitId: job.unitId, source: "GOAT", actor: "acheteur GOAT", supplierName: "GOAT", supplierRef: goatOrder, purchasedAt: new Date(), note: `Achetée sur GOAT par l'acheteur automatique, environ ${Math.round(chf)} CHF tout compris.` });
+      await setUnitSupply(prisma, { unitId: job.unitId, source: "GOAT", actor: "acheteur GOAT", supplierName: "GOAT", supplierRef: goatOrder, purchasedAt: new Date(), eta: goatEta(new Date()), note: `Achetée sur GOAT par l'acheteur automatique, environ ${Math.round(chf)} CHF tout compris.` });
+      // The channel's record of the purchase (scan, cost, customer mails). The follow-up writes it again if this fails.
+      const u = await prisma.orderBookUnit.findUniqueOrThrow({ where: { id: job.unitId } });
+      await linkGoatPurchase(u, { number: goatOrder, word: null, chf }).catch((err) => console.error("[goat-buyer] purchase record", job.orderRef, err instanceof Error ? err.message : String(err)));
       // The claim already keeps the StockX buyer away; the hold is what the console shows.
       await hold(job.key, `achetée sur GOAT ${goatOrder}`);
     },

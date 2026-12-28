@@ -7,9 +7,9 @@ marks, `buyerDeps.ts` our database), CLI: `scripts/goat-buyer.ts`, run in the op
 ## What it buys
 
 A pair on « À acheter » (nobody bought it, or StockX cancelled the purchase, and our shelves do not hold it), sold at a GOAT
-price, not express, not delivered abroad, one pair on the shop line. A shop order: less than 72 h old (its refund may have
-started). A Galaxus order: as long as Galaxus keeps it open. Every 10 minutes from 08:00 to 22:00 in Zurich, 3 pairs at
-most per pass.
+price, not express, not delivered abroad, one pair on the shop line. Whatever its age, as long as the channel keeps the order
+open; a shop line is read on the shop itself just before the purchase. Every 10 minutes from 08:00 to 22:00 in Zurich, 3 pairs
+at most per pass.
 
 ## What GOAT's order must say before it is paid (`draftProblem`)
 
@@ -38,11 +38,23 @@ dollar of the day × 1.081 + 20 CHF, + 2 % of exchange fee on the card (`GOAT_CA
 | --- | --- |
 | accepted | written in the order book (GOAT + order number), StockX line held, phone |
 | bank confirmation asked (3-D Secure) | phone; 5 minutes to confirm in the card's app |
+| card empty or declined | nothing paid; phone « Carte GOAT refusée »; every purchase waits 3 h, then one try |
 | refused, or nothing left the page (robot check) | nothing paid; StockX may have the pair; phone with the link, once a week per pair, never for a pair at a loss; tried again after 12 h |
 | anything else | « unknown », see 5 |
 
-A robot check is never worked around: a person buys the pair. A purchase cancelled by GOAT frees the pair for StockX at the
-daily reading of the history (`follow.ts` `freeCancelled`).
+A robot check is never worked around: a person buys the pair.
+
+## After the purchase, as for StockX
+
+`follow.ts` reads GOAT's history every 2 h while a purchase is on its way (once a day otherwise), typed by hand or bought here:
+
+- **the channel's record** (`link.ts`): Galaxus `GalaxusExternalBuy` (supplier GOAT), shop `OrderMatch` (number `GOAT-<n>`),
+  with cost, status, parcel number and expected date. The parcel scan at the desk, the cost of the order and the customer's
+  tracking page read it;
+- **the customer** (shop): « bought » at the purchase, « checked, on its way to Switzerland » when GOAT ships;
+- **the order book**: sent, delivered (never scanned → « À traiter »), late. GOAT gives no date: purchase + 15 days, reached by
+  8 of our 10 last purchases;
+- **cancelled or refunded by GOAT** (about 1 in 8): phone, the record is closed and both buyers may have the pair again.
 
 ## Commands
 

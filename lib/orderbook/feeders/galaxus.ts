@@ -59,7 +59,7 @@ export type GalaxusOrderNode = {
     closedAt?: Date | null;
     closedReason?: string | null;
     stockxMatches: GalaxusMatch[];
-    externalBuys: Array<{ unitIndex: number; supplierOrderNumber: string; trackingNumber: string | null; etaMax: Date | null; createdAt?: Date | null }>;
+    externalBuys: Array<{ unitIndex: number; supplierKey?: string | null; supplierOrderNumber: string; trackingNumber: string | null; etaMax: Date | null; createdAt?: Date | null }>;
   }>;
 };
 
@@ -124,7 +124,7 @@ export function galaxusUnits(
         });
       }
       const b = outside.get(i);
-      if (b) return supplyFromOutside({ supplierName: supplier, supplierOrderNumber: b.supplierOrderNumber, trackingNumber: b.trackingNumber, etaMax: b.etaMax, createdAt: b.createdAt ?? null });
+      if (b) return supplyFromOutside({ supplierName: supplier ?? b.supplierKey ?? null, supplierOrderNumber: b.supplierOrderNumber, trackingNumber: b.trackingNumber, etaMax: b.etaMax, createdAt: b.createdAt ?? null });
       const at = pool.findIndex((p) => bare(p.gtin) === bare(line.gtin));
       if (at >= 0) {
         const [p] = pool.splice(at, 1);
@@ -184,7 +184,7 @@ const ORDER_SELECT = {
       stockxMatches: {
         select: { unitIndex: true, stockxOrderNumber: true, stockxStatus: true, matchType: true, stockxAwb: true, stockxEstimatedDelivery: true, stockxLatestEstimatedDelivery: true, stockxPurchaseDate: true, createdAt: true },
       },
-      externalBuys: { where: { cancelledAt: null }, select: { unitIndex: true, supplierOrderNumber: true, trackingNumber: true, etaMax: true, createdAt: true } },
+      externalBuys: { where: { cancelledAt: null }, select: { unitIndex: true, supplierKey: true, supplierOrderNumber: true, trackingNumber: true, etaMax: true, createdAt: true } },
     },
   },
 } as const;

@@ -6,7 +6,7 @@ import type { GoatCostModel } from "@/lib/stockxBuyer/goatWatch";
 import { draftCostChf, draftProblem, mayWrite, payGate, readDraft, readPayAnswer, type GoatDraft } from "../buyRules";
 import { buyOnGoat, dueJobs, settleCrashed, type BuyDeps, type GoatJob } from "../buyer";
 import type { PayResult } from "../checkout";
-import { goatHalt, listClaims, oneAtATime, pairKeyOf, readClaim, REFUSED_MS, spentToday, STALE_MS, takenByGoat, writeClaim, type Claim } from "../claims";
+import { CARD_PAUSE_MS, cardPaused, cardRefused, goatHalt, listClaims, oneAtATime, pairKeyOf, readClaim, REFUSED_MS, spentToday, STALE_MS, takenByGoat, writeClaim, type Claim } from "../claims";
 
 const model: GoatCostModel = { usdChf: 0.8, shipUsd: 50, vat: 0.081, importFeeChf: 20, minSavingChf: 30, minSavingPct: 0.12 };
 const ADDRESS = 103838673;
@@ -193,10 +193,10 @@ describe("one purchase", () => {
 });
 
 describe("which pairs", () => {
-  it("an old Galaxus order still open is bought; an old shop order is a person's", () => {
+  it("an order still open is bought whatever its age, on both channels", () => {
     const old = new Date(NOW.getTime() - 30 * 86_400_000);
     const jobs = [{ ...job({ key: "shopify:1", channel: "SHOPIFY" }), orderedAt: old }, { ...job(), orderedAt: old }, { ...job({ key: "shopify:2", channel: "SHOPIFY" }), orderedAt: NOW }];
-    expect(dueJobs(jobs, [], NOW).map((j) => j.key)).toEqual(["galaxus:line1:0", "shopify:2"]);
+    expect(dueJobs(jobs, [], NOW).map((j) => j.key)).toEqual(["shopify:1", "galaxus:line1:0", "shopify:2"]);
   });
 });
 
@@ -233,5 +233,27 @@ describe("after a crash, and side by side", () => {
     const inside = await oneAtATime(async () => await oneAtATime(async () => "second"));
     expect(inside).toBeNull();
     expect(await oneAtATime(async () => "next")).toBe("next");
+  });
+});
+
+describe("an empty card", () => {
+  const EMPTY = "GOAT refuse : There was a problem processing your payment. Your payment could not be processed due to insufficient funds.";
+
+  it("rings about the card, not about the pair, and everything waits 3 h", async () => {
+    const d = deps({ pay: async () => ({ kind: "refused", reason: EMPTY }) });
+    expect((await buyOnGoat(job(), d, at)).kind).toBe("refused");
+    expect(d.notify).toHaveBeenCalledTimes(1);
+    expect((d.notify.mock.calls as unknown[][])[0][0]).toMatchObject({ dedupeKey: "goat-card" });
+    expect(d.record).not.toHaveBeenCalled();
+    expect(takenByGoat("galaxus:line1:0")).toBe(false);
+    expect(cardPaused(listClaims(), NOW)).toBe(true);
+    const later = new Date(NOW.getTime() + CARD_PAUSE_MS);
+    expect(cardPaused(listClaims(), later)).toBe(false);
+    expect(dueJobs([{ ...job(), orderedAt: NOW }], listClaims(), later)).toHaveLength(1);
+  });
+
+  it("another refusal does not stop the other pairs", () => {
+    expect(cardRefused("GOAT demande le code au dos de la carte")).toBe(false);
+    expect(cardRefused("la page GOAT ne répond pas (taille)")).toBe(false);
   });
 });
