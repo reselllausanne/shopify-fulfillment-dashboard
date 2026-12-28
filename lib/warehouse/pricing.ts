@@ -955,6 +955,37 @@ export async function listPricingRules(conn: WarehouseConn, partnerId: string, i
 
 const lastRefresh = new Map<string, number>();
 
+type PricingRule = { itemId: string; mode: PartnerPricingMode; amount: string; floor: string };
+
+/** Pure. Rules with the same method and value are computed together, 300 models at most (the limit of one computation). */
+export function groupRules<T extends { mode: string; amount: string }>(rules: T[], size = 300): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const r of rules) {
+    const key = `${r.mode}|${r.amount}`;
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  return [...groups.values()].flatMap((g) => Array.from({ length: Math.ceil(g.length / size) }, (_, i) => g.slice(i * size, (i + 1) * size)));
+}
+
+/**
+ * The rules whose price really moves. Read by group: one transaction per rule took 60 s for our 112 rules (28.12), and
+ * the price page waited for it. A group that cannot be read keeps all its rules: each one is then tried alone.
+ */
+async function rulesToRewrite(db: WarehouseDb, partnerId: string, rules: PricingRule[]): Promise<PricingRule[]> {
+  if (rules.length === 0) return [];
+  const terms = await depositorTermsTx(db, partnerId);
+  const out: PricingRule[] = [];
+  for (const group of groupRules(rules)) {
+    const plan = await planPartnerPricing(db, { partnerId, itemIds: group.map((r) => r.itemId), mode: group[0]!.mode, value: group[0]!.amount }, terms).catch(() => null);
+    const moving = plan && new Set(plan.lines.filter(movesPrice).map((l) => l.itemId));
+    out.push(...group.filter((r) => !moving || moving.has(r.itemId)));
+  }
+  return out;
+}
+
+const movesPrice = (l: PartnerPricingLine) =>
+  l.newPublicPrice !== null && (l.currentPublicPrice === null || Number(l.currentPublicPrice) !== Number(l.newPublicPrice));
+
 /**
  * Keeps the automatic prices of a depositor in line with the market: each rule is recomputed from the current
  * lowest price, and a price is only rewritten when it actually changes (no history noise). Called when the
@@ -964,16 +995,16 @@ export async function refreshAutoPrices(db: WarehouseDb, partnerId: string, opts
   const now = Date.now();
   if (!opts.force && now - (lastRefresh.get(partnerId) ?? 0) < 120_000) return { changed: 0 };
   lastRefresh.set(partnerId, now);
-  const rules = await db.$queryRaw<{ itemId: string; mode: PartnerPricingMode; amount: string; floor: string }[]>(Prisma.sql`
+  const rules = await db.$queryRaw<PricingRule[]>(Prisma.sql`
     SELECT "itemId", "mode", "amount"::text AS "amount", "floor"::text AS "floor" FROM "WarehousePricingRule" WHERE "partnerId" = ${partnerId}`);
   let changed = 0;
-  for (const rule of rules) {
+  for (const rule of await rulesToRewrite(db, partnerId, rules)) {
     const input: PartnerPricingInput = { partnerId, itemIds: [rule.itemId], mode: rule.mode, value: rule.amount, floor: rule.floor };
     await withTx(db, async (tx) => {
       const terms = await depositorTermsTx(tx, partnerId);
       const plan = await planPartnerPricing(tx, input, terms);
       const line = plan.lines[0];
-      if (!line || line.newPublicPrice === null || (line.currentPublicPrice !== null && Number(line.currentPublicPrice) === Number(line.newPublicPrice))) return;
+      if (!line || !movesPrice(line)) return;
       await writePricesTx(tx, input, terms, plan, { role: "system", operatorId: null, stationId: null });
       await tx.$executeRaw(Prisma.sql`UPDATE "WarehousePricingRule" SET "lastAppliedAt" = now() WHERE "partnerId" = ${partnerId} AND "itemId" = ${rule.itemId}`);
       changed += 1;

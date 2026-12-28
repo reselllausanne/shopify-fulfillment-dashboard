@@ -1494,8 +1494,12 @@ const routes: StaffRoute[] = [
     method: "GET",
     path: "own-prices",
     handler: async (c) => {
-      await ownPrices.refreshOwnAutoPrices(c.db).catch(() => undefined);
-      await ownPrices.priceNewOwnPairs(c.db).catch(() => undefined);
+      // In the background: the list must not wait for the market to be read again. The auto-prices loop does the same
+      // every 30 min and logs its errors.
+      void ownPrices
+        .refreshOwnAutoPrices(c.db)
+        .then(() => ownPrices.priceNewOwnPairs(c.db))
+        .catch(() => undefined);
       return ownPrices.listOwnPrices(c.db, {
         search: str(c.query.get("search")),
         only: str(c.query.get("only")) as any,
