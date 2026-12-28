@@ -90,7 +90,12 @@ export async function askPaypal(page: Page, door: Door, draft: GoatDraft, ms = A
   } catch {
     return no("GOAT ne propose pas PayPal pour cette paire");
   }
-  const answer = page.waitForResponse((r) => new URL(r.url()).pathname === PAYPAL_PATH, { timeout: ms }).then(async (r) => readPaypalAnswer(r.status(), await r.text()), () => no("GOAT n'a pas donné le lien PayPal"));
+  // GOAT's page leaves for PayPal at once and takes the answer's text with it: the address is read on the way out (the
+  // guard stops that departure). Only a refusal still has a text to read.
+  const answer = Promise.race([
+    page.waitForRequest((r) => r.isNavigationRequest() && new URL(r.url()).hostname === "www.paypal.com", { timeout: ms }).then((r) => readPaypalAnswer(200, JSON.stringify(r.url())), () => no("GOAT n'a pas donné le lien PayPal")),
+    page.waitForResponse((r) => new URL(r.url()).pathname === PAYPAL_PATH && !r.ok(), { timeout: ms }).then(async (r) => readPaypalAnswer(r.status(), await r.text().catch(() => "")), () => new Promise<PaypalAnswer>(() => {})),
+  ]);
   door.gate = paypalGate(draft.number);
   try {
     await paypalButton(page).click({ timeout: 10_000 }).catch(() => null);
