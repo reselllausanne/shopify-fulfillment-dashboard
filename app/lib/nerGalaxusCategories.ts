@@ -65,7 +65,7 @@ const NER_RULES: NerRule[] = [
   { pattern: /\b(vestes?|blousons?|parkas?|anoraks?|jackets?|softshell|hardshell)\b/i, kind: jacketKind },
   { pattern: /\bgilets?\b/i, kind: "vest" },
   { pattern: /\b(polaires?|sweats?|sweat-?shirts?|sweatshirts?|hoodies?|pulls?|pullovers?)\b/i, kind: "pullover" },
-  { pattern: /\b(brassi[eè]res?|soutiens?-?gorge|sport bra)\b/i, kind: "sport_bra" },
+  { pattern: /\b(brassi[eè]res?|soutiens?-?gorge|bras?|bralettes?)\b/i, kind: "sport_bra" },
   { pattern: /\b(sous-?v[eê]tements?|cale[çc]ons?|boxers?|slips?|culottes?|strings?)\b/i, kind: "underwear" },
   { pattern: /\b(collants?|leggings?|tights)\b/i, kind: "trousers" },
   { pattern: /\b(pantalons?|pants|trousers|jeans?)\b/i, kind: pantsKind },
@@ -120,7 +120,7 @@ const EN_TAIL_RULES: NerRule[] = [
   { pattern: /\b(?:swim(?:ming)? (?:shorts|trunks|briefs?|boxers?)|board ?shorts|jammers?)$/i, kind: "swim_trunks" },
   { pattern: /\bbase ?layer (?:pants|tights|leggings|shorts|bottoms?)$/i, kind: "base_layer_bottom" },
   { pattern: /\bbase ?layers?$/i, kind: "base_layer_top" },
-  { pattern: /\bsports? bras?$/i, kind: "sport_bra" },
+  { pattern: /\b(?:bras?|bralettes?)$/i, kind: "sport_bra" },
   { pattern: /\b(?:neck ?warmers?|neck gaiters?|neck tubes?|balaclavas?)$/i, kind: "ski_mask" },
   { pattern: /\b(?:waist|hip|belt|bum) ?(?:bags?|packs?)$/i, kind: "waist_bag" },
   { pattern: /\b(?:backpacks?|rucksacks?)$/i, kind: "backpack" },
@@ -135,8 +135,8 @@ const EN_TAIL_RULES: NerRule[] = [
   { pattern: /\bboots$/i, kind: "boots" },
   { pattern: /\b(?:t-?shirts?|tees?|polos?|tank tops?|singlets?|tops?)$/i, kind: "tshirt" },
   { pattern: /\bjerseys?$/i, kind: (t) => (BIKE_RE.test(t) ? "bike_jersey" : "tshirt") },
-  { pattern: /\bshirts?$/i, kind: "hemd" },
-  { pattern: /\b(?:hoodies?|sweatshirts?|sweaters?|jumpers?|cardigans?|pullovers?|fleeces?)$/i, kind: "pullover" },
+  { pattern: /\b(?:shirts?|overshirts?|blouses?)$/i, kind: "hemd" },
+  { pattern: /\b(?:hood(?:y|ies?)|sweatshirts?|sweaters?|jumpers?|cardigans?|pullovers?|fleeces?)$/i, kind: "pullover" },
   { pattern: /\b(?:jackets?|parkas?|anoraks?|windbreakers?)$/i, kind: jacketKind },
   { pattern: /\b(?:rain)?coats?$/i, kind: coatKind },
   { pattern: /\b(?:vests?|gilets?)$/i, kind: "vest" },
@@ -150,7 +150,8 @@ const EN_TAIL_RULES: NerRule[] = [
   { pattern: /\bsunglasses$/i, kind: "sunglasses" },
   { pattern: /\bcaps?$/i, kind: "cap" },
   { pattern: /\bbeanies?$/i, kind: "beanie" },
-  { pattern: /\bhats?$/i, kind: "hat" },
+  { pattern: /\b(?:hats?|berets?)$/i, kind: "hat" },
+  { pattern: /\bscar(?:f|ves)$/i, kind: "scarf" },
   { pattern: /\bheadbands?$/i, kind: "headband" },
   { pattern: /\b(?:dress(?:es)?|skirts?|skorts?)$/i, kind: "dress" },
   { pattern: /\btrisuits?$/i, kind: "bike_jersey" },
@@ -161,8 +162,51 @@ const EN_TAIL_RULES: NerRule[] = [
     kind: (t) => (/\b(running|hydration|waist|garter|weight|lifting|tool|wading|compression|support|lumbar|race|number)\b/i.test(t) ? null : "belt"),
   },
   // One-piece / nightwear / sets: no dedicated leaf here, keep the generic clothing leaf (never Shorts / Sneakers).
-  { pattern: /\b(?:body|bodysuits?|rompers?|peleles?|pyjamas?|pajamas?|jumpsuits?|tracksuits?|overalls?|rash ?guards?|(?:short|long)[- ]sleeve sets?)$/i, kind: "apparel" },
+  { pattern: /\b(?:body|bodysuits?|rompers?|peleles?|pyjamas?|pajamas?|jumpsuits?|tracksuits?|overalls?|rash ?guards?|leotards?|blazers?|waistcoats?|(?:short|long)[- ]sleeve sets?)$/i, kind: "apparel" },
 ];
+
+/**
+ * German titles (11teamsports, sportfits: "Nike Park 20 Regenjacke Kids Rot F657 - XS(122-128)") carry the noun as a
+ * compound in the middle. Read only when no French or English noun was found: they all went out as sneakers.
+ */
+const DE_RULES: NerRule[] = [
+  { pattern: /[a-zäöü-]*trikots?\b/i, kind: "tshirt" },
+  { pattern: /\b(?:sport-?)?bhs?\b/i, kind: "sport_bra" },
+  { pattern: /[a-zäöü-]*(?:regen|hardshell)jacken?\b/i, kind: "rain_jacket" },
+  // Not "ski_jacket" / "ski_pants": those leaves are off the list agreed with Galaxus, the product would leave the feed.
+  { pattern: /[a-zäöü-]*(?:ski[a-zäöü]*|winter|daunen|stepp|isolations?|padded)jacken?\b/i, kind: "winter_jacket" },
+  { pattern: /[a-zäöü-]*(?:fleece|sweat|kapuzen|trainings|strick|präsentations|freizeit)jacken?\b/i, kind: "pullover" },
+  { pattern: /[a-zäöü-]*lauf(?:wind)?jacken?\b/i, kind: "running_jacket" },
+  { pattern: /[a-zäöü-]*jacken?\b/i, kind: "outdoor_jacket" },
+  { pattern: /[a-zäöü-]*(?:pullover|sweatshirts?|sweater|hoody)\b/i, kind: "pullover" },
+  { pattern: /[a-zäöü-]*funktions-?shirts?\b/i, kind: "functional_shirt" },
+  { pattern: /[a-zäöü-]*(?:polo|trainings|lauf|sleeve|langarm|kurzarm|t-?)-?shirts?\b/i, kind: "tshirt" },
+  { pattern: /[a-zäöü-]*(?:stutzen(?:strumpf)?|socken?|strümpfe)\b/i, kind: "sport_socks" },
+  { pattern: /[a-zäöü-]*(?:trainings|jogging|sweat|polyester)hosen?\b/i, kind: "trousers" },
+  { pattern: /[a-zäöü-]*(?:badehosen?|badeshorts?)\b/i, kind: "swim_trunks" },
+  { pattern: /[a-zäöü-]*badeanz(?:ug|üge)/i, kind: "swimsuit" },
+  { pattern: /[a-zäöü-]*(?:unterhosen?|boxershorts?)\b/i, kind: "underwear" },
+  { pattern: /[a-zäöü-]*(?:kurze hosen?|shorts)\b/i, kind: "shorts" },
+  { pattern: /[a-zäöü-]*hosen?\b/i, kind: "outdoor_pants" },
+  { pattern: /[a-zäöü-]*(?:anz(?:ug|üge)|overalls?|strampler)\b/i, kind: "apparel" },
+  { pattern: /[a-zäöü-]*handschuhe?\b/i, kind: "gloves" },
+  { pattern: /[a-zäöü-]*mützen?\b/i, kind: "beanie" },
+  { pattern: /[a-zäöü-]*stirnb(?:and|änder)\b/i, kind: "headband" },
+  { pattern: /[a-zäöü-]*(?:blusen?|hemden?|hemd)\b/i, kind: "hemd" },
+  { pattern: /[a-zäöü-]*(?:kleider|kleid|röcke|tennisrock|faltenrock)\b/i, kind: "dress" },
+  { pattern: /[a-zäöü-]*westen?\b/i, kind: "vest" },
+];
+
+/** The rule whose noun ends first; on a tie the order above decides ("Regenjacke" before "Jacke"). */
+function germanKind(title: string): GalaxusProductKind | null {
+  if (/strumpfhose/i.test(title)) return null; // tights: "Stocking size", no leaf here
+  let best: { end: number; rule: NerRule } | null = null;
+  for (const rule of DE_RULES) {
+    const m = rule.pattern.exec(title);
+    if (m && (!best || m.index + m[0].length < best.end)) best = { end: m.index + m[0].length, rule };
+  }
+  return best ? (best.rule.kind as GalaxusProductKind) : null;
+}
 
 /** "… socks 3 pairs", "… boxers 3units", "… T-shirt (2 pack)": pack-size suffix after the noun. */
 const TAIL_COUNT_RE = /\s+(?:\(?\d+\s?(?:units?|pairs?|pcs|pieces?|pack)\)?|\d+-pack)\s*$/i;
@@ -201,9 +245,9 @@ export function classifyNerGalaxusKind(input: { title?: string | null; brand?: s
   if (!brandFirst) {
     const lead = leadingNoun(title);
     if (lead && lead.at === 0) return lead.kind;
-    return tailKind(title) ?? lead?.kind ?? null;
+    return tailKind(title) ?? lead?.kind ?? germanKind(title);
   }
   // "Polo ralph lauren … trainers": the brand itself is not the product noun, read the rest first.
   const body = title.slice(brand.length).trim();
-  return tailKind(body) ?? leadingNoun(body)?.kind ?? leadingNoun(title)?.kind ?? null;
+  return tailKind(body) ?? leadingNoun(body)?.kind ?? leadingNoun(title)?.kind ?? germanKind(body);
 }

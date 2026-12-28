@@ -294,15 +294,16 @@ export function formatGalaxusSizeSpecValue(
 }
 
 /**
- * NER size keys requested in the Galaxus assortment-error report (15.10.2026):
+ * Size keys requested in the Galaxus assortment-error report (15.10.2026 and 28.12.2026):
  * Galaxus product types for these kinds ask for their own size property, not Clothing size.
  */
-const NER_SIZE_KEY_BY_KIND: Partial<Record<GalaxusProductKind, string>> = {
+const SIZE_KEY_BY_KIND: Partial<Record<GalaxusProductKind, string>> = {
   trousers: "Trouser size",
   outdoor_pants: "Trouser size",
   ski_pants: "Trouser size",
   langlauf_pants: "Trouser size",
   shorts: "Trouser size",
+  bike_pants: "Trouser size",
   socks: "Shoe size",
   sport_socks: "Shoe size",
   sport_bra: "Bra size",
@@ -311,15 +312,69 @@ const NER_SIZE_KEY_BY_KIND: Partial<Record<GalaxusProductKind, string>> = {
   ski_gloves: "Glove size",
 };
 
-export function resolveGalaxusSizeSpecKey(kind: GalaxusProductKind, supplierKey?: string | null): string {
+export function resolveGalaxusSizeSpecKey(
+  kind: GalaxusProductKind,
+  title?: string | null,
+  brand?: string | null
+): string {
   if (isGalaxusLengthCmKind(kind)) return GALAXUS_LENGTH_CM_KEY;
   if (isFootwearKind(kind)) return GALAXUS_SHOE_SIZE_KEY;
-  if (String(supplierKey ?? "").toLowerCase() === "ner") {
-    const nerKey = NER_SIZE_KEY_BY_KIND[kind];
-    if (nerKey) return nerKey;
-  }
-  return GALAXUS_CLOTHING_SIZE_KEY;
+  const text = String(title ?? "");
+  if (kind === "swimsuit" && /\bbikinis?\b/i.test(text)) return "Bikini size";
+  if (kind === "apparel" && /\b(?:blazers?|waistcoats?)\b/i.test(text)) return "Suit size";
+  const key = SIZE_KEY_BY_KIND[kind];
+  // Mascot makes workwear only: its trousers and shorts are "Workwear" at Galaxus.
+  if (key === "Trouser size" && /^mascot\b/i.test(String(brand ?? "").trim())) return "Workwear size";
+  return key ?? GALAXUS_CLOTHING_SIZE_KEY;
 }
+
+/** "Trouser size", "Glove size"…: a garment key other than the general "Clothing size". */
+export function isOwnGarmentSizeKey(key: string): boolean {
+  return key !== GALAXUS_CLOTHING_SIZE_KEY && key !== GALAXUS_SHOE_SIZE_KEY && key !== GALAXUS_LENGTH_CM_KEY;
+}
+
+/** Body height in cm by age, the scale printed on European children's clothes (EN 13402). */
+const HEIGHT_BY_YEAR = [56, 80, 92, 98, 104, 110, 116, 122, 128, 134, 140, 146, 152, 158, 164, 170, 176];
+const HEIGHT_BY_MONTH: Array<[number, number]> = [[0, 50], [2, 56], [3, 62], [6, 68], [9, 74], [12, 80], [18, 86], [24, 92], [36, 98]];
+const AGE_RE = /^(\d{1,2})(YEARS?|MONTHS?)?(?:-(\d{1,2})(YEARS?|MONTHS?))?$/i;
+
+function heightAtAge(age: number, months: boolean): number | null {
+  if (!months) return age >= 1 ? (HEIGHT_BY_YEAR[age] ?? null) : null;
+  return HEIGHT_BY_MONTH.find(([m]) => age <= m)?.[1] ?? null;
+}
+
+/**
+ * Children's clothes: Galaxus shows them by body height only, the shops send ages. Checked on galaxus.ch 28.12.2026:
+ * Name it « 122, 128 » / « 134, 140 » / « 146, 152 », Kappa 116 / 128 / 152 / 164, Joma 140 / 152: the scale below.
+ * The error report does not prove that ages are refused: some brands pass with them, more slowly.
+ * "8YEARS" → "128CM", "9-10YEARS" → "134-140CM", "12-18MONTHS" → "80-86CM", "XS(122-128)" → "122-128CM".
+ * Null when the value is not a child's size; ages over 16 are adult sizes and stay as they are.
+ */
+export function childSizeToCm(value: string): string | null {
+  const text = value.replace(/\s+/g, "");
+  const height = /^(?:\d?X{0,4}[SL]|M)\((\d{2,3})-(\d{3})\)$/i.exec(text) ?? /^(\d{2,3})-(\d{3})CM\(\d+YEARS?\)$/i.exec(text);
+  if (height) return `${height[1]}-${height[2]}CM`;
+  const m = AGE_RE.exec(text);
+  if (!m || !(m[2] || m[4])) return null;
+  const lastUnit = m[4] ?? m[2]!;
+  const from = heightAtAge(Number(m[1]), /^M/i.test(m[2] ?? lastUnit));
+  const to = m[3] ? heightAtAge(Number(m[3]), /^M/i.test(lastUnit)) : from;
+  if (!from || !to || to < from) return null;
+  return from === to ? `${to}CM` : `${from}-${to}CM`;
+}
+
+/** Sizes of clothes as Galaxus reads them. "3 4/34" is a shop's broken "34/34"; "M(38/40)" is M; "XXXL" is refused, "3XL" is not. */
+function cleanGarmentSize(value: string): string {
+  const child = childSizeToCm(value);
+  if (child) return child;
+  const waist = /^(\d) (\d\/\d{2})$/.exec(value);
+  if (waist) return `${waist[1]}${waist[2]}`;
+  const letter = /^(\d?X{0,4}[SL]|M)\(\d{2}[-/]\d{2}\)$/i.exec(value)?.[1] ?? value;
+  const many = /^(X{3,5})([SL])$/i.exec(letter);
+  return many ? `${many[1].length}X${many[2].toUpperCase()}` : letter;
+}
+
+const GARMENT_SIZE_KEYS = new Set([GALAXUS_CLOTHING_SIZE_KEY, "Trouser size", "Swimming trunks size", "Bikini size", "Suit size", "Workwear size"]);
 
 /** NER sizes carry a French-sizing suffix ("34FR", "38FR"). */
 function normalizeNerSizeValue(value: string): string {
@@ -362,10 +417,12 @@ export function buildGalaxusSizeSpecRow(input: {
     formatGalaxusSizeSpecValue(input.sizeNormalized, kind, input.brand, input.supplierTitle ?? input.kickdbTitle);
   if (!sizeValue) return null;
   const isNer = String(input.supplierKey ?? "").toLowerCase() === "ner";
+  const key = resolveGalaxusSizeSpecKey(kind, input.supplierTitle ?? input.kickdbTitle, input.brand);
+  const value = isNer ? normalizeNerSizeValue(sizeValue) : sizeValue;
 
   return {
     ProviderKey: providerKey,
-    SpecificationKey: resolveGalaxusSizeSpecKey(kind, input.supplierKey),
-    SpecificationValue: isNer ? normalizeNerSizeValue(sizeValue) : sizeValue,
+    SpecificationKey: key,
+    SpecificationValue: GARMENT_SIZE_KEYS.has(key) ? cleanGarmentSize(value) : value,
   };
 }

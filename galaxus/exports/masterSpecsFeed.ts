@@ -28,7 +28,7 @@ import {
   resolveGalaxusDescription,
   resolveGalaxusProductCategoryPath,
 } from "@/galaxus/exports/productClassification";
-import { buildGalaxusSizeSpecRow } from "@/galaxus/exports/sizeSpecifications";
+import { buildGalaxusSizeSpecRow, GALAXUS_CLOTHING_SIZE_KEY, isOwnGarmentSizeKey } from "@/galaxus/exports/sizeSpecifications";
 import { buildLightingSpecRows } from "@/galaxus/exports/lightingSpecs";
 import { extractKickdbClassificationSignals } from "@/galaxus/kickdb/classificationSignals";
 import { parseSupplierKeyFromVariantId } from "@/galaxus/exports/supplierKey";
@@ -388,6 +388,11 @@ export function buildSpecsRowsFromCandidates(exportCandidates: FeedExportCandida
     });
     if (sizeSpecRow) {
       rows.push(sizeSpecRow);
+      // Outside NER, trousers, gloves, socks… went out as "Clothing size" until 2026-12-28; Galaxus asks for their own key.
+      // Both are sent, so a product already accepted keeps the size it has.
+      if (specSupplierKey !== "ner" && isOwnGarmentSizeKey(sizeSpecRow.SpecificationKey)) {
+        rows.push({ ...sizeSpecRow, SpecificationKey: GALAXUS_CLOTHING_SIZE_KEY });
+      }
     }
     const exportKind = classifyGalaxusProductKind({
       title: variant?.supplierProductName ?? product?.name ?? null,

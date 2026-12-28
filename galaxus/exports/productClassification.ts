@@ -276,6 +276,10 @@ function classifyFromSizeRaw(sizeRaw?: string | null): GalaxusProductKind | null
   return null;
 }
 
+/** A garment size as the NER shops write it: "8YEARS", "9-10YEARS", "12-18MONTHS", "104CM", "164", "S(128-137)", "4XL". */
+const NER_GARMENT_SIZE_RE =
+  /^(?:\d{1,2}(?:-\d{1,2})?(?:YEARS?|MONTHS?)(?:-\d{1,2}(?:YEARS?|MONTHS?))?|\d{2,3}(?:-\d{2,3})?CM|1[0-8]\d(?:[-/]1[0-8]\d)?|(?:\d?X{0,4}[SL]|M)(?:\(.+\))?)$/i;
+
 /** UGG seasonal footwear — STX/NER via StockX, not generic sneakers path. */
 function classifyUggFootwearKind(title?: string | null): GalaxusProductKind {
   const text = sanitizeText(title).toLowerCase();
@@ -562,6 +566,8 @@ export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusP
   if (TSHIRT_RE.test(text)) return "tshirt";
   if (APPAREL_RE.test(text)) return "apparel";
 
+  // No noun known ("… set", "… suit"): a garment size is enough to keep it out of the sneakers default.
+  if (supplierKey === "ner" && NER_GARMENT_SIZE_RE.test(String(input.sizeRaw ?? "").trim())) return "apparel";
   return classifyFromSizeRaw(input.sizeRaw) ?? defaultGalaxusProductKind(supplierKey);
 }
 
