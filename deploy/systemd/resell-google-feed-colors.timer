@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily missing sneaker colours to the Google feeds
+
+[Timer]
+OnCalendar=*-*-* 05:50:00
+Persistent=true
+Unit=resell-google-feed-colors.service
+
+[Install]
+WantedBy=timers.target
