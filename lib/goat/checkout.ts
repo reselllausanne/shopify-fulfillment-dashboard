@@ -1,33 +1,54 @@
 /**
- * One pair on goat.com, from its page to the payment, in our own account: size → « Buy New » → « Select » → the order GOAT
- * prepares. Whoever calls reads that order and decides; only `pay` clicks. Every request that writes to GOAT is stopped
- * unless buyRules.ts lets it through, and the payment has a door of its own (payGate). A robot check is never worked
- * around: the click then sends nothing, which is a clear « not paid », and a person buys the pair.
+ * One pair on goat.com, from its page to PayPal's, in our own account: size → « Buy New » → « Select » → the order GOAT
+ * prepares → « Place Order with PayPal ». Whoever calls reads that order and decides; only `ask` clicks. Nothing here can
+ * pay: a person confirms on PayPal's page. Every request that writes to GOAT is stopped unless buyRules.ts lets it through.
  */
 import type { Page } from "playwright";
-import { isPayPath, mayWrite, payGate, readDraft, readPayAnswer, type GoatDraft, type PayAnswer, type PayGate } from "./buyRules";
+import { mayWrite, PAYPAL_PATH, paypalGate, readDraft, readPaypalAnswer, type GoatDraft, type PaypalAnswer, type PaypalGate } from "./buyRules";
 import { GoatSessionExpired, openGoatBrowser } from "./read";
 
-export type PayResult = Exclude<PayAnswer, { kind: "bank" }>;
-export type GoatCheckout = { draft: GoatDraft; /** Clicks once. `onBank`: the bank wants a confirmation on the phone. */ pay: (onBank: () => void) => Promise<PayResult> };
+export type GoatCheckout = { draft: GoatDraft; /** Clicks once and brings back PayPal's address. */ ask: () => Promise<PaypalAnswer> };
 
 /** GOAT could not be brought to the payment page: nothing was sent. */
 export class GoatPageProblem extends Error {}
 
-const ANSWER_MS = 60_000;
-const BANK_MS = 5 * 60_000;
+const ANSWER_MS = 45_000;
 const onGoat = (u: URL) => /(^|\.)goat\.com$/.test(u.hostname);
+type Door = { gate: PaypalGate | null };
 
-/** The door is shut (null) until the caller pays. */
-export async function guard(page: Page, door: { gate: PayGate | null }): Promise<void> {
+/** The door is shut (null) until the caller asks for PayPal. The card's request is on no list: it never leaves. */
+export async function guard(page: Page, door: Door): Promise<void> {
   await page.route("**/*", (route) => {
     const q = route.request();
     if (["media", "font", "image"].includes(q.resourceType())) return route.abort();
     const u = new URL(q.url());
+    // PayPal's page is opened by a person, on their own device.
+    if (/(^|\.)paypal\.com$/.test(u.hostname) && q.isNavigationRequest()) return route.abort();
     if (q.method() === "GET" || q.method() === "HEAD" || !onGoat(u) || /^\/cdn-cgi\//.test(u.pathname)) return route.continue();
-    const ok = isPayPath(u.pathname) ? Boolean(door.gate?.allow(q.method(), u.pathname, q.postData())) : mayWrite(q.method(), u.pathname, q.postData());
+    const ok = u.pathname === PAYPAL_PATH ? Boolean(door.gate?.allow(q.method(), u.pathname, q.postData())) : mayWrite(q.method(), u.pathname, q.postData());
     return ok ? route.continue() : route.abort();
   });
+}
+
+/** The size bar shows seven sizes and hides the others on its left and right: it is moved to the one we want. */
+const showSize = (page: Page, sizeUs: string): Promise<void> =>
+  page.evaluate((qa) => {
+    type Bar = HTMLElement & { swiper?: { slides: ArrayLike<Element>; slideTo: (i: number, ms?: number) => void } };
+    const size = document.querySelector(`[data-qa="${qa}"]`);
+    const bar = size?.closest(".swiper-container, .swiper") as Bar | null | undefined;
+    const i = bar?.swiper ? Array.from(bar.swiper.slides).indexOf(size!.closest(".swiper-slide")!) : -1;
+    if (i >= 0) bar!.swiper!.slideTo(Math.max(0, i - 1), 0);
+  }, `buy_bar_size_${sizeUs}`);
+
+async function readOrder(page: Page, number: string): Promise<GoatDraft> {
+  const got = await page.evaluate(async (n) => {
+    const r = await fetch(`/checkout-api/v1/orders/${n}`, { headers: { accept: "application/json" }, credentials: "include" });
+    return { status: r.status, text: await r.text() };
+  }, number);
+  if (got.status === 401) throw new GoatSessionExpired();
+  const draft = got.status === 200 ? readDraft(JSON.parse(got.text)) : null;
+  if (!draft || draft.number !== number) throw new GoatPageProblem("la commande préparée par GOAT est illisible");
+  return draft;
 }
 
 /** From the product page to the order GOAT prepared. */
@@ -44,60 +65,41 @@ export async function toDraft(page: Page, slug: string, sizeUs: string): Promise
       throw new GoatPageProblem(`la page GOAT ne répond pas (${what})`);
     });
   };
-  // On some pages the product's name lies over the size: the click goes to the size itself.
-  await step("taille", size.click({ timeout: 4_000 }).catch(() => size.dispatchEvent("click", {}, { timeout: 4_000 })));
+  await showSize(page, sizeUs);
+  await step("taille", size.click({ timeout: 8_000 }));
   await step("neuf", page.locator('[data-qa="new_condition"]').first().click({ timeout: 8_000 }));
   await step("offre", page.locator('[data-qa="product_variant_select"]').first().click({ timeout: 8_000 }));
   await step("commande", page.waitForURL(/\/checkout\?.*orderNumber=\d+/, { timeout: 40_000, waitUntil: "domcontentloaded" }));
   const number = new URL(page.url()).searchParams.get("orderNumber")!;
-  await step("paiement", payButton(page).waitFor({ state: "visible", timeout: 25_000 }));
+  await step("paiement", paypalChoice(page).waitFor({ state: "visible", timeout: 25_000 }));
   // The page finishes its own checks (currency, country, address) before the total is final.
   await page.waitForTimeout(6_000);
-  const got = await page.evaluate(async (n) => {
-    const r = await fetch(`/checkout-api/v1/orders/${n}`, { headers: { accept: "application/json" }, credentials: "include" });
-    return { status: r.status, text: await r.text() };
-  }, number);
-  if (got.status === 401) throw new GoatSessionExpired();
-  const draft = got.status === 200 ? readDraft(JSON.parse(got.text)) : null;
-  if (!draft || draft.number !== number) throw new GoatPageProblem("la commande préparée par GOAT est illisible");
-  return draft;
+  return readOrder(page, number);
 }
 
-const payButton = (page: Page) => page.locator('[data-qa="order_pay_confirm"]:visible').first();
+const paypalChoice = (page: Page) => page.locator('[data-qa="checkout_payment_selector_option_paypal"]:visible').first();
+/** Only this wording: the card's own button says « Securely Place Order ». */
+const paypalButton = (page: Page) => page.locator("button:visible", { hasText: /^\s*Place Order with PayPal\s*$/ }).first();
 
-/** One click, one request, and what came of it. */
-export async function payDraft(page: Page, door: { gate: PayGate | null }, draft: GoatDraft, onBank: () => void, ms = { answer: ANSWER_MS, bank: BANK_MS }): Promise<PayResult> {
-  const gate = payGate(draft.number, draft.totalCents);
-  door.gate = gate;
-  const answers: PayAnswer[] = [];
-  let wake = () => {};
-  const tell = (a: PayAnswer) => {
-    // The page asks the bank and pays again as soon as it reads this answer: the door must know first.
-    if (a.kind === "bank") gate.bankAsked();
-    answers.push(a);
-    wake();
-  };
-  // The status is known before the body: a 4xx that says « bank » opens the second passage in time, the bank takes seconds.
-  page.on("response", (res) => {
-    if (!isPayPath(new URL(res.url()).pathname) || res.request().method() !== "PUT") return;
-    void res.text().then((t) => tell(readPayAnswer(res.status(), t)), () => tell(res.ok() ? { kind: "paid" } : { kind: "unknown", reason: "réponse de GOAT illisible" }));
-  });
-  const next = async (n: number, wait: number): Promise<PayAnswer | null> => {
-    const end = Date.now() + wait;
-    while (answers.length < n && Date.now() < end) await Promise.race([new Promise<void>((r) => (wake = r)), new Promise((r) => setTimeout(r, Math.min(1_000, end - Date.now())))]);
-    return answers[n - 1] ?? null;
-  };
+/** Chooses PayPal, clicks once, and brings back the address GOAT gives. Nothing is debited by this. */
+export async function askPaypal(page: Page, door: Door, draft: GoatDraft, ms = ANSWER_MS): Promise<PaypalAnswer> {
+  const no = (reason: string): PaypalAnswer => ({ kind: "refused", reason });
   try {
-    const clicked = await payButton(page).click({ timeout: 10_000 }).then(() => true, () => false);
-    // A click that failed may still have reached the page: only the door knows what left.
-    let a = await next(1, clicked ? ms.answer : 5_000);
-    if (!a) return gate.passed() ? { kind: "unknown", reason: "GOAT n'a pas répondu au paiement" } : { kind: "refused", reason: "la page GOAT n'a pas envoyé le paiement (contrôle anti-robot ou page changée)" };
-    if (a.kind === "bank") {
-      onBank();
-      a = await next(2, ms.bank);
-      if (!a || a.kind === "bank") return { kind: "unknown", reason: "confirmation bancaire pas terminée" };
-    }
-    return a;
+    await paypalChoice(page).click({ timeout: 8_000 });
+    await paypalButton(page).waitFor({ state: "visible", timeout: 15_000 });
+  } catch {
+    return no("GOAT ne propose pas PayPal pour cette paire");
+  }
+  // GOAT's page leaves for PayPal at once and takes the answer's text with it: the address is read on the way out (the
+  // guard stops that departure). Only a refusal still has a text to read.
+  const answer = Promise.race([
+    page.waitForRequest((r) => r.isNavigationRequest() && new URL(r.url()).hostname === "www.paypal.com", { timeout: ms }).then((r) => readPaypalAnswer(200, JSON.stringify(r.url())), () => no("GOAT n'a pas donné le lien PayPal")),
+    page.waitForResponse((r) => new URL(r.url()).pathname === PAYPAL_PATH && !r.ok(), { timeout: ms }).then(async (r) => readPaypalAnswer(r.status(), await r.text().catch(() => "")), () => new Promise<PaypalAnswer>(() => {})),
+  ]);
+  door.gate = paypalGate(draft.number);
+  try {
+    await paypalButton(page).click({ timeout: 10_000 }).catch(() => null);
+    return await answer;
   } finally {
     door.gate = null;
   }
@@ -108,7 +110,7 @@ export async function withGoatCheckout<T>(want: { slug: string; sizeUs: string }
   for (let i = 1; ; i++) {
     const { browser, page } = await openGoatBrowser();
     try {
-      const door: { gate: PayGate | null } = { gate: null };
+      const door: Door = { gate: null };
       await guard(page, door);
       let draft: GoatDraft;
       try {
@@ -117,7 +119,7 @@ export async function withGoatCheckout<T>(want: { slug: string; sizeUs: string }
         if (err instanceof GoatSessionExpired || i >= tries) throw err;
         continue;
       }
-      return await fn({ draft, pay: (onBank) => payDraft(page, door, draft, onBank) });
+      return await fn({ draft, ask: () => askPaypal(page, door, draft) });
     } finally {
       await browser.close();
     }

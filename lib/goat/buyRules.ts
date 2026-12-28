@@ -3,8 +3,9 @@ import { goatAllInChf, normGoatSize, type GoatCostModel } from "@/lib/stockxBuye
 
 /**
  * The GOAT buyer's rules, without any input or output: what may be bought, what may leave the browser, what GOAT's
- * answer means. The page was read on 2026-12-28: one click sends one request, `PUT …/orders/<n>/buy/card` with the total
- * in US cents, and that request alone pays.
+ * answer means. Paid with PayPal only, never with the card saved on the account (Théo, 2026-12-29). « Place Order with
+ * PayPal » sends one request, `POST /checkout-api/v1/paypal`, and GOAT answers with PayPal's own page: nothing is debited
+ * until a person confirms there. PayPal asks our server for a robot check, so that person is always somebody on a phone.
  */
 
 /** Théo, 2026-12-28: at most 500 CHF for one pair and 1,000 CHF in one day, everything included. */
@@ -13,10 +14,10 @@ export const DAY_CAP_CHF = 1000;
 /** Théo, 2026-12-28: « on buy si petite perte » when it unblocks an order. 15 % is what the StockX buyer accepts too. */
 export const smallLossChf = (saleChf: number): number => Math.min(25, Math.round(saleChf * 15) / 100);
 
-/** GOAT charges the card in dollars: the bank's exchange fee. 2 % until the statement says better (GOAT_CARD_FX). */
-export const cardFxRate = (env: NodeJS.ProcessEnv = process.env): number => {
-  const v = Number(env.GOAT_CARD_FX);
-  return env.GOAT_CARD_FX && v >= 0 && v < 0.1 ? v : 0.02;
+/** GOAT asks for dollars: PayPal's own exchange fee. 4 % until a statement says better (GOAT_PAYPAL_FX). */
+export const paypalFxRate = (env: NodeJS.ProcessEnv = process.env): number => {
+  const v = Number(env.GOAT_PAYPAL_FX);
+  return env.GOAT_PAYPAL_FX && v >= 0 && v < 0.1 ? v : 0.04;
 };
 
 /** The order GOAT prepared, not paid yet (`/checkout-api/v1/orders/<n>`). */
@@ -52,10 +53,10 @@ export const AT_A_LOSS = "à perte";
 export type Wanted = { goatId: number; sizeUs: string; saleChf: number | null; channel: SaleChannel; /** Waiting for 3 days or more: a small loss is accepted. */ stuck?: boolean };
 export type Limits = { addressId: number; spentTodayChf: number; model: GoatCostModel; /** A person's own limit for this pair. */ maxChf?: number | null };
 
-/** What the pair costs once here: GOAT's total (shipping in it), the card's exchange fee, Swiss VAT, average import fee. */
+/** What the pair costs once here: GOAT's total (shipping in it), PayPal's exchange fee, Swiss VAT, average import fee. */
 export function draftCostChf(d: Pick<GoatDraft, "totalCents">, m: GoatCostModel): number {
   const usd = d.totalCents / 100;
-  return Math.round((goatAllInChf(usd, { ...m, shipUsd: 0 }) + usd * m.usdChf * cardFxRate()) * 100) / 100;
+  return Math.round((goatAllInChf(usd, { ...m, shipUsd: 0 }) + usd * m.usdChf * paypalFxRate()) * 100) / 100;
 }
 
 /** Why this order must not be paid, in the words of the phone; null when it may be. */
@@ -92,44 +93,40 @@ export function mayWrite(method: string, path: string, body: string | null): boo
   const only = (o: Record<string, unknown>, key: string, value: unknown) => Object.keys(o).length === 1 && o[key] === value;
   if (method === "POST" && path === "/web-api/v1/convert_size") return true;
   if (method === "POST" && path === "/checkout-api/v1/payments_availability/list_available_payment_methods") return true;
+  // Asks whether PayPal may be used for this total and country.
+  if (method === "POST" && path === "/checkout-api/v1/payments_availability/validate") return true;
   if (method === "PUT" && path === "/checkout-api/v1/currencies/set_preferred_currency") return only(b, "currency", "USD");
   if (method === "POST" && path === "/checkout-api/v1/region_preferences") return b.country === "CH";
   if (method === "PUT" && /^\/checkout-api\/v1\/orders\/\d+$/.test(path)) return Object.keys(b).length === 1 && only(obj(b.order), "updateCurrency", true);
   return false;
 }
 
-/**
- * The only door a payment goes through: this order, this total, once. A second time only when the bank asked for a
- * confirmation and the request carries its proof.
- */
-export function payGate(number: string, totalCents: number) {
-  let passed = 0;
-  let bank = false;
+export const PAYPAL_PATH = "/checkout-api/v1/paypal";
+
+/** The only door to PayPal: this order, once. The card has no door at all. */
+export function paypalGate(number: string) {
+  let passed = false;
   return {
-    /** How many payment requests have left the browser. 0: nothing can have been paid. */
-    passed: () => passed,
-    bankAsked: () => void (bank = true),
     allow(method: string, path: string, body: string | null): boolean {
-      const b = json(body);
-      if (method !== "PUT" || path !== `/checkout-api/v1/orders/${number}/buy/card` || b.finalPriceCents !== totalCents) return false;
-      if (passed === 0 ? b.paymentIntentId : !(passed === 1 && bank && b.paymentIntentId)) return false;
-      passed += 1;
-      return true;
+      if (passed || method !== "POST" || path !== PAYPAL_PATH || String(json(body).orderNumber) !== number) return false;
+      return (passed = true);
     },
   };
 }
-export type PayGate = ReturnType<typeof payGate>;
-export const isPayPath = (path: string): boolean => /\/buy(\/|$)/.test(path);
+export type PaypalGate = ReturnType<typeof paypalGate>;
 
-export type PayAnswer = { kind: "paid" } | { kind: "bank" } | { kind: "refused"; reason: string } | { kind: "unknown"; reason: string };
+export type PaypalAnswer = { kind: "link"; url: string } | { kind: "refused"; reason: string };
 
-/** What GOAT answered to the payment. Anything that is not a clear yes or a clear no is « unknown »: a person looks. */
-export function readPayAnswer(status: number, body: string): PayAnswer {
-  if (status >= 200 && status < 300) return { kind: "paid" };
-  const b = json(body);
-  if (b.error_code === "three_d_secure_required") return { kind: "bank" };
-  const said = String(b.message ?? (Array.isArray(b.messages) ? b.messages[0] : "") ?? "").slice(0, 160);
-  if (/billing verification/i.test(said)) return { kind: "refused", reason: "GOAT demande le code au dos de la carte" };
-  if (status >= 400 && status < 500 && status !== 408 && status !== 409) return { kind: "refused", reason: `GOAT refuse : ${said || `réponse ${status}`}` };
-  return { kind: "unknown", reason: `réponse ${status} de GOAT${said ? ` : ${said}` : ""}` };
+/** What GOAT answered to « Place Order with PayPal »: the address of PayPal's page, or a refusal. */
+export function readPaypalAnswer(status: number, body: string): PaypalAnswer {
+  let said: unknown = null;
+  try {
+    said = JSON.parse(body);
+  } catch {
+    // not JSON
+  }
+  if (status >= 200 && status < 300 && typeof said === "string" && /^https:\/\/www\.paypal\.com\/checkoutnow\?token=[A-Z0-9]+$/.test(said)) return { kind: "link", url: said };
+  const b = obj(said);
+  const why = String(b.message ?? (Array.isArray(b.messages) ? b.messages[0] : "") ?? "").slice(0, 160);
+  return { kind: "refused", reason: `GOAT ne donne pas le lien PayPal : ${why || `réponse ${status}`}` };
 }

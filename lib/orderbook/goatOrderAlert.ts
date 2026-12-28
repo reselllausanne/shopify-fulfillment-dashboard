@@ -65,8 +65,8 @@ function liveDeps(): AlertDeps {
     sales: async (units) => goatSalesOf((await import("@/app/lib/prisma")).prisma, units),
     toBuy: async () => {
       const [{ prisma }, { buildTodo }] = await Promise.all([import("@/app/lib/prisma"), import("./todo")]);
-      const { goatHalt, isGoatBuyerOn } = await import("@/lib/goat/claims");
-      const [{ units }, robot] = await Promise.all([buildTodo(prisma, new Date(), { elsewhere: false }), isGoatBuyerOn() && !goatHalt() ? import("@/lib/goat/buyerDeps").then((m) => m.findGoatJobs()) : []]);
+      const { isGoatBuyerOn } = await import("@/lib/goat/claims");
+      const [{ units }, robot] = await Promise.all([buildTodo(prisma, new Date(), { elsewhere: false }), isGoatBuyerOn() ? import("@/lib/goat/buyerDeps").then((m) => m.findGoatJobs()) : []]);
       const its = new Set(robot.map((j) => j.unitId));
       return new Set(units.filter((u) => (u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED") && !its.has(u.id)).map((u) => u.id));
     },
