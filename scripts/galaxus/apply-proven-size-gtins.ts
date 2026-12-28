@@ -7,7 +7,8 @@
  * then the stored StockX data runs through the live import again to put price and stock on the right rows.
  * No size is removed or taken off sale: a size whose only code belonged to its neighbour is left without barcode.
  *
- * Dry run by default. ONLY=<urlKey,urlKey> limits it to some models. A backup of every row and shop size it touches is
+ * Dry run by default. ONLY=<urlKey,urlKey> limits it to some models. RECHECKED=1 (with ONLY) also moves a code the shop
+ * marked as scanned: the scan proved the code, not the size, when our own list had it on the neighbour size. A backup of every row and shop size it touches is
  * written first (BACKUP_FILE, default /tmp/proven-gtins-backup-<time>.json).
  *   npx tsx scripts/galaxus/apply-proven-size-gtins.ts
  *   APPLY=1 npx tsx scripts/galaxus/apply-proven-size-gtins.ts
@@ -36,10 +37,12 @@ async function inParallel<T>(items: T[], n: number, run: (item: T) => Promise<vo
 }
 
 type ShopVariant = { id: string; title: string; barcode: string | null; verified: { value: string } | null };
+type ShopWrite = { id: string; barcode: string; metafields?: Array<{ namespace: string; key: string; type: string; value: string }> };
 type ShopProduct = { id: string; handle: string; variants: { nodes: ShopVariant[] } };
 
 async function main() {
   const only = String(process.env.ONLY ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const rechecked = process.env.RECHECKED === "1" && only.length > 0;
   const first = await prisma.kickDBVariant.findMany({
     where: { kickdbVariantId: { in: [...PROVEN_GTIN_BY_SIZE.keys()] }, ...(only.length ? { product: { urlKey: { in: only } } } : {}) },
     select: { kickdbVariantId: true, productId: true },
@@ -95,7 +98,7 @@ async function main() {
     pages.push(...res.data.nodes.filter((p): p is ShopProduct => Boolean(p?.id)));
   });
 
-  const shopChanges: Array<{ page: ShopProduct; variants: Array<{ id: string; barcode: string }>; was: Array<{ id: string; barcode: string | null }> }> = [];
+  const shopChanges: Array<{ page: ShopProduct; variants: ShopWrite[]; was: Array<{ id: string; barcode: string | null }> }> = [];
   const shopVariantOfSv = new Map<string, { variantId: string; productId: string }>();
   const holders = new Map<string, string>();
   const count = { set: 0, cleared: 0, scannedKept: 0, unknownSize: 0, twice: 0 };
@@ -108,7 +111,7 @@ async function main() {
       const n = v.productId === model ? euNumber(v.sizeEu) : null;
       if (n !== null) bySize.set(n, [...(bySize.get(n) ?? []), v.kickdbVariantId]);
     }
-    const variants: Array<{ id: string; barcode: string }> = [];
+    const variants: ShopWrite[] = [];
     const was: Array<{ id: string; barcode: string | null }> = [];
     for (const v of page.variants.nodes) {
       const hit = bySize.get(euNumber(v.title.split(" / ")[0]) ?? -1) ?? [];
@@ -119,10 +122,11 @@ async function main() {
       const b = bare(to);
       if (bare(v.barcode) !== b) {
         // Scanned on the box of a real pair at the warehouse: stronger than any list.
-        if (v.verified?.value) { count.scannedKept += 1; continue; }
+        const scanned = v.verified?.value === "true";
+        if (scanned && !rechecked) { count.scannedKept += 1; continue; }
         if (b) count.set += 1;
         else count.cleared += 1;
-        variants.push({ id: v.id, barcode: to ? standardGtin(to) ?? to : "" });
+        variants.push({ id: v.id, barcode: to ? standardGtin(to) ?? to : "", ...(scanned ? { metafields: [{ namespace: "custom", key: "barcode_verified", type: "boolean", value: "false" }] } : {}) });
         was.push({ id: v.id, barcode: v.barcode });
       }
       if (b && codes.has(b)) {
