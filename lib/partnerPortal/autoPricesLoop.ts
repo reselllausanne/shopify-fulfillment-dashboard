@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { priceNewOwnPairs } from "@/lib/warehouse/ownPrices";
 import { refreshAutoPrices } from "@/lib/warehouse/pricing";
 
 /**
@@ -63,7 +64,12 @@ export function startPartnerAutoPricesLoop(): void {
         next = 10 * 60_000;
       } else {
         const r = await runAutoPricesPass(prisma);
-        console.info("[partner-auto-prices] pass", { partners: r.partners, changed: r.changed, failed: r.failed.length });
+        // Our own pairs put in stock after their model was priced take its price.
+        const own = await priceNewOwnPairs(prisma as any).catch((err) => {
+          console.error("[partner-auto-prices] new own pairs failed", err instanceof Error ? err.message : String(err));
+          return { priced: 0 };
+        });
+        console.info("[partner-auto-prices] pass", { partners: r.partners, changed: r.changed, failed: r.failed.length, newOwnPairs: own.priced });
       }
     } catch (err) {
       console.error("[partner-auto-prices] run failed", err instanceof Error ? err.message : String(err));

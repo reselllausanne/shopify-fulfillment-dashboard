@@ -1497,6 +1497,7 @@ const routes: StaffRoute[] = [
     path: "own-prices",
     handler: async (c) => {
       await ownPrices.refreshOwnAutoPrices(c.db).catch(() => undefined);
+      await ownPrices.priceNewOwnPairs(c.db).catch(() => undefined);
       return ownPrices.listOwnPrices(c.db, {
         search: str(c.query.get("search")),
         only: str(c.query.get("only")) as any,
