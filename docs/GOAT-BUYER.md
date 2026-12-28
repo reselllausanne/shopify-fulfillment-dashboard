@@ -15,7 +15,8 @@ most per pass.
 
 Same product, same size, new, good box, delivered to the warehouse (`GOAT_ADDRESS_ID`), at most **500 CHF** for the pair and
 **1,000 CHF** in the day (Théo, 2026-12-28), and no loss once the channel's fees are out. An order waiting for 3 days or
-more accepts a small loss: 25 CHF and 15 % of the sale at most (`smallLossChf`). Cost = GOAT's own total × the
+more accepts a small loss: 25 CHF and 15 % of the sale at most (`smallLossChf`). `buy <order> --max=<chf>` typed by a
+person replaces this loss rule by their own limit; the two caps stay. Cost = GOAT's own total × the
 dollar of the day × 1.081 + 20 CHF, + 2 % of exchange fee on the card (`GOAT_CARD_FX`).
 
 ## Never twice
