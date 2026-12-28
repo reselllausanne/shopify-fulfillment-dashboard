@@ -10,6 +10,7 @@
  * in `evaluatePrecheck()` (DB-free → trivially unit-testable).
  */
 import { prisma } from "@/app/lib/prisma";
+import { stockxRowAlone } from "@/pckt/goatPrices";
 import { validateGtin } from "@/app/lib/normalize";
 import { normSizeEU, styleIdFromSku } from "@/lib/stockxAutoCheckout/prebuyDedupe";
 import { skuCaseVariants } from "@/lib/stockxAutoCheckout/skuCaseVariants";
@@ -333,7 +334,7 @@ export async function resolveSupplierVariantForLine(
       orderBy: [{ lastSyncAt: "desc" }, { updatedAt: "desc" }],
       select: SUPPLIER_VARIANT_SELECT,
     });
-    if (row) return toSnapshot(row as SupplierVariantRow);
+    if (row) return toSnapshot(await stockxRowAlone(row as SupplierVariantRow));
   }
 
   // Fallback: no GTIN match → supplierSku + size.
@@ -359,7 +360,7 @@ export async function resolveSupplierVariantForLine(
       const hit = rows.find(
         (r) => normSizeEU((r as SupplierVariantRow).sizeRaw) === wantSize
       );
-      if (hit) return toSnapshot(hit as SupplierVariantRow);
+      if (hit) return toSnapshot(await stockxRowAlone(hit as SupplierVariantRow));
     }
   }
 

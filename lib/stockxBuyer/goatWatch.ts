@@ -299,10 +299,38 @@ export async function lookupGoatAsk(input: {
     if (!sizeUs) return { kind: "none", reason: "no_us_size", styleId };
     const product = pickGoatProduct(await fetchGoatProducts(styleId, input.fetchImpl), styleId);
     if (!product) return { kind: "none", reason: "no_product", styleId, sizeUs };
-    return goatAskIn(product, { styleId, sizeEU: input.sizeEU, title: input.title, slug: input.slug });
+    const a = goatAskIn(product, { styleId, sizeEU: input.sizeEU, title: input.title, slug: input.slug });
+    // The catalogue is American and up to a day old: GOAT itself has the last word for Switzerland (1 credit).
+    if (a.kind !== "ask" || product.id == null || input.fetchImpl) return a;
+    const live = await fetchGoatLiveAsks(product.id).catch(() => new Map<string, number>());
+    if (!live.size) return a;
+    const usd = live.get(normGoatSize(a.sizeUs));
+    return usd ? { ...a, askUsd: usd } : { kind: "none", reason: "no_ask", styleId: a.styleId, sizeUs: a.sizeUs, product: a.product, slug: a.slug, url: a.url };
   } catch (e) {
     return { kind: "failed", reason: String((e as Error)?.message || e).slice(0, 80) };
   }
+}
+
+/** What the buyer does with a pair GOAT sells for less. */
+export type GoatPlan = "none" | "pause" | "by_hand";
+/** How long a pair waits for a person to buy it on GOAT before StockX is accepted after all. */
+export const GOAT_BY_HAND_MS = 48 * 3_600_000;
+
+/**
+ * Pure. Since 2026-12-28 we also sell at GOAT prices (pckt/goatLane.ts): such a sale leaves nothing, or a loss, when the
+ * pair is bought on StockX. `by_hand`: the size is on sale at a GOAT price (`soldAtGoat`), GOAT is at least 12 % and
+ * 15 CHF cheaper and StockX would leave under 5 % of the sale: no StockX buy, a person buys it on GOAT (48 h).
+ * Otherwise the old rule: `pause` (alert, 30 minutes) when GOAT is clearly cheaper, then StockX.
+ * `mayWait` false (express, a cancelled pair bought again, an order already old): never `by_hand`.
+ */
+export function goatPlan(input: { verdict: GoatVerdict; stockxChf: number | null; stockxMarginPct: number | null; soldAtGoat: boolean; mayWait: boolean; firstSeenAt: number | null; now: number }): GoatPlan {
+  const goat = input.verdict.kind === "no_goat" ? null : input.verdict.goatChf;
+  const stockx = input.stockxChf;
+  if (goat != null && stockx != null && input.soldAtGoat && input.mayWait && input.stockxMarginPct != null && input.stockxMarginPct < 5) {
+    const saving = stockx - goat;
+    if (saving >= 15 && saving / stockx >= 0.12 && (input.firstSeenAt == null || input.now - input.firstSeenAt < GOAT_BY_HAND_MS)) return "by_hand";
+  }
+  return input.verdict.kind === "goat_cheaper" && input.firstSeenAt == null ? "pause" : "none";
 }
 
 const cache = new Map<string, { at: number; v: GoatVerdict }>();
@@ -321,7 +349,7 @@ export async function checkGoat(input: {
   model?: GoatCostModel;
   fetchImpl?: typeof fetch;
   now?: number;
-}): Promise<GoatVerdict & { product?: string; sizeUs?: string }> {
+}): Promise<GoatVerdict & { product?: string; sizeUs?: string; url?: string }> {
   const sku = String(input.sku ?? "").trim();
   if (!sku) return { kind: "no_goat", reason: "no_sku" };
   const now = input.now ?? Date.now();
@@ -337,7 +365,7 @@ export async function checkGoat(input: {
     askUsd: a.kind === "ask" ? a.askUsd : null,
     model: input.model ?? (await goatCostModel()),
   });
-  const out = { ...v, product: a.product ?? undefined, sizeUs: a.sizeUs };
+  const out = { ...v, product: a.product ?? undefined, sizeUs: a.sizeUs, url: a.url };
   cache.set(ck, { at: now, v: out });
   return out;
 }

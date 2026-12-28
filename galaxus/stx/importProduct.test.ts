@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/app/lib/prisma", () => ({
   prisma: {
+    // No GOAT link for these products (pckt/goatPrices.ts).
+    $queryRawUnsafe: vi.fn().mockResolvedValue([]),
     kickDBProduct: {
       upsert: vi.fn().mockResolvedValue({ id: "kdb-product-1" }),
     },

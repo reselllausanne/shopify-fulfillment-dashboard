@@ -304,6 +304,22 @@ services:
     depends_on:
       - web
 
+  # GOAT asks next to StockX: links by style id, daily prices, GOAT_OFFERS=0 takes GOAT out of every price.
+  worker-goat-prices:
+    logging: *default-logging
+    build: .
+    env_file:
+      - .env
+    environment:
+      - NODE_OPTIONS=${GOAT_WORKER_NODE_OPTIONS:---max-old-space-size=1024}
+      - PCKT_INGEST_CONCURRENCY=${GOAT_INGEST_CONCURRENCY:-3}
+    command: ["npx", "tsx", "scripts/workers/goatPricesWorker.ts"]
+    volumes:
+      - ./.data:/app/.data
+    restart: unless-stopped
+    depends_on:
+      - web
+
   # Shopify feed from the DB (prices, express option, Website stock), same model as the Galaxus
   # feed: drift pass every 10 min, full bulk-export verify once a night. Replaces the
   # shopify-price-publish / verify crons and the Python SSE consumer's stock writes.

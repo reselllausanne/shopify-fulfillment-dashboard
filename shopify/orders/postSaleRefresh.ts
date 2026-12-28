@@ -1,5 +1,6 @@
 import { prisma } from "@/app/lib/prisma";
-import { fetchStockxProductByIdOrSlugRaw, pickPersistedKickdbBarcodes } from "@/galaxus/kickdb/client";
+import { pickPersistedKickdbBarcodes } from "@/galaxus/kickdb/client";
+import { fetchListedProductRaw } from "@/pckt/goatPrices";
 import { digestProductFields, pickPersistedKickdbSizes, pickString } from "@/galaxus/kickdb/extract";
 import { ingestStxFromRawPayload } from "@/galaxus/jobs/stxSync";
 import { scheduleMarketplaceStockPush } from "@/inventory/marketplaceStockSync";
@@ -241,7 +242,7 @@ async function syncKickdbBufferAndStxForGtin(gtin: string): Promise<{
     return { ok: false, error: "no_kickdb_slug" };
   }
 
-  const { raw } = await fetchStockxProductByIdOrSlugRaw(slug);
+  const { raw } = await fetchListedProductRaw(slug);
   const data = (raw as { data?: unknown })?.data ?? raw;
   const kickdbProductId = pickString((data as { id?: string })?.id);
   if (!data || !kickdbProductId) {

@@ -63,17 +63,20 @@ product, cached 4 min in-process): one all-in per lane, the same numbers the lan
 `STOCKX_BUYER_LIVE_GATE=0` disables it. Counters `liveGatePass` / `liveGateRefused` /
 `liveGateUnavailable` are in `status.json`.
 
-## GOAT watch (alert only)
+## GOAT before StockX is paid (nothing is ever bought on GOAT)
 
-Before each buy, the pckt cached GOAT catalog (`/v1/catalog/goat/search` + `/product`, USD, US
-size; KicksDB `/goat/products` only when `STX_DATA_SOURCE` is not `pckt`) gives the lowest ask. All-in estimate =
-`(ask + GOAT_SHIP_USD) * GOAT_USD_CHF * (1 + GOAT_IMPORT_VAT) + GOAT_IMPORT_FEE_CHF` (defaults 50 USD,
-the dollar of the day from the ECB, 8.1 %, 20 CHF: Théo's rule 2026-12-21; the dollar was fixed at 0.80 until
-2026-12-26). This catalog carries American prices, about 19 % above what GOAT asks for Switzerland: the exchange screens
-of the SAV read GOAT live for Switzerland instead, only for the size picked and only when StockX is far too dear (`lib/sav/exchangeCost.ts`), the buyer's alert does not yet. If it beats the StockX all-in by
-`GOAT_MIN_SAVING_CHF` (30) and `GOAT_MIN_SAVING_PCT` (12%): Slack alert, StockX buy of that pair
-pauses `GOAT_HOLD_MINUTES` (30), then resumes by itself. `buyer_hold` blocks it for good.
-The buyer never buys on GOAT.
+Before each buy the pair is looked up on GOAT: product by style id (pckt catalogue), then GOAT itself for a delivery to
+Switzerland. All-in = `(ask + GOAT_SHIP_USD) * GOAT_USD_CHF * (1 + GOAT_IMPORT_VAT) + GOAT_IMPORT_FEE_CHF` (50 USD, rate
+of the day, 8.1 %, 20 CHF). StockX's side is the live checkout total.
+
+- **By hand** (`goat_cheaper`, `goatPlan`): the size is on sale at a GOAT price (`pckt/README.md`), GOAT is at least 12 %
+  and 15 CHF cheaper, and StockX would leave under 5 % of the sale. Not bought on StockX: the pair waits in « À acheter »
+  with its GOAT link, up to 48 h; then StockX is accepted within the usual loss rule. Never for express, a cancelled pair
+  bought again, or an order older than 72 h.
+- **Pause**: GOAT cheaper by `GOAT_MIN_SAVING_CHF` (30) and `GOAT_MIN_SAVING_PCT` (12 %) but StockX still pays: Slack alert,
+  `GOAT_HOLD_MINUTES` (30), then StockX. `buyer_hold` blocks it for good.
+
+A line cap or a line override buys on StockX anyway.
 
 ## Failure learning
 

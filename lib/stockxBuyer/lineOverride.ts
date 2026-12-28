@@ -89,7 +89,7 @@ export function overrideBypassesBlock(
   reason?: string | null,
   hasForcedSlug = false
 ): boolean {
-  if (status === "too_expensive" && (reason === "margin_abort" || reason === "margin" || reason === "cap")) return true;
+  if (status === "too_expensive" && (reason === "margin_abort" || reason === "margin" || reason === "cap" || reason === "goat_cheaper")) return true;
   if (status === "needs_review" && reason === "payment_declined") return true;
   return hasForcedSlug && status === "needs_review" && (reason === "slug" || reason === "slug_unresolved");
 }
