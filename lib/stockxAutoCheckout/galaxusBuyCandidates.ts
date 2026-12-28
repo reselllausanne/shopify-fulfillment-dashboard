@@ -1,5 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
-import { galaxusLineNetRevenueChf } from "@/galaxus/orders/margin";
+import { galaxusUnitNetRevenueChf } from "@/galaxus/orders/margin";
 import {
   galaxusLineWarehouseStockHint,
   isGalaxusStxSupplierLine,
@@ -233,7 +233,9 @@ export async function resolveGalaxusStxBuyCandidate(input: {
     return { ok: false, reason: LOCAL_STOCK_REASON };
   }
 
-  const sellChf = galaxusLineNetRevenueChf(line);
+  // One StockX purchase = one piece: compare it with what Galaxus pays for ONE piece, never the line total
+  // (order 219185421: 12 pieces at 192.43 were checked against 2309.16, so any price passed).
+  const sellChf = galaxusUnitNetRevenueChf(line);
   if (sellChf == null || sellChf <= 0) {
     return { ok: false, reason: "no_sell_chf" };
   }
