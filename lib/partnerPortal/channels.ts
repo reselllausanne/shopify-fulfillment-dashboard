@@ -1,3 +1,4 @@
+import { decathlonMirrorMode } from "@/decathlon/stock/config";
 import { isWarehouseGalaxusMirrorLive } from "../warehouseChannelStock/config";
 
 /** What each sales channel does with a depositor's priced pairs today: read from the env switches, no database. */
@@ -5,6 +6,7 @@ export type PartnerChannelView = { id: "galaxus" | "shop" | "decathlon"; name: s
 
 export function partnerChannelStatus(env: NodeJS.ProcessEnv = process.env): { channels: PartnerChannelView[]; publishedReason: string; countPublished: boolean } {
   const galaxus = isWarehouseGalaxusMirrorLive(env);
+  const decathlon = decathlonMirrorMode(env) === "live";
   return {
     channels: [
       {
@@ -16,7 +18,7 @@ export function partnerChannelStatus(env: NodeJS.ProcessEnv = process.env): { ch
           : "Publication en préparation : vos prix sont enregistrés et serviront dès l'ouverture.",
       },
       { id: "shop", name: "Boutique en ligne Resell Lausanne", active: false, note: "Publication en préparation." },
-      { id: "decathlon", name: "Decathlon", active: false, note: "Plus tard." },
+      { id: "decathlon", name: "Decathlon", active: decathlon, note: decathlon ? "Vos paires des marques acceptées par Decathlon y sont en vente. Vous touchez le même montant que sur Galaxus." : "Plus tard." },
     ],
     publishedReason: galaxus
       ? "Paires contrôlées, neuves, avec un prix, en vente sur Galaxus en ce moment."

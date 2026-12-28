@@ -11,6 +11,10 @@ export type DecathlonOrdersPollOptions = {
   state?: string;
   limit?: number;
   maxPages?: number;
+  /** Only the orders Mirakl changed since then, every state in one listing (the worker's five-minute read). */
+  updatedSince?: Date;
+  /** false: the returns are not read at this call (default true). */
+  includeReturns?: boolean;
 };
 
 export type DecathlonOrdersPollResult = {
@@ -664,6 +668,7 @@ export async function runDecathlonOrdersPoll(
     const client = buildDecathlonOrdersClient();
     const params: Record<string, string | number> = { max: limit };
     if (state) params.order_state_codes = state;
+    if (options.updatedSince) params.start_update_date = options.updatedSince.toISOString();
     const [latestOrder] = await prisma.decathlonOrder.findMany({
       orderBy: { updatedAt: "desc" },
       take: 1,
@@ -672,7 +677,7 @@ export async function runDecathlonOrdersPoll(
     const lastSyncAt = latestOrder?.updatedAt ?? null;
     const orders: any[] = await listOrdersPaged(client, params, { maxPages });
     let canceledOrders: any[] = [];
-    if (!state || state.toUpperCase() !== "CANCELED") {
+    if (!options.updatedSince && (!state || state.toUpperCase() !== "CANCELED")) {
       const baseParams: Record<string, string | number> = { max: limit };
       if (lastSyncAt) baseParams.start_update_date = lastSyncAt.toISOString();
       const [refundedOrders, canceledOnlyOrders, closedOrders] = await Promise.all([
@@ -788,6 +793,8 @@ export async function runDecathlonOrdersPoll(
               rawJson: line ?? null,
             },
           });
+          // Cancelled before we ever read it: nothing was sold.
+          if (CANCELLED_STATES.has(normalizeOrderState(order))) continue;
           const inventoryResult = await applyInventoryOrderLine({
             channel: "DECATHLON",
             externalOrderId: orderId,
@@ -838,12 +845,15 @@ export async function runDecathlonOrdersPoll(
       }
       upserted += canceledOrders.length;
     }
-    const returnsSummary = await syncDecathlonReturns({
-      client,
-      limit,
-      maxPages,
-      fallbackUpdatedFrom: lastSyncAt,
-    });
+    const returnsSummary =
+      options.includeReturns === false
+        ? { fetched: 0, upserted: 0, lines: 0, restocked: 0 }
+        : await syncDecathlonReturns({
+            client,
+            limit,
+            maxPages,
+            fallbackUpdatedFrom: lastSyncAt,
+          });
     return {
       ok: true,
       fetched: orders.length,

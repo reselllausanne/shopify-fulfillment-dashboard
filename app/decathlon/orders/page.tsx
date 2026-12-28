@@ -6,6 +6,7 @@ import GalaxusManualEntryModal from "@/app/components/GalaxusManualEntryModal";
 import { PhysicalStockBadge, PhysicalStockHintText } from "@/app/components/PhysicalStockBadge";
 import { StockxOrderTools } from "@/app/galaxus/_components/StockxOrderTools";
 import {
+  decathlonLineNetPayout,
   decathlonLinePayoutPreferMirakl,
   decathlonMarginFromGrossAndCost,
   decathlonMiraklSellTotal,
@@ -1559,7 +1560,7 @@ export default function DecathlonOrdersPage() {
                   const lineOk = isStockxMatchLinked(match);
                   const sellBrut = decathlonMiraklSellTotal(line);
                   const payoutMiraklOnly = decathlonMiraklSellerPayoutLineTotal(line.rawJson);
-                  const payoutLine = decathlonLinePayoutPreferMirakl(line);
+                  const payoutLine = decathlonLineNetPayout(line);
                   const cost = Number(match?.stockxAmount ?? NaN);
                   const lineMargin =
                     lineOk && payoutLine != null && Number.isFinite(cost)

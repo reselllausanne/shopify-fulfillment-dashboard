@@ -85,6 +85,17 @@ export function decathlonMiraklSellerPayoutLineTotal(raw: unknown): number | nul
   return null;
 }
 
+/** The part of that payout given back on refunds: the customer's money, less the commission and VAT Decathlon returns. */
+export function decathlonLineRefundedNet(raw: unknown): number {
+  const refunds = miraklLineRecord(raw)?.refunds;
+  if (!Array.isArray(refunds)) return 0;
+  return refunds.reduce((sum: number, entry) => {
+    const r = miraklLineRecord(entry) ?? {};
+    const vat = [r.taxes, r.shipping_taxes].flatMap((t) => (Array.isArray(t) ? t : [])).reduce((n: number, t: any) => n + (pickFiniteNumber(t?.amount) ?? 0), 0);
+    return sum + (pickFiniteNumber(r.amount) ?? 0) + (pickFiniteNumber(r.shipping_amount) ?? 0) - vat - (pickFiniteNumber(r.commission_total_amount) ?? pickFiniteNumber(r.commission_amount) ?? 0);
+  }, 0);
+}
+
 /** Prorate Mirakl line payout to shipped units (Mirakl amounts are for the full line quantity). */
 export function decathlonMiraklSellerPayoutForShippedQty(
   raw: unknown,
