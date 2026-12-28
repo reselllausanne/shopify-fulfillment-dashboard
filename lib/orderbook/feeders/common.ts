@@ -69,6 +69,9 @@ export function otherSupplier(line: { providerKey: string | null; supplierPid: s
   if (!keys.length || keys.some((k) => /^stx_/i.test(k))) return null;
   // Our own warehouse row (WHS_ / whs:): the pair is on our shelf, nobody else sends it.
   if (keys.some((k) => /^whs[_:]/i.test(k))) return null;
+  // « Fournisseur test » (THE_ / the:): the pair stands at a supplier who sends nothing by itself. We order it, so the
+  // line must show in « À acheter » until a purchase is linked.
+  if (keys.some((k) => /^the[_:]/i.test(k))) return null;
   const prefix = /^([A-Za-z]{2,6})_/.exec(keys[0])?.[1];
   return prefix ? prefix.toUpperCase() : null;
 }

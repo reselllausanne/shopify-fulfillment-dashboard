@@ -205,8 +205,9 @@ export async function attachAvailableStock<T extends SupplierVariantLike>(
     .filter(Boolean);
   const deltas = await loadInventoryDeltasBySupplierVariantId(ids);
   // Our warehouse rows (whs:<gtin>) are rewritten every few minutes from the shelf, sold and reserved pairs already
-  // out: a sale subtracted again would hide a pair that is there.
-  for (const id of [...deltas.keys()]) if (/^whs:/i.test(id)) deltas.delete(id);
+  // out: a sale subtracted again would hide a pair that is there. Same for the pairs typed on « Fournisseur test »
+  // (the:…): each sale already took its pairs off the row (lib/supplierLots, applyLotSale).
+  for (const id of [...deltas.keys()]) if (/^(whs|the):/i.test(id)) deltas.delete(id);
   const stockBySupplierVariantId = new Map<string, number>();
 
   const maxAgeDays = supplierStockMaxAgeDays();

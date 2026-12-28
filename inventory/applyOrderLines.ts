@@ -4,6 +4,7 @@ import { routeMarketplacePhysicalSale } from "@/shopify/inventory/marketplacePhy
 import { refreshAfterShopifySale } from "@/shopify/orders/postSaleRefresh";
 import { resolveSupplierVariantForInventoryLine } from "./resolveSupplierVariant";
 import { applyExpressShelfLockQtyDelta } from "@/galaxus/stx/expressShelfLockDb";
+import { applyLotSale } from "@/lib/supplierLots/db";
 import { scheduleMarketplaceStockPush } from "./marketplaceStockSync";
 import { schedulePostSaleMarketplacePricePush } from "./postSaleMarketplacePricePush";
 import type {
@@ -160,6 +161,8 @@ export async function applyInventoryOrderLine(
           },
         });
       }
+
+      await applyLotSale(tx, { supplierVariantId: resolvedVariant.supplierVariantId, eventType, quantity });
 
       if (channel === "GALAXUS") {
         await applyExpressShelfLockQtyDelta(txAny, {

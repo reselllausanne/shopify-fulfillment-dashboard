@@ -90,8 +90,8 @@ async function loadCandidates(options: ShopifyCatalogSyncOptions): Promise<Shopi
     status: { in: ELIGIBLE_MAPPING_STATUSES as unknown as string[] },
     providerKey: providerKeys.length > 0 ? { in: providerKeys } : { not: null },
     supplierVariantId: { not: null },
-    // Our warehouse rows (whs:<gtin>) exist for the Galaxus feed only: never a Shopify product.
-    NOT: { supplierVariantId: { startsWith: "whs:" } },
+    // Our warehouse rows (whs:<gtin>) and the supplier lots (the:…) exist for the Galaxus feed only: never a Shopify product.
+    NOT: { OR: [{ supplierVariantId: { startsWith: "whs:" } }, { supplierVariantId: { startsWith: "the:" } }] },
   };
   if (supplierKey) {
     where.OR = [

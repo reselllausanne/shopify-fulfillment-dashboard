@@ -59,9 +59,9 @@ describe("single staff menu", () => {
   });
 
   it("gives Admin the open orders, the SAV questions, the purchases and the warehouse settings", () => {
-    expect(groupHrefs("admin")).toEqual(["/admin", "/admin/commandes", "/sav/demandes", "/sav/decisions", "/admin/achats", "/aubonne/scanner", "/admin/fournisseurs", "/admin/releve-prix", "/admin/prix-stock", "/admin/prix-stock?vue=ventes", "/admin/ads-analytics", "/warehouse/stations", "/warehouse/partners", "/warehouse/partners/accounts", "/warehouse/partners/applications"]);
+    expect(groupHrefs("admin")).toEqual(["/admin", "/admin/commandes", "/sav/demandes", "/sav/decisions", "/admin/achats", "/aubonne/scanner", "/admin/fournisseurs", "/admin/fournisseur-test", "/admin/releve-prix", "/admin/prix-stock", "/admin/prix-stock?vue=ventes", "/admin/ads-analytics", "/warehouse/stations", "/warehouse/partners", "/warehouse/partners/accounts", "/warehouse/partners/applications"]);
     // Module off: the warehouse settings go away, the purchases stay.
-    expect(groupHrefs("admin", false)).toEqual(["/admin", "/admin/commandes", "/sav/demandes", "/sav/decisions", "/admin/achats", "/aubonne/scanner", "/admin/fournisseurs", "/admin/releve-prix", "/admin/prix-stock", "/admin/prix-stock?vue=ventes", "/admin/ads-analytics"]);
+    expect(groupHrefs("admin", false)).toEqual(["/admin", "/admin/commandes", "/sav/demandes", "/sav/decisions", "/admin/achats", "/aubonne/scanner", "/admin/fournisseurs", "/admin/fournisseur-test", "/admin/releve-prix", "/admin/prix-stock", "/admin/prix-stock?vue=ventes", "/admin/ads-analytics"]);
   });
 
   it("keeps every older page in Legacy, nothing in the views", () => {
@@ -79,7 +79,7 @@ describe("single staff menu", () => {
       expect(views, href).not.toContain(href);
     }
     // Purchases and shop prices belong to Admin, never to Legacy (Théo, 2026-12-11).
-    for (const href of ["/admin/achats", "/admin/fournisseurs", "/admin/releve-prix", "/admin/prix-stock"]) {
+    for (const href of ["/admin/achats", "/admin/fournisseurs", "/admin/fournisseur-test", "/admin/releve-prix", "/admin/prix-stock"]) {
       expect(legacy, href).not.toContain(href);
       expect(groupHrefs("admin"), href).toContain(href);
     }
