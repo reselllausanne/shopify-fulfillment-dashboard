@@ -233,7 +233,7 @@ async function main() {
     await tx.$executeRaw`
       UPDATE "WarehouseShopifyListing" SET "variantId" = NULL, "productId" = NULL, "inventoryItemId" = NULL, "resolveError" = NULL, "resolvedAt" = NULL,
         "qty" = NULL, "priceChf" = NULL, "owner" = NULL, "delivery48h" = false, "updatedAt" = ${now}
-      WHERE "variantId" = ANY(${moved}::text[]) AND "gtinKey" = ANY(${[...codes].map(bare)}::text[])`;
+      WHERE "variantId" = ANY(${moved}::text[]) AND "gtinKey" = ANY(${[...codes.keys()]}::text[])`;
   }, { timeout: 180_000, maxWait: 30_000 });
   console.log("database written");
 
