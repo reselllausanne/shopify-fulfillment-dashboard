@@ -344,8 +344,9 @@ function heightAtAge(age: number, months: boolean): number | null {
 }
 
 /**
- * Children's clothes: Galaxus lists them by body height (« 104 », « 122/128 »), the shops send ages. In the brands
- * Galaxus accepts, 90 % of the sizes in cm were cleared between 26 and 28.12.2026 against 13 % of the ages.
+ * Children's clothes: Galaxus shows them by body height only, the shops send ages. Checked on galaxus.ch 28.12.2026:
+ * Name it « 122, 128 » / « 134, 140 » / « 146, 152 », Kappa 116 / 128 / 152 / 164, Joma 140 / 152: the scale below.
+ * The error report does not prove that ages are refused: some brands pass with them, more slowly.
  * "8YEARS" → "128CM", "9-10YEARS" → "134-140CM", "12-18MONTHS" → "80-86CM", "XS(122-128)" → "122-128CM".
  * Null when the value is not a child's size; ages over 16 are adult sizes and stay as they are.
  */
