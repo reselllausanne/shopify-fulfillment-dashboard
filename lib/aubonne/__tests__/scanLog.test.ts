@@ -20,8 +20,10 @@ describe("scan log", () => {
     expect((await readPhoto(id))?.toString()).toBe("x");
     expect(await readPhoto("../../etc/passwd")).toBeNull();
     await appendScan({ id, at: "a", items: [item(55)], error: null });
-    await appendScan({ id, at: "b", items: [item(45)], error: null });
+    await appendScan({ id: "second", at: "b", items: [item(45)], error: null });
     const csv = scansCsv(await readScans()).split("\n");
+    await appendScan({ id: "second", at: "b", items: [item(45)], error: null });
+    expect(await readScans()).toHaveLength(2);
     expect(csv).toHaveLength(2);
     expect(csv[1]).toBe('b;HF7052-010;"AIR MAX; GS";45;130;INCONNU;38:LOW;;38=1 39=2');
   });

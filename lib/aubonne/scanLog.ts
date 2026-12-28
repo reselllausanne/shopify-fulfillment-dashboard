@@ -14,7 +14,8 @@ export type ShelfSize = { gtin: string; sizeEu: string | null; level: string | n
 export type ScanEntry = {
   id: string;
   at: string;
-  items: Array<PhotoItem & { retailChf: number | null; shelf: ShelfSize[] }>;
+  /** `pending`: kept, still being looked up. */
+  items: Array<PhotoItem & { retailChf: number | null; shelf: ShelfSize[]; pending?: boolean }>;
   error: string | null;
 };
 
@@ -37,16 +38,20 @@ export async function appendScan(entry: ScanEntry): Promise<void> {
   await appendFile(path.join(DIR(), "scans.jsonl"), `${JSON.stringify(entry)}\n`);
 }
 
-/** Oldest first. A torn line is skipped. */
+/** Oldest first; a scan written again (completed in the background) replaces itself. A torn line is skipped. */
 export async function readScans(): Promise<ScanEntry[]> {
   const text = await readFile(path.join(DIR(), "scans.jsonl"), "utf8").catch(() => "");
-  return text.split("\n").flatMap((line) => {
+  const byId = new Map<string, ScanEntry>();
+  for (const line of text.split("\n")) {
     try {
-      return line ? [JSON.parse(line) as ScanEntry] : [];
+      if (!line) continue;
+      const entry = JSON.parse(line) as ScanEntry;
+      byId.set(entry.id, entry);
     } catch {
-      return [];
+      /* torn line */
     }
-  });
+  }
+  return [...byId.values()];
 }
 
 const cell = (v: unknown) => {
