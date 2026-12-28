@@ -617,15 +617,29 @@ export const shopifyPlaceOrderClicks = new Map<string, number>();
 const PLACE_ORDER_NAME =
   /Passer la commande|Passer commande|Place Order|Pay now|Payer maintenant|Payer|Submit order|Confirm order|Commander/i;
 
-/** Pay button. "Passer la commande" is not matched by "Passer commande". Never Confirm Offer. */
-async function clickPlaceOrder(page: Page, opts?: { dry?: boolean }): Promise<boolean> {
+/**
+ * Pay button. "Passer la commande" is not matched by "Passer commande". Never Confirm Offer.
+ * While StockX recomputes the total it reads « Loading... Passer commande »: a click then does nothing, and the buyer
+ * waited 5 minutes for a purchase that did not exist (3 of 3, #8357 and #7653 on 2026-12-29). Not ready = not clicked.
+ */
+export async function clickPlaceOrder(page: Page, opts?: { dry?: boolean; readyMs?: number }): Promise<boolean> {
   const buttons = page.getByRole("button", { name: PLACE_ORDER_NAME });
   const n = await buttons.count().catch(() => 0);
   for (let i = 0; i < n; i += 1) {
     const btn = buttons.nth(i);
-    const label = ((await btn.innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
+    const read = async () => ((await btn.innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
+    let label = await read();
     if (/confirm offer/i.test(label)) continue;
     if (!(await btn.isVisible().catch(() => false))) continue;
+    const until = Date.now() + (opts?.dry ? 0 : opts?.readyMs ?? 20_000);
+    while (/loading|chargement/i.test(label) && Date.now() < until) {
+      await page.waitForTimeout(500);
+      label = await read();
+    }
+    if (/loading|chargement/i.test(label)) {
+      if (!opts?.dry) console.warn("[STOCKX-CHECKOUT] place order button still loading: not clicked");
+      return false;
+    }
     if (opts?.dry) return true;
     await btn.scrollIntoViewIfNeeded().catch(() => undefined);
     await btn.click({ force: true });
