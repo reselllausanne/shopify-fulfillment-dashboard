@@ -1,4 +1,5 @@
 import { isWarehouseSupplier } from "@/galaxus/exports/warehouseSupplier";
+import { isSupplierLotRow } from "@/lib/supplierLots/core";
 import {
   meetsGalaxusStockMoq,
   resolveGalaxusStockMoq,
@@ -101,6 +102,8 @@ export function shouldForceGalaxusStockZero(input: {
   if (!prefix) return true;
   // Our own warehouse: the quantity is the pairs on our shelf, never forced to zero by the supplier list.
   if (isWarehouseSupplier(input)) return false;
+  // Pairs standing at a supplier, typed on « Fournisseur test »: the quantity is a person's, not a supplier feed's.
+  if (isSupplierLotRow(input)) return false;
   return !(allow.has(prefix) || allow.has(String(input.supplierKey ?? "").trim().toLowerCase()));
 }
 

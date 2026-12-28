@@ -114,6 +114,7 @@ const ADMIN: NavGroup = {
         { label: "À acheter", href: "/admin/achats" },
         { label: "Scanner magasin", href: "/aubonne/scanner" },
         { label: "Commandes fournisseur", href: "/admin/fournisseurs" },
+        { label: "Fournisseur test", href: "/admin/fournisseur-test" },
         { label: "Prix magasin", href: "/admin/releve-prix" },
         { label: "Prix du stock", href: "/admin/prix-stock" },
       ],
