@@ -313,7 +313,7 @@ export function DataTable<T>({
         <div className="flex items-center justify-between gap-2 border-t bg-muted/30 px-4 py-2 text-xs text-muted-foreground">
           <span className="tabular-nums">
             {table.getFilteredRowModel().rows.length} ligne{table.getFilteredRowModel().rows.length > 1 ? "s" : ""}
-            {keyboard ? <span className="ml-3 hidden sm:inline">J / K pour naviguer · ↵ ouvrir · X sélectionner</span> : null}
+            {keyboard ? <span className="ml-3 hidden sm:inline">J / K pour naviguer · ↵ ouvrir{bulkActions ? " · X sélectionner" : ""}</span> : null}
           </span>
           {table.getPageCount() > 1 && (
             <div className="flex items-center gap-1">

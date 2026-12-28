@@ -183,9 +183,8 @@ export default function UnitDetailPage() {
           {actionBtn("qc-pass", "Valider le contrôle", { show: !out && u.qcState !== "PASSED", variant: "primary" })}
           {actionBtn("qc-quarantine", "Quarantaine", { show: !out && u.qcState !== "QUARANTINE" })}
           {actionBtn("qc-pending", "Remettre à contrôler", { show: !out && u.qcState !== "PENDING" })}
-          {actionBtn("sale-authorize", "Autoriser la vente", { show: isAdmin && !out && u.saleState !== "SALE_AUTHORIZED" })}
           {actionBtn("sale-block", "Bloquer la vente", { show: isAdmin && !out && u.saleState !== "BLOCKED" })}
-          {actionBtn("sale-storage", "Stockage seul", { show: isAdmin && !out && u.saleState !== "STORAGE_ONLY" })}
+          {actionBtn("sale-unblock", "Débloquer la vente", { show: isAdmin && !out && u.saleState === "BLOCKED" })}
           {actionBtn("condition", "État", { show: !out })}
           {actionBtn("relocate", u.presence === "MISSING" ? "Paire retrouvée" : "Déplacer", { show: present || u.presence === "MISSING", variant: u.presence === "MISSING" ? "primary" : "secondary" })}
           {actionBtn("item", "Corriger la variante", { show: !out })}
@@ -247,7 +246,7 @@ export default function UnitDetailPage() {
             rows={[
               ["Présence", <Chip key="p" tone={PRESENCE[u.presence]?.tone}>{PRESENCE[u.presence]?.label ?? u.presence}</Chip>],
               ["Contrôle", <Chip key="q" tone={QC[u.qcState]?.tone}>{QC[u.qcState]?.label ?? u.qcState}</Chip>],
-              ["Droit de vente", <Chip key="s" tone={SALE[u.saleState]?.tone}>{SALE[u.saleState]?.label ?? u.saleState}</Chip>],
+              ["Vente", <Chip key="s" tone={SALE[u.saleState]?.tone}>{SALE[u.saleState]?.label ?? u.saleState}</Chip>],
               ["État de la paire", CONDITION_LABELS[u.condition] ?? u.condition],
               ["Boîte", BOX_LABELS[u.boxCondition] ?? u.boxCondition],
               ["Précision", u.conditionNote ?? "—"],

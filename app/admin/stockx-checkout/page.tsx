@@ -101,10 +101,10 @@ export default function StockxCheckoutPage() {
   const [lastConfirm, setLastConfirm] = useState<LastConfirm | null>(null);
   const [lastAutoBatch, setLastAutoBatch] = useState<LastAutoBatch | null>(null);
   const [queue, setQueue] = useState<QueuePlan | null>(null);
-  const [busy, setBusy] = useState<"preview" | "confirm" | "auto" | "shopify-batch" | null>(
-    null
-  );
+  const [busy, setBusy] = useState<"preview" | "confirm" | "auto" | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  /** Why nothing can be paid by hand right now (the automatic buyer is running, halted…); null = allowed. */
+  const [payBlocked, setPayBlocked] = useState<string | null>(null);
   const [showScreen, setShowScreen] = useState(false);
   const [autoDryRun, setAutoDryRun] = useState(true);
 
@@ -121,6 +121,7 @@ export default function StockxCheckoutPage() {
         setLastConfirm(data.lastConfirm ?? null);
         setLastAutoBatch(data.lastAutoBatch ?? null);
         setQueue(data.queue ?? null);
+        setPayBlocked(data.payBlocked ?? null);
         if (data.preview?.totalChf != null) setConfirmTotal(String(data.preview.totalChf));
       }
     } catch {
@@ -207,41 +208,6 @@ export default function StockxCheckoutPage() {
     }
   };
 
-  const runShopifyBatchBuy = async () => {
-    const confirmMsg = autoDryRun
-      ? "DRY-RUN shopify-batch-buy: sticky-first STANDARD cohort (13), no Place Order?"
-      : "LIVE shopify-batch-buy: Place Order on easy STANDARD path for planned 13. Continue?";
-    if (!window.confirm(confirmMsg)) return;
-    setBusy("shopify-batch");
-    setMessage(null);
-    setShowScreen(true);
-    try {
-      const res = await fetch("/api/admin/stockx-checkout", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          action: "shopify_batch_buy",
-          dryRun: autoDryRun,
-          confirmLive: !autoDryRun,
-        }),
-      });
-      const data = await res.json();
-      if (!data?.ok) {
-        setMessage(data?.error || "Shopify batch buy failed");
-      } else {
-        const s = data.summary;
-        setMessage(
-          `Shopify batch ${s.dryRun ? "dry-run" : "LIVE"} — bought ${s.bought}, aborted ${s.aborted}, skipped ${s.skipped}, needs_human ${s.needsHuman}`
-        );
-      }
-      await load();
-    } catch (e: any) {
-      setMessage(e?.message || "Network error");
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const runAutoBatch = async () => {
     const cohortHint = queue?.orderNamesIfRunNow?.length
       ? `\nQueue: ${queue.cohortSellDateKey} → ${queue.orderNamesIfRunNow.join(", ")}`
@@ -319,13 +285,14 @@ export default function StockxCheckoutPage() {
     Boolean(preview?.payButton) &&
     Boolean(preview?.withinCap) &&
     preview?.totalChf != null &&
+    payBlocked == null &&
     busy == null;
 
   return (
     <div className="min-h-screen bg-gray-50 p-4">
       <div className="mx-auto w-full max-w-3xl space-y-4">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">StockX checkout</h1>
+          <h1 className="text-2xl font-bold text-gray-900">Achat StockX à la main</h1>
           <p className="mt-1 text-sm text-gray-600">
             Preview → Passer commande (no pay). Confirm retypes total. Cap{" "}
             {preview?.maxAllInChf ?? 250} CHF. Lane from Shopify Express — never buy StockX
@@ -333,6 +300,12 @@ export default function StockxCheckoutPage() {
             + email needs_human only.
           </p>
         </div>
+
+        {payBlocked && (
+          <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            Paiement à la main impossible pour l&apos;instant : {payBlocked} L&apos;aperçu et l&apos;essai sans paiement marchent.
+          </div>
+        )}
 
         {queue && (
           <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-4 space-y-2 text-sm">
@@ -401,7 +374,7 @@ export default function StockxCheckoutPage() {
               className={`rounded px-4 py-2 text-sm text-white disabled:opacity-50 ${
                 autoDryRun ? "bg-slate-700" : "bg-indigo-800"
               }`}
-              disabled={busy != null}
+              disabled={busy != null || (!autoDryRun && payBlocked != null)}
               onClick={() => void runAutoBatch()}
             >
               {busy === "auto"
@@ -409,20 +382,6 @@ export default function StockxCheckoutPage() {
                 : autoDryRun
                   ? "Auto dry-run (queue)"
                   : "Auto LIVE queue + email rest"}
-            </button>
-            <button
-              className={`rounded px-4 py-2 text-sm text-white disabled:opacity-50 ${
-                autoDryRun ? "bg-teal-800" : "bg-rose-800"
-              }`}
-              disabled={busy != null}
-              onClick={() => void runShopifyBatchBuy()}
-              title="Sticky-first STANDARD batch (max 2 rotates), shared session"
-            >
-              {busy === "shopify-batch"
-                ? "Shopify batch…"
-                : autoDryRun
-                  ? "Shopify batch dry-run"
-                  : "Shopify batch LIVE"}
             </button>
             <button
               className="rounded border px-4 py-2 text-sm"

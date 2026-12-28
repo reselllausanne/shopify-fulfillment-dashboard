@@ -125,7 +125,10 @@ export async function listOwnPrices(
     p AS (
       SELECT u."itemId", min(v."publicPrice")::float8 AS "partnerPrice"
       FROM "WarehouseUnit" u JOIN "WarehouseUnitPrice" v ON v."unitId" = u."id" AND v."status" = 'VALIDATED' AND v."publicPrice" > 0
-      WHERE u."ownerKind" = 'PARTNER' AND u."presence" = 'PRESENT' AND u."saleState" = 'SALE_AUTHORIZED'
+      JOIN "Partner" pa ON pa."id" = u."ownerPartnerId" AND pa."active"
+      WHERE u."ownerKind" = 'PARTNER' AND u."presence" = 'PRESENT' AND u."qcState" = 'PASSED' AND u."saleState" <> 'BLOCKED' AND v."itemId" = u."itemId"
+        AND EXISTS (SELECT 1 FROM "WarehouseDepositAgreement" ag WHERE ag."partnerId" = u."ownerPartnerId" AND ag."status" = 'ACTIVE')
+        AND NOT EXISTS (SELECT 1 FROM "WarehouseSaleAllocation" sa WHERE sa."unitId" = u."id" AND sa."status" = 'ACTIVE')
       GROUP BY u."itemId")
     SELECT g."itemId", i."gtin", i."name" AS "itemName", i."brand" AS "itemBrand", i."styleCode" AS "itemStyleCode", CASE WHEN coalesce(i."sizeEu", '') <> '' AND (i."sizeLabel" ILIKE 'US%' OR i."sizeLabel" ILIKE 'UK%')
            THEN 'EU ' || i."sizeEu" || ' (' || i."sizeLabel" || ')' ELSE i."sizeLabel" END AS "itemSizeLabel",

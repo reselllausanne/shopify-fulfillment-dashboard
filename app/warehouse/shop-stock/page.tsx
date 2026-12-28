@@ -31,11 +31,9 @@ const n = (v: number) => v.toLocaleString("fr-CH");
 function pairDetail(c: PairCounts): string {
   const own = c.authorizedOwn + c.storageOnlyOwn;
   const partner = c.authorizedPartner + c.storageOnlyPartner;
-  const authorized = c.authorizedOwn + c.authorizedPartner;
   const parts: string[] = [];
   if (own > 0) parts.push(`${own} à nous`);
   if (partner > 0) parts.push(`${partner} de ${partner > 1 ? "déposants" : "déposant"}`);
-  if (authorized > 0) parts.push(`${authorized} avec droit de vente`);
   if (c.held > 0) parts.push(plural(c.held, "retenue", "retenues"));
   if (c.reserved > 0) parts.push(plural(c.reserved, "réservée", "réservées"));
   return parts.join(" · ");
@@ -43,7 +41,7 @@ function pairDetail(c: PairCounts): string {
 
 function csvOf(rows: StockGapRow[]): string {
   const cell = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const head = ["Situation", "Article", "Pointure", "Code-barres", "Référence boutique", "Comptées à l'entrepôt", "À nous", "De déposants", "Avec droit de vente", "Retenues", "Réservées", "Affichées par la boutique", "Lieux boutique", "Écart"];
+  const head = ["Situation", "Article", "Pointure", "Code-barres", "Référence boutique", "Comptées à l'entrepôt", "À nous", "De déposants", "Retenues", "Réservées", "Affichées par la boutique", "Lieux boutique", "Écart"];
   const lines = rows.map((r) =>
     [
       KIND[r.kind].label,
@@ -54,7 +52,6 @@ function csvOf(rows: StockGapRow[]): string {
       r.counted,
       r.warehouse.authorizedOwn + r.warehouse.storageOnlyOwn,
       r.warehouse.authorizedPartner + r.warehouse.storageOnlyPartner,
-      r.warehouse.authorizedOwn + r.warehouse.authorizedPartner,
       r.warehouse.held,
       r.warehouse.reserved,
       r.shop.total,
@@ -134,10 +131,9 @@ function ShopStockBoard() {
         <Notice tone="amber" className="mb-4">
           {d.reason}
         </Notice>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
           <KpiTile label="Paires contrôlées sur place" value={n(d.onSite.all)} href="/warehouse/stock" />
           <KpiTile label="Dont à nous" value={n(d.onSite.own)} />
-          <KpiTile label="Avec droit de vente" value={n(d.onSite.authorized)} />
           <KpiTile label="Retenues ou réservées" value={n(d.onSite.held + d.onSite.reserved)} />
         </div>
       </div>
@@ -157,12 +153,6 @@ function ShopStockBoard() {
     <div>
       {header}
 
-      {t.onSite.authorized === 0 && t.onSite.all > 0 ? (
-        <Notice tone="amber" className="mb-4">
-          Aucune paire n&apos;a le droit de vente à l&apos;entrepôt : les {n(t.onSite.all)} paires contrôlées sont en « stockage seul » ({n(t.onSite.own)} à nous, {n(t.onSite.all - t.onSite.own)} de déposants).
-          Tant que ce droit n&apos;est pas donné, publier le stock de l&apos;entrepôt vers la boutique ne mettrait rien en vente.
-        </Notice>
-      ) : null}
       {stale ? (
         <Notice tone="red" className="mb-4">
           Le stock de la boutique n&apos;a pas été relu depuis le {fmtDateTime(d.seenAt)} : les écarts ci-dessous peuvent être dépassés.
@@ -181,7 +171,6 @@ function ShopStockBoard() {
             options={[
               { value: "ALL", label: `Toutes (${n(t.onSite.all)})` },
               { value: "OWN", label: `Les nôtres (${n(t.onSite.own)})` },
-              { value: "AUTHORIZED", label: `Avec droit de vente (${n(t.onSite.authorized)})` },
             ]}
           />
         </div>

@@ -6,19 +6,6 @@ import {
   isGalaxusShipmentDispatchConfirmed,
 } from "@/galaxus/orders/shipmentDispatch";
 
-type PreviewItem = {
-  supplierVariantId: string;
-  supplierSku: string;
-  price: number | null;
-  stock: number | null;
-  sizeRaw: string | null;
-  productName: string;
-  brand: string;
-  sizeUs: string;
-  sizeEu: string | null;
-  barcode: string | null;
-};
-
 type SupplierVariant = {
   supplierVariantId: string;
   supplierSku: string;
@@ -282,8 +269,6 @@ type OrderDetail = {
 };
 
 export function GalaxusWarehouseDashboard() {
-  const [preview, setPreview] = useState<PreviewItem[]>([]);
-  const [previewTotal, setPreviewTotal] = useState<number | null>(null);
   const [dbItems, setDbItems] = useState<SupplierVariant[]>([]);
   const [dbNextOffset, setDbNextOffset] = useState<number | null>(null);
   const [dbSupplierKey, setDbSupplierKey] = useState<string>("");
@@ -1936,7 +1921,6 @@ export function GalaxusWarehouseDashboard() {
           <div className="rounded border bg-gray-50 p-3 space-y-3">
             <div className="flex items-center justify-between">
               <div className="text-sm font-medium">Operations</div>
-              <div className="text-xs text-gray-500">Auto-feed sending: OFF</div>
             </div>
             <div className="rounded border bg-white p-2 text-xs text-gray-600 space-y-1">
               <div>Schedules are optional; run jobs manually below. Last run times:</div>
@@ -2094,13 +2078,6 @@ export function GalaxusWarehouseDashboard() {
                   disabled={opsBusy !== null}
                 >
                   {opsBusy === "ops-stx-refresh-full" ? "Running…" : "Full STX catalog sync"}
-                </button>
-                <button
-                  className="px-3 py-2 rounded bg-gray-900 text-white disabled:opacity-50"
-                  onClick={() => runOpsAction("edi-in")}
-                  disabled={opsBusy !== null}
-                >
-                  {opsBusy === "ops-edi-in" ? "Polling…" : "Poll EDI IN now"}
                 </button>
                 <button
                   className="px-3 py-2 rounded bg-violet-600 text-white disabled:opacity-50"
@@ -2499,47 +2476,6 @@ export function GalaxusWarehouseDashboard() {
       <details className="border rounded bg-white p-4">
         <summary className="cursor-pointer text-sm font-medium">Data tables</summary>
         <div className="mt-4 space-y-6">
-          <div className="space-y-2">
-            <div className="text-sm font-medium">
-              Supplier Preview {previewTotal !== null ? `(${preview.length} of ${previewTotal})` : ""}
-            </div>
-            <div className="overflow-auto border rounded">
-              <table className="min-w-full text-sm">
-                <thead className="bg-gray-50">
-                  <tr>
-                    <th className="px-2 py-1 text-left">Variant ID</th>
-                    <th className="px-2 py-1 text-left">SKU</th>
-                    <th className="px-2 py-1 text-left">Product</th>
-                    <th className="px-2 py-1 text-left">Size</th>
-                    <th className="px-2 py-1 text-left">GTIN</th>
-                    <th className="px-2 py-1 text-right">Price</th>
-                    <th className="px-2 py-1 text-right">Stock</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {preview.map((item) => (
-                    <tr key={item.supplierVariantId} className="border-t">
-                      <td className="px-2 py-1">{item.supplierVariantId}</td>
-                      <td className="px-2 py-1">{item.supplierSku}</td>
-                      <td className="px-2 py-1">{item.productName}</td>
-                      <td className="px-2 py-1">{item.sizeEu ?? item.sizeUs}</td>
-                      <td className="px-2 py-1">{item.barcode ?? ""}</td>
-                      <td className="px-2 py-1 text-right">{item.price ?? ""}</td>
-                      <td className="px-2 py-1 text-right">{item.stock ?? ""}</td>
-                    </tr>
-                  ))}
-                  {preview.length === 0 && (
-                    <tr>
-                      <td className="px-2 py-3 text-gray-500" colSpan={7}>
-                        No preview loaded.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="text-sm font-medium">DB Variants</div>

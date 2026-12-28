@@ -76,13 +76,12 @@ export const TASK_TYPE: Record<TaskType, Term & { group: "achats" | "logistique"
  */
 export const AUTO_TASK_TYPES: TaskType[] = ["to_buy"];
 
-export const TASK_ACTION_LABEL: Record<"release" | "accept_cap" | "hold" | "to_sav" | "link_manual" | "delay_mail", string> = {
+export const TASK_ACTION_LABEL: Record<"release" | "accept_cap" | "hold" | "open_sav" | "link_manual", string> = {
   release: "Relancer l'achat",
   accept_cap: "Accepter un plafond",
   hold: "Mettre en attente",
-  to_sav: "Passer à la SAV",
-  link_manual: "Lier un achat manuel",
-  delay_mail: "Mail client (retard)",
+  open_sav: "Ouvrir la fiche SAV de la commande",
+  link_manual: "Saisir un achat fait à la main",
 };
 
 export const SEVERITY: Record<Severity, { label: string; tone: BadgeTone; rank: number }> = {
@@ -168,11 +167,3 @@ export const CANCEL_STATE: Record<CancelRequestState, { label: string; tone: Bad
   done: { label: "Annulée", tone: "success" },
   refused: { label: "Refusée", tone: "neutral" },
 };
-
-export const RESOLUTION_CODES = [
-  { value: "bought", label: "Acheté / lié" },
-  { value: "warehouse", label: "Servi depuis le stock entrepôt" },
-  { value: "cancel_refund", label: "Annulé et remboursé" },
-  { value: "alternative", label: "Alternative acceptée par le client" },
-  { value: "not_an_issue", label: "Pas un problème" },
-] as const;

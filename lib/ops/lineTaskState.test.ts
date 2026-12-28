@@ -118,7 +118,7 @@ describe("decideLine", () => {
     );
     expect(refused.task?.reason).toBe("rebuy_window");
     expect(refused.task?.severity).toBe("urgent");
-    expect(refused.task?.suggestedAction).toBe("Passer à la SAV");
+    expect(refused.task?.suggestedAction).toBe("Voir avec le client");
     const tooExp = decideLine(facts({ link, rebuyVerdict: verdict({ status: "too_expensive", reason: "rebuy_too_expensive", source: "rebuy_sweep" }) }), NOW);
     expect(tooExp.task?.explanation).toContain("188 CHF");
     expect(tooExp.task?.actions).toContain("release");

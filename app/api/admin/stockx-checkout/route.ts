@@ -4,12 +4,11 @@ import { dryRunPlan, getBuyLagDays } from "@/lib/stockxAutoCheckout/queue";
 import { runStockxAutoEasyAndEmailRest } from "@/lib/stockxAutoCheckout/runAutoBatch";
 import {
   runShopifyBatchBuy,
-  SHOPIFY_STANDARD_BATCH_13,
   type ShopifyBatchBuyItem,
 } from "@/lib/stockxAutoCheckout/shopifyBatchBuy";
 import { runShopifyExpressDailyBuy } from "@/lib/stockxAutoCheckout/shopifyExpressDailyBuy";
 import { recordExternalSpend, recordExternalSpendFromItems } from "@/lib/stockxBuyer/externalSpend";
-import { liveBuyGuard } from "@/lib/stockxBuyer/liveBuyGuard";
+import { liveBuyGuard, type LiveBuyGuardCode } from "@/lib/stockxBuyer/liveBuyGuard";
 import {
   confirmStockxCheckout,
   getStockxCheckoutState,
@@ -57,6 +56,15 @@ function serializeQueuePlan(plan: Awaited<ReturnType<typeof dryRunPlan>>) {
   };
 }
 
+/** The guard's reasons, in the words of the page. */
+const PAY_BLOCKED_FR: Record<LiveBuyGuardCode, string> = {
+  halted: "l'acheteur automatique est arrêté, il faut d'abord le relancer.",
+  card_alert: "la carte a été refusée, il faut d'abord la débloquer.",
+  night_halt: "l'acheteur de nuit est arrêté, il faut d'abord le relancer.",
+  spend_cap: "le plafond de dépense de l'acheteur est atteint.",
+  buyer_running: "l'acheteur automatique tourne et utilise le même compte StockX.",
+};
+
 export async function GET(req: NextRequest) {
   if (!(await requireAdminOrLocalCron(req))) {
     return NextResponse.json({ ok: false, error: "Forbidden" }, { status: 403 });
@@ -68,7 +76,10 @@ export async function GET(req: NextRequest) {
   } catch (e: any) {
     console.error("[STOCKX-CHECKOUT] queue plan failed", e?.message || e);
   }
-  return NextResponse.json({ ok: true, ...state, queue });
+  // The page greys its paying buttons with the reason, instead of refusing after the click.
+  const guard = await liveBuyGuard().catch(() => null);
+  const payBlocked = guard && !guard.allowed ? PAY_BLOCKED_FR[guard.code] ?? guard.message : null;
+  return NextResponse.json({ ok: true, ...state, queue, payBlocked });
 }
 
 export async function POST(req: NextRequest) {
@@ -196,7 +207,8 @@ export async function POST(req: NextRequest) {
         body.go === "true";
       // Default dry-run unless confirmLive/go — never surprise Place Order.
       const dryRun = !confirmLive;
-      let items: ShopifyBatchBuyItem[] = SHOPIFY_STANDARD_BATCH_13;
+      // No default list: the old one held 13 orders of October.
+      let items: ShopifyBatchBuyItem[] = [];
       if (Array.isArray(body.items) && body.items.length) {
         items = body.items.map((raw) => {
           const r = raw as Record<string, unknown>;
@@ -207,10 +219,8 @@ export async function POST(req: NextRequest) {
             lineItemId: r.lineItemId != null ? String(r.lineItemId) : null,
           };
         });
-      } else if (Array.isArray(body.orderNames) && body.orderNames.length) {
-        const want = new Set(body.orderNames.map((n) => String(n).replace(/^#?/, "#")));
-        items = SHOPIFY_STANDARD_BATCH_13.filter((i) => want.has(i.orderName));
       }
+      if (!items.length) return NextResponse.json({ ok: false, error: "items required" }, { status: 400 });
       if (!dryRun) {
         const blocked = await guardLive();
         if (blocked) return blocked;

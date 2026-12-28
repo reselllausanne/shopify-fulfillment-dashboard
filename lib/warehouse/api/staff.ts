@@ -95,7 +95,6 @@ async function listWarehousePartners(c: StaffCall) {
   return c.db.$queryRaw<any[]>(Prisma.sql`
     SELECT p."id", p."key", p."name", p."active",
            coalesce(u."held", 0)::int AS "unitsHeld",
-           coalesce(u."saleAuthorized", 0)::int AS "unitsSaleAuthorized",
            coalesce(u."priced", 0)::int AS "unitsPriced",
            coalesce(u."proposed", 0)::int AS "pricesToValidate",
            coalesce(r."open", 0)::int AS "openRequests",
@@ -106,7 +105,6 @@ async function listWarehousePartners(c: StaffCall) {
     LEFT JOIN "WarehouseDepositorCode" dc ON dc."partnerId" = p."id"
     LEFT JOIN LATERAL (
       SELECT count(*) FILTER (WHERE wu."presence" <> 'OUT') AS "held",
-             count(*) FILTER (WHERE wu."presence" <> 'OUT' AND wu."saleState" = 'SALE_AUTHORIZED') AS "saleAuthorized",
              count(*) FILTER (WHERE wu."presence" <> 'OUT' AND EXISTS (
                SELECT 1 FROM "WarehouseUnitPrice" pr WHERE pr."unitId" = wu."id" AND pr."status" = 'VALIDATED')) AS "priced",
              count(*) FILTER (WHERE wu."presence" <> 'OUT' AND EXISTS (

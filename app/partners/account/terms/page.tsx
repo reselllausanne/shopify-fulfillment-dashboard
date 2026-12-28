@@ -14,20 +14,12 @@ import { formatDate, formatMoney } from "../../_lib/format";
 import { usePartnerPortal } from "../../_lib/portal";
 import { useApi } from "../../_lib/useApi";
 
-const BASIS: Record<string, string> = {
-  PUBLIC_PRICE: "Prix public",
-  SELLER_NET: "Net vendeur",
-  UNCONFIRMED: "À confirmer",
-};
-
 const FREQUENCY: Record<string, string> = { WEEKLY: "Chaque semaine", BIWEEKLY: "Toutes les deux semaines", MONTHLY: "Chaque mois" };
 
 const percent = (rate: string | null): string | null => (rate === null ? null : `${(Number(rate) * 100).toLocaleString("fr-CH", { maximumFractionDigits: 2 })} %`);
 
 function rowsOf(a: AgreementSummary): [string, string][] {
   const rows: [string, string][] = [["Version", String(a.version)]];
-  rows.push(["Prix", a.pricingMode === "STOCKX_BUYNOW_FACTOR" ? `StockX × ${a.pricingFactor ?? "?"}` : "Saisis par vous"]);
-  rows.push(["Le prix s'entend", BASIS[a.pricingBasisIs] ?? a.pricingBasisIs]);
   // No commission in the agreement = the default of 10 % applies (the same rule as the settlement).
   rows.push(["Commission", percent(a.commissionRate) ?? "10 % (défaut)"]);
   const fee = formatMoney(a.fixedFee, a.currency);

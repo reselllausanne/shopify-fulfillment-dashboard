@@ -243,7 +243,8 @@ export type ItemAggregate = {
   toPutAway: number;
   qcPending: number;
   quarantine: number;
-  saleAuthorized: number;
+  /** Pairs that really are for sale: on site, checked, not blocked, not reserved, and priced when they are a depositor's. */
+  sellable: number;
   missing: number;
 };
 
@@ -266,7 +267,13 @@ export async function aggregateUnitsByItem(
            count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" IN ('RECEIVING', 'CART'))::int AS "toPutAway",
            count(*) FILTER (WHERE u."qcState" = 'PENDING')::int AS "qcPending",
            count(*) FILTER (WHERE u."qcState" = 'QUARANTINE')::int AS "quarantine",
-           count(*) FILTER (WHERE u."saleState" = 'SALE_AUTHORIZED' AND u."qcState" = 'PASSED' AND u."presence" = 'PRESENT')::int AS "saleAuthorized",
+           -- Same rule as pairChoice.pairSaleBlocker: only « bloquée » keeps a pair out, a depositor's pair needs its price.
+           count(*) FILTER (WHERE u."presence" = 'PRESENT' AND u."qcState" = 'PASSED' AND u."saleState" <> 'BLOCKED'
+             AND NOT EXISTS (SELECT 1 FROM "WarehouseSaleAllocation" sa WHERE sa."unitId" = u."id" AND sa."status" = 'ACTIVE')
+             AND (u."ownerKind" = 'OWN' OR (u."ownerKind" = 'PARTNER' AND p."active"
+               AND EXISTS (SELECT 1 FROM "WarehouseDepositAgreement" ag WHERE ag."partnerId" = u."ownerPartnerId" AND ag."status" = 'ACTIVE')
+               AND EXISTS (SELECT 1 FROM "WarehouseUnitPrice" pr WHERE pr."unitId" = u."id" AND pr."itemId" = u."itemId" AND pr."status" = 'VALIDATED' AND pr."publicPrice" > 0)
+             )))::int AS "sellable",
            count(*) FILTER (WHERE u."presence" = 'MISSING')::int AS "missing"
     FROM "WarehouseUnit" u
     JOIN "WarehouseItem" i ON i."id" = u."itemId"
