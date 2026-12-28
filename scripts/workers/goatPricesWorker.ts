@@ -7,7 +7,7 @@
  *   2. asks: new links, then every size on sale from GOAT once a day when the lists are complete, the rest every
  *      third day;
  *   3. live: once a day, GOAT itself for the models we really sell (GOAT_LIVE_PER_DAY);
- *   4. a product whose GOAT asks moved is repriced at once (a pair gone or dearer first). StockX moves are applied by
+ *   4. a product whose GOAT asks moved is repriced at the next tick. StockX moves are applied by
  *      worker-pckt-changes, which knows the GOAT offers too.
  *
  * Stops itself under GOAT_MIN_CREDITS: StockX comes first. An ask not read for 36 h is no offer any more.
@@ -43,6 +43,11 @@ type Checkpoint = {
   dailyDone: string | null;
   idleDone: string | null;
   liveDone: string | null;
+  /**
+   * Products whose asks have moved, repriced at the next tick and not at once: a StockX read that started before the new
+   * asks were stored knows nothing of them, and would write over the GOAT price (15 sizes of 2,736 on 2026-12-28).
+   */
+  moved: string[];
   lastOkAt: string | null;
   lastError: string | null;
   creditsRemaining: number | null;
@@ -51,7 +56,7 @@ type Checkpoint = {
 
 function load(): Checkpoint {
   const base: Checkpoint = {
-    linkCursor: "", nextPassAt: null, soldLinkedDay: null, dailyDone: null, idleDone: null, liveDone: null, lastOkAt: null, lastError: null, creditsRemaining: null,
+    linkCursor: "", nextPassAt: null, soldLinkedDay: null, dailyDone: null, idleDone: null, liveDone: null, moved: [], lastOkAt: null, lastError: null, creditsRemaining: null,
     stats: { linked: 0, notFound: 0, other: 0, asksRead: 0, live: 0, repriced: 0 },
   };
   try {
@@ -115,27 +120,41 @@ const soldLinked = (limit: number) =>
     limit
   );
 
-async function reprice(ids: string[], cp: Checkpoint): Promise<void> {
-  if (!ids.length) return;
-  const r = await ingestPcktPricesForProducts(ids);
-  cp.stats.repriced += r.updated + r.fullFetched;
+/** The products noted by earlier ticks. What a stop leaves over is kept for the next start. */
+async function repriceMoved(cp: Checkpoint): Promise<number> {
+  const before = cp.stats.repriced;
+  while (cp.moved.length && !stopping) {
+    const ids = cp.moved.slice(0, 200);
+    const r = await ingestPcktPricesForProducts(ids);
+    cp.stats.repriced += r.updated + r.fullFetched;
+    if (r.errors.length) console.warn("[WORKER][GOAT] repricing errors", r.errors.length, r.errors[0]);
+    cp.moved = cp.moved.slice(ids.length);
+    save(cp);
+  }
   flushStxRefreshMarketplaceFeedPush();
-  if (r.errors.length) console.warn("[WORKER][GOAT] repricing errors", r.errors.length, r.errors[0]);
+  return cp.stats.repriced - before;
 }
 
-async function readAsks(products: LinkedProduct[], cp: Checkpoint): Promise<{ read: number; failed: number; repriced: number }> {
+function noteMoved(ids: string[], cp: Checkpoint): void {
+  if (!ids.length) return;
+  cp.moved = [...new Set([...cp.moved, ...ids])];
+  save(cp);
+}
+
+async function readAsks(products: LinkedProduct[], cp: Checkpoint): Promise<{ read: number; failed: number; moved: number }> {
   const parts: LinkedProduct[][] = [];
   for (let i = 0; i < products.length; i += 20) parts.push(products.slice(i, i + 20));
   let read = 0;
   let failed = 0;
-  const moved: string[] = [];
+  let moved = 0;
   await mapPool(parts, 3, async (part) => {
     if (stopping) return;
     try {
       const r = await refreshGoatAsks(part);
       read += r.read;
       failed += r.failed.length;
-      moved.push(...r.reprice);
+      moved += r.reprice.length;
+      noteMoved(r.reprice, cp);
     } catch (err) {
       if (err instanceof PcktCreditsExhaustedError) throw err;
       failed += part.length;
@@ -143,8 +162,7 @@ async function readAsks(products: LinkedProduct[], cp: Checkpoint): Promise<{ re
     }
   });
   cp.stats.asksRead += read;
-  await reprice(moved, cp);
-  return { read, failed, repriced: moved.length };
+  return { read, failed, moved };
 }
 
 async function link(products: StyleProduct[], cp: Checkpoint): Promise<void> {
@@ -161,6 +179,9 @@ async function tick(cp: Checkpoint): Promise<void> {
   const today = now.toISOString().slice(0, 10);
   const ready = lastListsReady(now).toISOString();
   const log: Record<string, unknown> = {};
+
+  // 0. what the last tick saw move
+  if (cp.moved.length) log.repriced = await repriceMoved(cp);
 
   // 1. links
   if (cp.soldLinkedDay !== today) {
@@ -210,8 +231,8 @@ async function tick(cp: Checkpoint): Promise<void> {
       }
     });
     cp.stats.live += ok;
-    log.live = { asked: products.length, ok, repriced: moved.length };
-    await reprice(moved, cp);
+    log.live = { asked: products.length, ok, moved: moved.length };
+    noteMoved(moved, cp);
     if (!stopping) cp.liveDone = ready;
   }
 
@@ -249,7 +270,8 @@ async function main(): Promise<void> {
       pauseMs = err instanceof PcktCreditsExhaustedError ? 1_800_000 : 300_000;
     }
     save(cp);
-    for (const until = startedAt + pauseMs; !stopping && Date.now() < until; ) await sleep(Math.min(2_000, Math.max(50, until - Date.now())));
+    // One minute at least: the StockX reads that started before the asks were stored are written by then (see `moved`).
+    for (const until = Math.max(startedAt + pauseMs, Date.now() + 60_000); !stopping && Date.now() < until; ) await sleep(Math.min(2_000, Math.max(50, until - Date.now())));
   }
   save(cp);
 }

@@ -130,8 +130,8 @@ costs at least 12 % less than every StockX lane, all costs in, or when StockX ha
   than 36 h is no offer: a stopped worker brings StockX prices back with the daily sweep. `inUse` = the sizes on sale from GOAT and what
   StockX alone would give.
 - **Worker** `worker-goat-prices` (`scripts/workers/goatPricesWorker.ts`): links `GOAT_LINK_PER_HOUR` (10 000) products an
-  hour, reads the sizes on sale once a day after 06:00 UTC and the rest every third day, and reprices at once the products
-  whose GOAT asks moved (1 % or more). StockX moves go through `worker-pckt-changes`, which applies the GOAT offers too. Waits under `GOAT_MIN_CREDITS` (40 000). About 5 000 credits a day.
+  hour, reads the sizes on sale once a day after 06:00 UTC and the rest every third day, and reprices a few minutes later the
+  products whose GOAT asks moved (1 % or more). StockX moves go through `worker-pckt-changes`, which applies the GOAT offers too. Waits under `GOAT_MIN_CREDITS` (40 000). About 5 000 credits a day.
 - **StockX alone**: code that pays StockX or prices our own pairs must not see GOAT: `fetchStockxProductByIdOrSlugRaw`,
   `stockxRowAlone`, `atStockxPrice`. Code that writes prices or stock uses `fetchListedProductRaw`.
 - `GOAT_OFFERS=0` takes GOAT out everywhere (prices go back at the next read), `GOAT_OFFER_MIN_SAVING_PCT` moves the 12 %.
