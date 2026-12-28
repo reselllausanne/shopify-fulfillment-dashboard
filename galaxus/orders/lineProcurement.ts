@@ -146,8 +146,10 @@ export function attachProcurementToLines(
     const lineId = String(line?.id ?? "");
     const lineExternalBuys = activeExternalBuysForLine(buysByLineId.get(lineId) ?? [], lineId);
     // Non-STX external buy (REI/WEL/…) — prefer over empty StockX path.
-    if (lineExternalBuys.length > 0 && !isGalaxusStxSupplierLine(line)) {
-      const supplierKey = resolveLineSupplierKey(line) ?? lineExternalBuys[0]?.supplierKey ?? "EXT";
+    // A StockX line bought on GOAT for every pair: same record. Bought in both places: the StockX reading below.
+    const allOnGoat = lineExternalBuys.length === qty && lineExternalBuys.every((b) => b.supplierKey === "GOAT");
+    if (lineExternalBuys.length > 0 && (allOnGoat || !isGalaxusStxSupplierLine(line))) {
+      const supplierKey = allOnGoat ? "GOAT" : (resolveLineSupplierKey(line) ?? lineExternalBuys[0]?.supplierKey ?? "EXT");
       const cost = sumExternalBuyCostChf(lineExternalBuys);
       const primary = lineExternalBuys[0];
       const lineLevelCover =

@@ -16,6 +16,8 @@ export type ClaimStatus =
 export type Claim = { key: string; unitId: string; orderRef: string; title: string; at: number; status: ClaimStatus; goatOrder?: string; chf?: number; reason?: string };
 
 export const REFUSED_MS = 12 * 3_600_000;
+/** The card was refused: no purchase at all for this long, then one try tells whether it was topped up. */
+export const CARD_PAUSE_MS = 3 * 3_600_000;
 /** A page left open by a crash; a purchase takes 1 to 6 minutes. */
 export const STALE_MS = 20 * 60_000;
 
@@ -81,6 +83,11 @@ export function takenByGoat(key: string): boolean {
   const c = readClaim(key);
   return c === "broken" || (c != null && c.status !== "refused");
 }
+
+/** Pure: GOAT's refusal is about the card (empty, blocked), not about the pair. */
+export const cardRefused = (reason: string | null | undefined): boolean => /insufficient funds|card (was |has been )?declined|payment.{0,40}declined/i.test(reason ?? "");
+/** Pure: the card was refused a moment ago. */
+export const cardPaused = (claims: Claim[], now: Date): boolean => claims.some((c) => c.status === "refused" && cardRefused(c.reason) && now.getTime() - c.at < CARD_PAUSE_MS);
 
 /** Pure: what today's purchases cost, those without a clear answer included. */
 export function spentToday(claims: Claim[], now: Date): number {
