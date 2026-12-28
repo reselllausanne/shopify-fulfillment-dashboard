@@ -157,7 +157,7 @@ function withoutCodes(v: PayloadVariant, foreign: (value: unknown) => boolean): 
 }
 
 /**
- * Barcode → StockX size id, for 2,434 codes StockX puts on a neighbour size (ASICS, Puma, adidas, Reebok…; owner
+ * Barcode → StockX size id, for codes StockX puts on a neighbour size (ASICS, Puma, adidas, Reebok, Hoka…; owner
  * 2026-12-27). Each size was settled by two sources that do not copy StockX: Amazon (Keepa) and a supplier, or one of
  * them plus the same shift as the proven sizes of the model. Keyed by StockX's size id because the written size moves.
  */
