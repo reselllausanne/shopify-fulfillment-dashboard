@@ -11,6 +11,7 @@ vi.mock("@/app/lib/printStationClient", () => ({
   tryStationAutoPrint: vi.fn(async () => ({ ok: false, skipped: true, reason: "qz_not_connected" })),
   qzPrintPdfOnPrinter: vi.fn(async () => ({ ok: false, error: "qz_not_connected" })),
   listQzPrinters: vi.fn(async () => []),
+  findA4Printer: vi.fn(async () => null),
   loadPrintStationConfig: vi.fn(() => ({ printerName: "", autoPrintEnabled: false, autoPrintOnCertainMatch: false, silentPrintValidated: false })),
 }));
 
