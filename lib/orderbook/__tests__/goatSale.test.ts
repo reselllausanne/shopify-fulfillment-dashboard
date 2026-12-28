@@ -39,8 +39,8 @@ describe("a pair sold at a GOAT price", () => {
     expect(goatSaleTag({ usd: 57, chf: 120, sizeUs: "s", url: "x" }, null, NOW).label).toBe("À acheter sur GOAT ≈ 120 CHF · S");
   });
 
-  it("above the sale + 10 % the tag is greyed", () => {
-    expect(goatSaleTag({ usd: 130, chf: 188, sizeUs: "12", url: "x" }, 150, NOW).fits).toBe(false);
+  it("above the sale + 10 % the tag is greyed and does not say to buy there", () => {
+    expect(goatSaleTag({ usd: 130, chf: 188, sizeUs: "12", url: "x" }, 150, NOW)).toMatchObject({ fits: false, label: "GOAT ≈ 188 CHF · US 12" });
   });
 });
 
