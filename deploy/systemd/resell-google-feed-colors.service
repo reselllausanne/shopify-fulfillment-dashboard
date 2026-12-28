@@ -1,0 +1,10 @@
+[Unit]
+Description=Resell missing sneaker colours to the Google feeds (France)
+After=network.target docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/resell
+ExecStart=/usr/bin/env bash -lc 'docker compose exec -T web npx tsx scripts/google-feed-colors.ts --apply --max=100000 --per-second=100'
+StandardOutput=journal
+StandardError=journal

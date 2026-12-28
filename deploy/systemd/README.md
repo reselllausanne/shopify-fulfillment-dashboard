@@ -18,3 +18,7 @@ All units assume repo path `/opt/resell` and dockerized app user with `.env` loa
 ## Photos refusées par Google
 
 - `resell-images-google-repair.service` / `.timer` : chaque lundi 04:40 UTC, lit les produits que Google refuse pour photo trop petite (Merchant API) et remplace la photo : grande photo StockX, sinon photo GOAT du même code style ; supprime le carré gris StockX. `npm run images:repair-google`.
+
+## Couleur manquante dans les flux Google
+
+- `resell-google-feed-colors.service` / `.timer` : chaque jour 05:50 UTC, lit les sneakers que Google signale sans couleur en France et envoie la couleur StockX traduite (« Noir/Blanc »), par notre source « Resell Lausanne Colors » du Merchant Center. Simprosys garde la priorité sur tout le reste. Essai sans envoi : `npx tsx scripts/google-feed-colors.ts`.
