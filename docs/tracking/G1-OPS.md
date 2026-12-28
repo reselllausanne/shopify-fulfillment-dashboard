@@ -89,7 +89,13 @@ remboursement total = vente retirée, remboursement partiel = valeur corrigée. 
 jamais de hausse de valeur. Approuvé par Théo le 2026-12-26.
 
 - Identifiant = id Shopify numérique de la commande (vérifié : c'est celui que la balise du site envoie).
-- Google ne corrige qu'une vente âgée de 24 h à 54 jours ; renvoyer deux fois la même correction est sans effet.
+- Montant gardé = argent encaissé moins remboursements, avoir compris. Jamais le total Shopify d'une commande
+  modifiée après la vente (échange) : il contient des articles jamais payés sur cette commande.
+- Google ne corrige qu'une vente âgée de 24 h à 54 jours. Renvoyer la même correction est accepté mais compté une
+  seule fois (vérifié dans les rapports le 2026-12-28). Les corrections y apparaissent en moins de deux jours.
+- Remplacer une valeur fausse déjà envoyée : `--supersede=<id>,<id> --live` (datée de maintenant ; avec la date
+  d'origine, Google l'ignore).
+- Contrôle dans Google Ads : `segments.conversion_adjustment = TRUE` avec `metrics.conversions_value_by_conversion_date`.
 - `not_from_ads` dans le résumé = Google n'a pas cette vente (pas venue d'une pub, ou cookies refusés) : normal.
 - Une réponse inconnue de Google fait échouer le job (`errors` dans le résumé).
 - Arrêt d'urgence : `TRACKING_GOOGLE_ADS_REFUND_ADJUSTMENTS_DISABLED=1` dans le `.env` du VPS.

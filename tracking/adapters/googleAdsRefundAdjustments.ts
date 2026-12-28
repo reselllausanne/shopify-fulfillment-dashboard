@@ -12,7 +12,13 @@
  * - the site tag sends the numeric Shopify order id as order id (8 of 8 real orders found by
  *   Google with that id, none with the order name, checkout token or confirmation number);
  * - Google only adjusts a conversion that is at least 24 hours and at most 54 days old;
- * - sending the same adjustment again is refused by Google without effect, so a daily re-run is safe.
+ * Checked on 2026-12-28 in Google's reports:
+ * - an adjustment sent several times is accepted each time but applied once, because it keeps the
+ *   same date: a daily re-run is safe;
+ * - to replace a value already sent, the new one needs a later date (`supersede`), otherwise Google
+ *   ignores it;
+ * - an order edited after the sale (exchange, item added) has a Shopify total that was never paid:
+ *   only the total at purchase and the money received may be used.
  */
 import type { ConversionAdjustmentBody } from "@/adsanalytics/google/conversionAdjustments";
 import { adsDateTime } from "./googleAdsSecondary";
@@ -40,8 +46,10 @@ export type RefundOrder = {
   orderId: string;
   createdAt: Date;
   cancelledAt: Date | null;
-  /** Order total at purchase, shop currency. */
-  total: number;
+  /** Order total at purchase, before any later edit: the value Google recorded. Shop currency. */
+  originalTotal: number;
+  /** Money received so far, before refunds, shop currency. */
+  received: number;
   /** Total refunded so far, shop currency. */
   refunded: number;
   lastRefundAt: Date | null;
@@ -53,6 +61,7 @@ export type RefundSkipReason =
   | "test_order"
   | "zero_value"
   | "nothing_refunded"
+  | "nothing_lost"
   | "too_recent"
   | "too_old"
   | "no_refund_date";
@@ -65,11 +74,19 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-/** Decide what, if anything, to tell Google about one order. Pure: no network, no clock but `now`. */
-export function decideRefundAdjustment(order: RefundOrder, customerId: string, now: Date = new Date()): RefundDecision {
+/**
+ * Decide what, if anything, to tell Google about one order. Pure: no network, no clock but `now`.
+ * `supersede` dates the adjustment `now` instead of the refund, to replace a wrong value sent before.
+ */
+export function decideRefundAdjustment(
+  order: RefundOrder,
+  customerId: string,
+  now: Date = new Date(),
+  options: { supersede?: boolean } = {},
+): RefundDecision {
   if (!/^\d+$/.test(order.orderId)) throw new Error(`order id must be the numeric Shopify id, got "${order.orderId}"`);
   if (order.test) return { kind: "skip", reason: "test_order" };
-  if (!(order.total > 0)) return { kind: "skip", reason: "zero_value" };
+  if (!(order.originalTotal > 0)) return { kind: "skip", reason: "zero_value" };
 
   const cancelled = order.cancelledAt !== null;
   const refunded = Math.max(0, order.refunded);
@@ -82,30 +99,36 @@ export function decideRefundAdjustment(order: RefundOrder, customerId: string, n
   const conversionAction = `customers/${customerId}/conversionActions/${REFUND_ADJUSTMENT_ACTION_ID}`;
   // The adjustment must come after the sale itself.
   const notBefore = new Date(order.createdAt.getTime() + 60_000);
-  const at = (d: Date) => adsDateTime(d.getTime() < notBefore.getTime() ? notBefore : d);
+  const at = (d: Date) =>
+    adsDateTime(options.supersede ? now : d.getTime() < notBefore.getTime() ? notBefore : d);
 
-  const remaining = round2(order.total - refunded);
-  if (cancelled || remaining < NEGLIGIBLE_CHF) {
+  // What the customer really paid, all refunds deducted (store credit included).
+  const kept = round2(order.received - refunded);
+  if (cancelled || kept < NEGLIGIBLE_CHF) {
     const when = order.cancelledAt ?? order.lastRefundAt;
     if (!when) return { kind: "skip", reason: "no_refund_date" };
     return {
       kind: "adjust",
-      removedValue: round2(order.total),
+      removedValue: round2(order.originalTotal),
       body: { conversionAction, adjustmentType: "RETRACTION", orderId: order.orderId, adjustmentDateTime: at(when) },
     };
   }
 
-  // The refund's own date makes the adjustment repeatable: Google refuses a second one with the same date.
+  // An exchange paid extra can leave as much as the sale brought in: nothing to take away, never raise.
+  const removedValue = round2(order.originalTotal - kept);
+  if (removedValue < NEGLIGIBLE_CHF) return { kind: "skip", reason: "nothing_lost" };
+
+  // The refund's own date makes the adjustment repeatable: Google ignores a second one with the same date.
   if (!order.lastRefundAt) return { kind: "skip", reason: "no_refund_date" };
   return {
     kind: "adjust",
-    removedValue: round2(refunded),
+    removedValue,
     body: {
       conversionAction,
       adjustmentType: "RESTATEMENT",
       orderId: order.orderId,
       adjustmentDateTime: at(order.lastRefundAt),
-      restatementValue: { adjustedValue: remaining, currencyCode: order.currency },
+      restatementValue: { adjustedValue: kept, currencyCode: order.currency },
     },
   };
 }

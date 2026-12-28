@@ -6,9 +6,12 @@
  *   npx tsx scripts/tracking-upload-refund-adjustments.ts --days=4
  *   npx tsx scripts/tracking-upload-refund-adjustments.ts --days=54 --validate-only   (Google checks, changes nothing)
  *   npx tsx scripts/tracking-upload-refund-adjustments.ts --days=4 --live
+ *   npx tsx scripts/tracking-upload-refund-adjustments.ts --supersede=<order id>,<order id> --live
  *
  * --days = how far back to look for orders that changed. The daily timer uses 4: a refund always
- * touches the order, and sending the same adjustment twice is refused by Google without effect.
+ * touches the order, and Google applies the same adjustment only once however often it is sent.
+ * --supersede = only these orders, dated now, to replace a wrong value already sent. One-off use:
+ * Google caps the number of adjustments per sale.
  * Reads Shopify only; writes nothing there. Logs order ids only, never customer data.
  */
 import "dotenv/config";
@@ -38,7 +41,8 @@ type OrderNode = {
   createdAt: string;
   cancelledAt: string | null;
   test: boolean;
-  totalPriceSet: { shopMoney: { amount: string; currencyCode: string } };
+  originalTotalPriceSet: { shopMoney: { amount: string; currencyCode: string } };
+  totalReceivedSet: { shopMoney: { amount: string } };
   totalRefundedSet: { shopMoney: { amount: string } };
   refunds: Array<{ createdAt: string }>;
 };
@@ -48,7 +52,8 @@ const ORDERS_QUERY = `query RefundAdjustmentOrders($after: String, $query: Strin
     pageInfo { hasNextPage endCursor }
     nodes {
       id createdAt cancelledAt test
-      totalPriceSet { shopMoney { amount currencyCode } }
+      originalTotalPriceSet { shopMoney { amount currencyCode } }
+      totalReceivedSet { shopMoney { amount } }
       totalRefundedSet { shopMoney { amount } }
       refunds { createdAt }
     }
@@ -73,10 +78,11 @@ async function loadChangedOrders(days: number, now: Date): Promise<RefundOrder[]
         orderId: n.id.slice(n.id.lastIndexOf("/") + 1),
         createdAt: new Date(n.createdAt),
         cancelledAt: n.cancelledAt ? new Date(n.cancelledAt) : null,
-        total: Number(n.totalPriceSet.shopMoney.amount),
+        originalTotal: Number(n.originalTotalPriceSet.shopMoney.amount),
+        received: Number(n.totalReceivedSet.shopMoney.amount),
         refunded: Number(n.totalRefundedSet.shopMoney.amount),
         lastRefundAt: refundDates.length ? new Date(Math.max(...refundDates)) : null,
-        currency: n.totalPriceSet.shopMoney.currencyCode || "CHF",
+        currency: n.originalTotalPriceSet.shopMoney.currencyCode || "CHF",
         test: n.test === true,
       });
     }
@@ -87,7 +93,9 @@ async function loadChangedOrders(days: number, now: Date): Promise<RefundOrder[]
 }
 
 async function main() {
-  const daysArg = Number(arg("days") ?? 4);
+  const supersede = (arg("supersede") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (supersede.some((id) => !/^\d+$/.test(id))) throw new Error("--supersede takes numeric Shopify order ids");
+  const daysArg = Number(supersede.length ? MAX_CONVERSION_AGE_DAYS + 1 : (arg("days") ?? 4));
   if (!Number.isFinite(daysArg)) throw new Error("--days must be a number");
   const days = Math.max(1, Math.min(MAX_CONVERSION_AGE_DAYS + 1, daysArg));
   const live = arg("live") === "true";
@@ -101,13 +109,17 @@ async function main() {
   if ((live || validateOnly) && !gate.open) throw new Error(`gate closed: ${gate.reasons.join("; ")}`);
 
   const ads = resolveAdsConfig();
-  const orders = await loadChangedOrders(days, now);
+  const changed = await loadChangedOrders(days, now);
+  const orders = supersede.length ? changed.filter((o) => supersede.includes(o.orderId)) : changed;
+  if (supersede.length && orders.length !== new Set(supersede).size) {
+    throw new Error(`--supersede: found ${orders.length} of ${new Set(supersede).size} orders, nothing sent`);
+  }
 
   const skipped: Record<string, number> = {};
   const bodies: ConversionAdjustmentBody[] = [];
   const removed: number[] = [];
   for (const order of orders) {
-    const decision = decideRefundAdjustment(order, ads.customerId, now);
+    const decision = decideRefundAdjustment(order, ads.customerId, now, { supersede: supersede.length > 0 });
     if (decision.kind === "skip") {
       skipped[decision.reason] = (skipped[decision.reason] ?? 0) + 1;
       continue;
