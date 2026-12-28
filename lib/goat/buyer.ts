@@ -22,7 +22,7 @@ import { GoatSessionExpired } from "./read";
 export const goatAddressId = (): number => Number(process.env.GOAT_ADDRESS_ID) || 103838673;
 
 /** One pair to buy. */
-export type GoatJob = { /** The StockX buyer's key for the same pair. */ key: string; unitId: string; orderRef: string; title: string; channel: SaleChannel; saleChf: number | null; goatId: number; slug: string; sizeUs: string; url: string };
+export type GoatJob = { /** The StockX buyer's key for the same pair. */ key: string; unitId: string; orderRef: string; title: string; channel: SaleChannel; saleChf: number | null; goatId: number; slug: string; sizeUs: string; url: string; /** GOAT's last known price, all in. */ knownChf?: number };
 export type Outcome =
   | { kind: "bought"; goatOrder: string; chf: number }
   | { kind: "quote"; goatOrder: string; usd: number; chf: number; problem: string | null }
@@ -129,6 +129,8 @@ export function dueJobs(jobs: Array<GoatJob & { orderedAt: Date | string }>, cla
   const by = new Map(claims.map((c) => [c.key, c]));
   return jobs
     .filter((j) => j.channel === "GALAXUS" || now.getTime() - new Date(j.orderedAt).getTime() < ALERT_MAX_AGE_MS)
+    // Known far above the sale: the page is not even opened (its price is read again every day, pckt/goatPrices.ts).
+    .filter((j) => !(j.knownChf && j.saleChf && j.knownChf * 0.95 > j.saleChf))
     .filter((j) => {
       const c = by.get(j.key);
       return !c || (c.status === "refused" && now.getTime() - c.at >= REFUSED_MS);

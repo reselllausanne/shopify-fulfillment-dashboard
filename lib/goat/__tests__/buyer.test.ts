@@ -186,6 +186,13 @@ describe("which pairs", () => {
   });
 });
 
+describe("a pair GOAT is known to sell far above the sale", () => {
+  it("is not opened; a small gap is looked at", () => {
+    const at = (knownChf?: number) => dueJobs([{ ...job({ saleChf: 200, knownChf }), orderedAt: NOW }], [], NOW).length;
+    expect([at(), at(180), at(208), at(230)]).toEqual([1, 1, 1, 0]);
+  });
+});
+
 describe("after a crash, and side by side", () => {
   const claim = (o: Partial<Claim>): Claim => ({ key: "galaxus:l:0", unitId: "u", orderRef: "1", title: "t", at: NOW.getTime(), status: "busy", ...o });
   it("a page left open is forgotten; a payment left half-way stops the buyer", async () => {

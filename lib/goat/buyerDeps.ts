@@ -87,7 +87,7 @@ export async function findGoatJobs(order?: string): Promise<Array<GoatJob & { or
   return wanted.flatMap((u) => {
     const s = sales.get(u.id)!;
     if (!toBuy.has(u.id) || !s.slug) return [];
-    return [{ key: unitKey(u)!, unitId: u.id, orderRef: u.orderRef, title: u.productName, channel: u.channel === "SHOPIFY" ? ("SHOPIFY" as const) : ("GALAXUS" as const), saleChf: prices.get(u.id) ?? null, goatId: s.goatId, slug: s.slug, sizeUs: s.sizeUs, url: s.url, orderedAt: u.orderedAt }];
+    return [{ key: unitKey(u)!, unitId: u.id, orderRef: u.orderRef, title: u.productName, channel: u.channel === "SHOPIFY" ? ("SHOPIFY" as const) : ("GALAXUS" as const), saleChf: prices.get(u.id) ?? null, goatId: s.goatId, slug: s.slug, sizeUs: s.sizeUs, url: s.url, knownChf: s.chf, orderedAt: u.orderedAt }];
   });
 }
 
