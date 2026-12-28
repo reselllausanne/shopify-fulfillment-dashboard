@@ -1,3 +1,4 @@
+import { prisma } from "@/app/lib/prisma";
 import { autoReserveOpenLines } from "@/lib/warehouse/autoReserve";
 import { isSalesLinkEnabled } from "@/lib/warehouse/config";
 import { getWarehouseDb } from "@/lib/warehouse/db";
@@ -5,6 +6,7 @@ import { setSaleLineSource, syncSaleLines } from "@/lib/warehouse/saleLines";
 import { setCatalogPriceSource } from "@/lib/warehouse/sales";
 import { warehouseCatalogPriceSource } from "@/lib/warehouseCatalogPrices";
 import { channelSaleLineSource } from "./source";
+import { linkTwinBarcodes } from "./twinBarcodes";
 
 /**
  * From inside the background worker (scripts/workers/opsBackgroundWorker.ts), every 2 minutes: the order lines served
@@ -29,11 +31,17 @@ export function startWarehouseAutoReserveLoop(): void {
 
   const tickMs = 2 * 60_000;
   let running = false;
+  let passes = 0;
   const tick = async () => {
     if (running) return;
     running = true;
     try {
       const db = await getWarehouseDb();
+      // Every 10 minutes, before the reservations: an order may wait for a pair whose box carries its other barcode.
+      if (passes++ % 5 === 0) {
+        const { linked } = await linkTwinBarcodes(prisma);
+        if (linked) console.info("[warehouse-auto-reserve] second barcodes linked", linked);
+      }
       // The database's clock: "lastSeenAt" is written with its now(), not this machine's.
       const seenSince = (await db.$queryRaw<{ now: Date }[]>`SELECT now() AS now`)[0].now;
       const sync = await syncSaleLines(db);

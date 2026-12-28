@@ -6,6 +6,7 @@ import {
   getLegoInboundShippingChf,
   marginPct,
   psychRoundUp,
+  suggestedRetailNearOurPrice,
 } from "@/galaxus/pricing/suggestedSellPrice";
 import { estimatedStockxBuyChfFromList } from "@/galaxus/stx/chfStockxBuyPrice";
 
@@ -105,5 +106,32 @@ describe("deriveStockxRawAskFromStoredBuyPrice", () => {
     expect(derived).not.toBeNull();
     expect(derived!).toBeGreaterThan(199);
     expect(derived!).toBeLessThan(201);
+  });
+});
+
+describe("suggestedRetailNearOurPrice (our pairs and manual prices)", () => {
+  const near = (suggestedInclVat: number | null, priceExVat: number) =>
+    suggestedRetailNearOurPrice({ suggestedInclVat, priceExVat, vatRate: 0.081 });
+
+  it("brings the StockX value down to our price incl. VAT + 15 %", () => {
+    expect(near(149, 16)).toBe(19.89); // NeeDoh Teenie Funky Pups
+    expect(near(129, 33.33)).toBe(41.43); // NeeDoh Nice Ice Baby
+    expect(near(249, 69)).toBe(85.77); // Essentials hoodie
+    expect(near(149, 49)).toBe(60.91); // Supreme boxers
+    expect(near(259, 169)).toBe(210.09); // Ugg Lowmel, manual price
+  });
+
+  it("keeps a value already between our price and +15 %", () => {
+    expect(near(189, 169)).toBe(189);
+    expect(near(189, 174.84)).toBe(189); // shelf price, equal to ours
+  });
+
+  it("never suggests less than our own price incl. VAT", () => {
+    expect(near(90, 100)).toBe(108.1);
+  });
+
+  it("sends nothing when there was nothing to send", () => {
+    expect(near(null, 16)).toBeNull();
+    expect(near(0, 16)).toBeNull();
   });
 });

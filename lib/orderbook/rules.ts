@@ -126,6 +126,9 @@ export function relinkMark(supplySource: string | null | undefined): string | nu
   return rest === RELINK_UNREAD ? RELINK_UNREAD : plainRef(rest);
 }
 
+/** Pure: a purchase the channel cannot know of (typed by a person, read in the mailbox, made on GOAT): it never erases it. */
+export const isOutsideSupply = (supplySource: string | null | undefined): boolean => supplySource === "OPERATOR" || supplySource === "MAIL" || supplySource === "GOAT";
+
 /** Pure: what a channel reading does to a corrected link. `keep`: the unit's own purchase stands; `source`: the new supplySource when it changes. */
 export function relinkDecision(supplySource: string | null | undefined, ownRef: string | null | undefined, channelRef: string | null | undefined): { keep: boolean; source?: string | null } {
   const mark = relinkMark(supplySource);

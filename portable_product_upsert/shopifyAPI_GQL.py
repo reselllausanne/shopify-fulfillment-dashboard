@@ -4056,11 +4056,43 @@ def search_products(query: str, limit: int = 5):
         return []
 
 
-def find_product_by_stockx_slug(stockx_slug: str, title: str = None):
+def _style_codes(value) -> set:
+    """"315122-001/CW2288-001" -> {"315122001", "CW2288001"}."""
+    parts = re.split(r"[/,;]", str(value or ""))
+    return {c for c in (re.sub(r"[^A-Z0-9]", "", p.upper()) for p in parts) if c}
+
+
+def get_page_style_code(product_id: str):
+    """custom.style_code of a page, or None when it has none or cannot be read."""
+    try:
+        data = _run_query(
+            'query($id: ID!) { product(id: $id) { metafield(namespace: "custom", key: "style_code") { value } } }',
+            {"id": product_id},
+        )
+        return (((data or {}).get("product") or {}).get("metafield") or {}).get("value")
+    except Exception as e:
+        print(f"[DEBUG] get_page_style_code({product_id}) failed: {e}")
+        return None
+
+
+def is_other_product(page: dict, style_code: str) -> bool:
+    """True when the page carries the style code of another product (men's and women's version)."""
+    wanted = _style_codes(style_code)
+    if not wanted:
+        return False
+    held = _style_codes(get_page_style_code(page.get("id")))
+    return bool(held) and not (held & wanted)
+
+
+def find_product_by_stockx_slug(stockx_slug: str, title: str = None, style_code: str = None):
     """
     Resolve an existing Shopify product for a StockX/FULLURLLIST slug.
-    Tries legacy handle aliases, handle prefix, then exact title search.
+    Tries legacy handle aliases, Shopify's own copies of the slug ("slug-1"), then exact title search.
     Returns (product_dict, matched_via) or (None, None).
+
+    A page whose handle only starts with the slug is another product: "nike-x" matched "nike-x-womens",
+    and 1,304 pages ended up shared by two StockX products (2026-12-28). `style_code` refuses a page
+    with the same title but another style code.
     """
     slug = (stockx_slug or "").strip().lower()
     if not slug:
@@ -4081,15 +4113,19 @@ def find_product_by_stockx_slug(stockx_slug: str, title: str = None):
         if exact_hits:
             return exact_hits[0], f"handle:{slug}"
 
-        if len(prefix_hits) == 1:
-            only_handle = (prefix_hits[0].get("handle") or "").strip().lower()
-            if only_handle == slug or only_handle.startswith(slug + "-"):
-                return prefix_hits[0], f"handle_prefix:{only_handle}"
+        copies = [
+            p for p in prefix_hits
+            if re.fullmatch(re.escape(slug) + r"-\d{1,2}", (p.get("handle") or "").strip().lower())
+        ]
+        if len(copies) == 1 and len(prefix_hits) == 1 and title:
+            same_title = (copies[0].get("title") or "").strip().lower() == title.strip().lower()
+            if same_title and not is_other_product(copies[0], style_code):
+                return copies[0], f"handle_copy:{copies[0].get('handle')}"
 
         if title:
             norm_title = title.strip().lower()
             for p in prefix_hits:
-                if (p.get("title") or "").strip().lower() == norm_title:
+                if (p.get("title") or "").strip().lower() == norm_title and not is_other_product(p, style_code):
                     return p, f"handle_prefix_title:{p.get('handle')}"
 
     if title:
@@ -4097,7 +4133,7 @@ def find_product_by_stockx_slug(stockx_slug: str, title: str = None):
         title_hits = search_products(f'title:"{safe_title}"', limit=5)
         norm_title = title.strip().lower()
         for p in title_hits:
-            if (p.get("title") or "").strip().lower() == norm_title:
+            if (p.get("title") or "").strip().lower() == norm_title and not is_other_product(p, style_code):
                 return p, f"title:{p.get('handle')}"
 
     return None, None

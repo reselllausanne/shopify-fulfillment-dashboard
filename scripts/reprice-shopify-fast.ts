@@ -56,6 +56,7 @@ import {
 import { chunkJsonlLines, runBulkMutation, type BulkMutationRun } from "@/shopify/bulk/bulkMutation";
 import { computeStxSellPrices, pickShopifyVariantBySize } from "@/shopify/stx/syncShopifyStxPrices";
 import { lotCountFromHandle, sameLotSize } from "@/shopify/stx/lotHandle";
+import { buildBarcodeOwners, sizeMatchAllowed } from "@/shopify/stx/sharedPages";
 import { isAdminOnlyShopifyVariant } from "@/shopify/protection/adminOnlyProducts";
 import { cleanGtin } from "@/shopify/restock/gtinNormalize";
 import { ONLINE_LOCATION, PHYSICAL_LOCATIONS } from "@/shopify/inventory/locationConfig";
@@ -627,18 +628,33 @@ async function main() {
   // "4x Lot"). A size of such a page is never priced from its stamp: the page is read so the lot-size
   // guard below sees its real handle. 2026-12-23: a 4x Lot page sold at the single's 155 instead of 362,
   // the drift pass pushed the single's stamp onto it between two nightly checks.
+  const sharedPages = await prisma.$queryRawUnsafe<Array<{ id: string; handles: string[]; products: string[] }>>(
+    `SELECT "shopifyProductId" AS id, array_agg(DISTINCT "shopifyHandle") AS handles,
+            array_agg(DISTINCT "kickdbProductId") AS products
+       FROM "ShopifySyncState"
+      WHERE "syncStatus" = 'synced' AND "shopifyProductId" IS NOT NULL
+      GROUP BY 1
+     HAVING count(DISTINCT "kickdbProductId") > 1`
+  );
   const mixedLotProducts = new Set(
-    (
-      await prisma.$queryRawUnsafe<Array<{ id: string; handles: string[] }>>(
-        `SELECT "shopifyProductId" AS id, array_agg(DISTINCT "shopifyHandle") AS handles
-           FROM "ShopifySyncState"
-          WHERE "syncStatus" = 'synced' AND "shopifyProductId" IS NOT NULL AND "shopifyHandle" IS NOT NULL
-          GROUP BY 1
-         HAVING count(DISTINCT "kickdbProductId") > 1`
-      )
-    )
-      .filter((r) => new Set((r.handles ?? []).map((h) => lotCountFromHandle(h))).size > 1)
+    sharedPages
+      .filter((r) => new Set((r.handles ?? []).filter(Boolean).map((h) => lotCountFromHandle(h))).size > 1)
       .map((r) => toProductGid(r.id))
+  );
+  // Pages that two StockX products point to (men's and women's version): never priced from the stamp,
+  // which may sit on the other product's size, and never matched by size number onto its barcode.
+  const sharedProducts = new Set(sharedPages.map((r) => toProductGid(r.id)));
+  const barcodeOwners = buildBarcodeOwners(
+    sharedPages.length === 0
+      ? []
+      : await prisma.$queryRawUnsafe<Array<{ slug: string | null; gtin: string | null; ean: string | null }>>(
+          `SELECT p."urlKey" AS slug, v."gtin", v."ean"
+             FROM "KickDBProduct" p
+             JOIN "KickDBVariant" v ON v."productId" = p."id"
+            WHERE p."kickdbProductId" = ANY($1::text[]) AND (v."gtin" IS NOT NULL OR v."ean" IS NOT NULL)`,
+          sharedPages.flatMap((r) => r.products)
+        ),
+    gtinKey
   );
   let nextIdx = 0;
 
@@ -693,7 +709,7 @@ async function main() {
   function canPushFromStamp(productGid: string, bucket: { rows: Row[] }): boolean {
     if (!NO_READ) return false;
     // A page shared by a single and a lot: only its real handle says which rows may price it.
-    if (mixedLotProducts.has(productGid)) return false;
+    if (mixedLotProducts.has(productGid) || sharedProducts.has(productGid)) return false;
     if (bucket.rows.some((r) => lotCountFromHandle(r.productHandle) > 1)) return false;
     // Two sizes stamped on one Shopify variant: Shopify refuses the whole product
     // ("Duplicated input value"), so read it and let the barcode say which one is right.
@@ -857,7 +873,10 @@ async function main() {
       const freeNodes = nodes.filter((n) => !claimedVariantIds.has(n.id));
       for (const row of unmatchedRows) {
         const sizeEu = row.sizeEu ?? row.sizeRaw;
-        const hit = pickShopifyVariantBySize(freeNodes, sizeEu, row.sizeUs);
+        const candidates = sharedProducts.has(productGid)
+          ? freeNodes.filter((n) => sizeMatchAllowed(gtinKey(n.barcode), row.productHandle, barcodeOwners))
+          : freeNodes;
+        const hit = pickShopifyVariantBySize(candidates, sizeEu, row.sizeUs);
         if (!hit) continue;
         matchedSv.add(row.supplierVariantId);
         claimedVariantIds.add(hit.id);

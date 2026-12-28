@@ -359,7 +359,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       galaxusMatch,
       galaxusWarehouseShipment,
       decathlonWarehouseShipment,
-      stxInboundBuyUnit,
+      stxPurchaseUnit,
+      outsideBuy,
     ] = await Promise.all([
       // One parcel may carry several pairs for several orders (shared AWB): read them all, pick the one that waits.
       prisma.orderMatch.findMany({
@@ -542,7 +543,35 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           etaMax: true,
         },
       }),
+      // A pair bought outside StockX (GOAT, another shop) for a Galaxus order: its parcel is known here only.
+      prisma.galaxusExternalBuy.findFirst({
+        where: { cancelledAt: null, trackingNumber: { in: awbCandidates } },
+        select: {
+          id: true,
+          supplierKey: true,
+          supplierOrderNumber: true,
+          trackingNumber: true,
+          etaMin: true,
+          etaMax: true,
+          order: { select: { galaxusOrderId: true } },
+          orderLine: { select: { gtin: true, supplierVariantId: true } },
+        },
+      }),
     ]);
+    const stxInboundBuyUnit =
+      stxPurchaseUnit ??
+      (outsideBuy
+        ? {
+            id: outsideBuy.id,
+            galaxusOrderId: outsideBuy.order.galaxusOrderId,
+            gtin: outsideBuy.orderLine.gtin,
+            supplierVariantId: outsideBuy.orderLine.supplierVariantId,
+            stockxOrderNumber: `${outsideBuy.supplierKey}-${outsideBuy.supplierOrderNumber}`,
+            awb: outsideBuy.trackingNumber,
+            etaMin: outsideBuy.etaMin,
+            etaMax: outsideBuy.etaMax,
+          }
+        : null);
 
     const match = await (async () => {
       if (shopifyMatchRows.length <= 1) return shopifyMatchRows[0] ?? null;

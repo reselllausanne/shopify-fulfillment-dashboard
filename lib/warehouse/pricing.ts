@@ -642,6 +642,23 @@ export function offerFeedPrefix(providerKey: string | null | undefined): string 
   return m ? m[1].toUpperCase() : "";
 }
 
+/** Who offers it: the prefix of the provider key, else of the variant id (« stx_… », « ner:… ») for a row without key. */
+export function offerSeller(offer: { providerKey: string | null; supplierVariantId?: string | null }): string {
+  return offerFeedPrefix(offer.providerKey) || (/^([a-z0-9]+)[_:]/i.exec(String(offer.supplierVariantId ?? "").trim())?.[1] ?? "").toUpperCase();
+}
+
+/**
+ * The feeds a customer can really buy from, for a depositor: StockX and the partners. Left out: the wholesalers
+ * (GLD_, WEL_… are purchase prices, frozen since 07.12: « autre vendeur 49.50 » on the ASICS White Old Rose, 28.12) and
+ * our own WHS_ rows, which carry the price of the depositor's own pair: an automatic price followed itself down.
+ */
+async function customerSellers(conn: WarehouseConn): Promise<Set<string>> {
+  const rows = await conn.$queryRaw<{ key: string | null }[]>(Prisma.sql`SELECT "key" FROM "Partner"`).catch(() => []);
+  const sellers = new Set(["STX", ...rows.map((r) => String(r.key ?? "").trim().toUpperCase()).filter(Boolean)]);
+  sellers.delete("WHS");
+  return sellers;
+}
+
 /**
  * The spellings a style code may be stored under (as typed, upper, lower): matched with = on the indexed column.
  * upper("supplierSku") = … cannot use the index and scanned the whole table (12 s per screen, 2026-12-18).
@@ -673,7 +690,8 @@ export async function atStockxPrice(conn: WarehouseConn, offers: MarketOffer[]):
 }
 
 /**
- * Lowest price at which the same shoe is on offer in our supplier tables (StockX and every supplier feed, in stock).
+ * Lowest price at which the same shoe is on offer in our supplier tables, in stock. For a depositor: what a customer
+ * can buy elsewhere, StockX and the other partners (customerSellers).
  * Read-only. An item is matched by any of its barcodes, by the sister code KickDB knows for the same variant (adidas
  * prints the EAN on the box while StockX lists the UPC), and failing that by style code + size.
  */
@@ -690,6 +708,7 @@ export async function marketForItems(
   // Our own stock is priced against StockX only (owner 2026-12-22, « 30 % sous StockX »): the other supplier rows are
   // purchase prices (wel_/tus_…), not a market a customer sees.
   const stockxOnly = opts.partnerId === OWN_PRICING_SCOPE;
+  const sellers = opts.partnerId && !stockxOnly ? await customerSellers(conn) : null;
   const [aliases, items] = await Promise.all([
     conn.$queryRaw<{ itemId: string; value: string }[]>(Prisma.sql`
       SELECT "itemId", "value" FROM "WarehouseItemAlias" WHERE "namespace" = 'GTIN' AND "itemId" IN (${Prisma.join(ids)})`),
@@ -751,6 +770,7 @@ export async function marketForItems(
     if (!(price > 0)) return;
     if (ownFeed && offerFeedPrefix(o.providerKey) === ownFeed) return;
     if (stockxOnly && offerFeedPrefix(o.providerKey) !== "STX") return;
+    if (sellers && !sellers.has(offerSeller(o))) return;
     const cur = out[itemId];
     if (!cur) out[itemId] = { itemId, lowest: price, currency: "CHF", offers: 1, providerKey: o.providerKey, observedAt: iso(o.lastSyncAt), matchedBy };
     else {

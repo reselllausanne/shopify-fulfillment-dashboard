@@ -35,7 +35,7 @@ type Row = {
 export async function hydrateSupplierVariantsMissingCatalog(options?: {
   dryRun?: boolean;
   limit?: number;
-  /** Default `stx_` — pass `ner:` prefix for physical stand-ins. */
+  /** Default `stx_`. */
   supplierVariantIdPrefix?: string;
 }): Promise<HydrateCatalogIdentityResult> {
   const dryRun = Boolean(options?.dryRun);

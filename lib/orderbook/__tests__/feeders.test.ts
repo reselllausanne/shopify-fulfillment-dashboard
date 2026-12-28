@@ -24,6 +24,8 @@ describe("where the pair of a unit stands", () => {
     expect(supplyFromLink(link({ tracking: null }))).toMatchObject({ stage: "BOUGHT", eta: new Date("2026-12-10T00:00:00Z") });
     // Received by the checker is not received by us.
     expect(supplyFromLink(link({ stockxStatus: "AC_RECEIVED" })).stage).toBe("IN_TRANSIT");
+    expect(supplyFromLink(link({ stockxOrderNumber: "GOAT-789", stockxStatus: "SHIPPED" }))).toMatchObject({ stage: "IN_TRANSIT", supplierName: "GOAT", supplierRef: "GOAT-789" });
+    expect(supplyFromLink(link({ stockxOrderNumber: "GOAT-789", stockxStatus: "CANCELLED" })).stage).toBe("CANCELLED");
     expect(supplyFromLink(link({ stockxStatus: "BUYER_RECEIVED" }))).toMatchObject({ stage: "ARRIVED", tracking: "1Z999", eta: null });
     expect(supplyFromLink(link({ stockxStatus: "CANCELLED" }))).toMatchObject({ stage: "CANCELLED", supplierRef: "03-ABC" });
     for (const status of ["PHYSICAL_STOCK", "LOCAL_STOCK", "MANUAL", "ESSENTIAL_STOCK"]) {

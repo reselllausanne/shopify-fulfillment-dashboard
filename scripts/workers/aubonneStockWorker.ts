@@ -1,4 +1,5 @@
 import { PrismaClient } from "@prisma/client";
+import { runListingSim } from "@/lib/aubonne/listingSimRun";
 import { backfillSizes, checkStyle, loadStyleCodes, loadStyleMeta, type ScanLane } from "@/lib/aubonne/nikeStoreStock";
 
 const prisma = new PrismaClient();
@@ -74,6 +75,19 @@ async function runLane(lane: ScanLane) {
   console.info(`[aubonne] ${lane} done instock ${found} err ${errors}`);
 }
 
+/** Beside the long store passes: the dry-run listing of the scanned styles. */
+async function simLoop() {
+  for (;;) {
+    try {
+      const done = await runListingSim();
+      if (done) console.info(`[aubonne] sim ${done}`);
+    } catch (err) {
+      console.error("[aubonne] sim failed", err instanceof Error ? err.message : err);
+    }
+    await sleep(5 * 60_000);
+  }
+}
+
 async function main() {
   console.info("[aubonne] worker start");
   try {
@@ -82,6 +96,7 @@ async function main() {
   } catch (err) {
     console.warn("[aubonne] size backfill failed", err instanceof Error ? err.message : err);
   }
+  void simLoop();
   for (;;) {
     try {
       await runLane("letter");

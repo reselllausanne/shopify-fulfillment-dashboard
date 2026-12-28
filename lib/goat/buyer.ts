@@ -11,18 +11,18 @@
 import type { SaleChannel } from "@/lib/profitability";
 import type { NtfyMessage } from "@/lib/notify/ntfy";
 import type { GoatCostModel } from "@/lib/stockxBuyer/goatWatch";
-import { ALERT_MAX_AGE_MS, inAlertHours } from "@/lib/orderbook/goatOrderAlert";
+import { inAlertHours } from "@/lib/orderbook/goatOrderAlert";
 import { goatSizeWords } from "@/lib/orderbook/goatSale";
-import { draftCostChf, draftProblem } from "./buyRules";
+import { AT_A_LOSS, draftCostChf, draftProblem, smallLossChf } from "./buyRules";
 import type { GoatCheckout, PayResult } from "./checkout";
-import { dropClaim, goatHalt, haltGoat, isGoatBuyerOn, listClaims, oneAtATime, readClaim, REFUSED_MS, spentToday, STALE_MS, writeClaim, type Claim } from "./claims";
+import { CARD_PAUSE_MS, cardPaused, cardRefused, dropClaim, goatHalt, haltGoat, isGoatBuyerOn, listClaims, oneAtATime, readClaim, REFUSED_MS, spentToday, STALE_MS, writeClaim, type Claim } from "./claims";
 import { GoatSessionExpired } from "./read";
 
 /** The only address the buyer accepts: the warehouse, as saved in our GOAT account. */
 export const goatAddressId = (): number => Number(process.env.GOAT_ADDRESS_ID) || 103838673;
 
 /** One pair to buy. */
-export type GoatJob = { /** The StockX buyer's key for the same pair. */ key: string; unitId: string; orderRef: string; title: string; channel: SaleChannel; saleChf: number | null; goatId: number; slug: string; sizeUs: string; url: string };
+export type GoatJob = { /** The StockX buyer's key for the same pair. */ key: string; unitId: string; orderRef: string; title: string; channel: SaleChannel; saleChf: number | null; goatId: number; slug: string; sizeUs: string; url: string; stuck?: boolean; /** GOAT's last known price, all in. */ knownChf?: number };
 export type Outcome =
   | { kind: "bought"; goatOrder: string; chf: number }
   | { kind: "quote"; goatOrder: string; usd: number; chf: number; problem: string | null }
@@ -48,7 +48,7 @@ export async function buyOnGoat(job: GoatJob, deps: BuyDeps, opts: { quoteOnly?:
   const claim: Claim = { key: job.key, unitId: job.unitId, orderRef: job.orderRef, title: job.title, at: now().getTime(), status: "busy" };
   writeClaim(claim);
   const free = () => (before ? writeClaim(before) : dropClaim(job.key));
-  const ring = (title: string, message: string, tag: string) => deps.notify({ title: `${title} : ${job.orderRef}`, message, priority: "high", tags: [tag], click: job.url }).catch(() => null);
+  const ring = (title: string, message: string, tag: string, once?: Pick<NtfyMessage, "dedupeKey" | "dedupeTtlMs">) => deps.notify({ title: `${title} : ${job.orderRef}`, message, priority: "high", tags: [tag], click: job.url, ...once }).catch(() => null);
   const what = `${job.title} · ${goatSizeWords(job.sizeUs)}`;
 
   let paying: Claim | null = null;
@@ -89,9 +89,11 @@ export async function buyOnGoat(job: GoatJob, deps: BuyDeps, opts: { quoteOnly?:
   }
   const no = "no" in result ? result.no : result.pay.kind === "refused" ? result.pay.reason : null;
   if (no) {
-    // Nothing paid: StockX may have the pair again; a person is told, with the page to buy it.
+    // Nothing paid: StockX may have the pair again; a person is told once, with the page to buy it. A pair GOAT sells at a
+    // loss is not worth a ring: « À acheter » shows its price.
     writeClaim({ ...claim, at: now().getTime(), status: "refused", reason: no });
-    await ring("À acheter à la main sur GOAT", `${what}\nPas acheté : ${no}.\nPuis noter l'achat dans « À acheter ».`, "goat");
+    if (cardRefused(no)) await ring("Carte GOAT refusée", `${what}\n${no}\nRien n'a été payé. L'acheteur GOAT réessaie toutes les 3 h ; il faut approvisionner la carte enregistrée sur GOAT.`, "credit_card", { dedupeKey: "goat-card", dedupeTtlMs: 12 * 3_600_000 });
+    else if (!no.startsWith(AT_A_LOSS)) await ring("À acheter à la main sur GOAT", `${what}\nPas acheté : ${no}.\nPuis noter l'achat dans « À acheter ».`, "goat", { dedupeKey: `goat-buyer-no:${job.key}`, dedupeTtlMs: 7 * 86_400_000 });
     return { kind: "refused", reason: no };
   }
   const { pay, goatOrder, chf } = result as { pay: PayResult; goatOrder: string; chf: number };
@@ -119,14 +121,19 @@ export async function settleCrashed(notify: BuyDeps["notify"], now: Date = new D
   }
 }
 
-/** Pure: the pairs of this pass, oldest order first; a refused one waits REFUSED_MS. */
+/**
+ * Pure: the pairs of this pass, oldest order first; a refused one waits REFUSED_MS (a refused card: CARD_PAUSE_MS). Any
+ * age, as long as the channel keeps the order open: on 2026-12-28 one had waited since 24.11, refused 84 times by the
+ * StockX buyer at 408 CHF, while GOAT had it for 184. A shop order is read on the shop just before (buyerDeps.ts `taken`).
+ */
 export function dueJobs(jobs: Array<GoatJob & { orderedAt: Date | string }>, claims: Claim[], now: Date): GoatJob[] {
   const by = new Map(claims.map((c) => [c.key, c]));
   return jobs
-    .filter((j) => now.getTime() - new Date(j.orderedAt).getTime() < ALERT_MAX_AGE_MS)
+    // Known far above the sale: the page is not even opened (its price is read again every day, pckt/goatPrices.ts).
+    .filter((j) => !(j.knownChf && j.saleChf && j.knownChf * 0.95 > j.saleChf + (j.stuck ? smallLossChf(j.saleChf) : 0)))
     .filter((j) => {
       const c = by.get(j.key);
-      return !c || (c.status === "refused" && now.getTime() - c.at >= REFUSED_MS);
+      return !c || (c.status === "refused" && now.getTime() - c.at >= (cardRefused(c.reason) ? CARD_PAUSE_MS : REFUSED_MS));
     })
     .sort((a, b) => new Date(a.orderedAt).getTime() - new Date(b.orderedAt).getTime());
 }
@@ -142,7 +149,7 @@ export function startGoatBuyerLoop(): void {
       await settleCrashed(deps.notify);
       if (isGoatBuyerOn() && !goatHalt() && inAlertHours(new Date())) {
         for (const job of dueJobs(await findGoatJobs(), listClaims(), new Date()).slice(0, PER_PASS)) {
-          if (!isGoatBuyerOn() || goatHalt()) break;
+          if (!isGoatBuyerOn() || goatHalt() || cardPaused(listClaims(), new Date())) break;
           const r = await oneAtATime(() => buyOnGoat(job, deps));
           console.info("[goat-buyer]", job.orderRef, r?.kind ?? "another purchase is running", r && "reason" in r ? r.reason : "");
         }

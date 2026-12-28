@@ -15,6 +15,7 @@ function healthy(): SystemFacts {
     galaxusPortal: { lastOkAt: hoursAgo(9), error: null, sessionExpired: false },
     mirror: { lastOkAt: minutesAgo(3), lastRunAt: minutesAgo(3), lastError: null },
     catalog: { lastOkAt: minutesAgo(40), lastRunAt: minutesAgo(40), lastError: null },
+    galaxusPrices: { lastOkAt: minutesAgo(30), lastRunAt: minutesAgo(30), lastError: null },
     decathlon: { lastOkAt: minutesAgo(4), lastError: null, offers: 290, pairs: 400, toLookAt: 0 },
     shopifyPrices: { lastDriftAt: minutesAgo(50), lastResult: "RESUME productErrors=0" },
     lastShopifyOrderAt: minutesAgo(30),
@@ -41,7 +42,7 @@ describe("ago", () => {
 describe("judgeSystems", () => {
   it("is all green when everything ran recently", () => {
     const checks = judgeSystems(healthy());
-    expect(checks.length).toBe(14);
+    expect(checks.length).toBe(15);
     expect(checks.filter((c) => c.tone !== "ok").map((c) => c.key)).toEqual([]);
     expect(checks.find((c) => c.key === "buyer")!.fact).toContain("dépensé 1200 CHF sur 12000 CHF");
     expect(checks.find((c) => c.key === "galaxusErrors")!.fact).toContain("produits refusés par Galaxus");

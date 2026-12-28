@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { invalidateShippingBoard } from "@/lib/warehouse/boardCache";
-import { codesFor, decideState, lookupCodes, plainRef, relinkDecision, relinkMark, RELINK_PREFIX, RELINK_UNREAD, targetState, trackingKeys } from "./rules";
+import { codesFor, decideState, isOutsideSupply, lookupCodes, plainRef, relinkDecision, relinkMark, RELINK_PREFIX, RELINK_UNREAD, targetState, trackingKeys } from "./rules";
 import { LEFT_STATES, OPEN_STATES, STATE_RANK, type Channel, type StateSource, type UnitObservation, type UnitState } from "./types";
 
 /**
@@ -127,8 +127,10 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
       const relink = relinkDecision(prior.supplySource, prior.supplierRef, o.supply.supplierRef);
       const relinkKept = relink.keep;
       if (relink.source !== undefined) data.supplySource = relink.source;
-      // A purchase a person or the mailbox gave stands as long as the channel knows of none.
-      const keptSupply = relinkKept || (!supplyKnown && (prior.supplySource === "OPERATOR" || prior.supplySource === "MAIL"));
+      // A purchase a person, the mailbox or the GOAT buyer gave stands as long as the channel knows of none.
+      // So does one made after the channel's own fell through: the channel goes on repeating the cancelled number.
+      const replaced = o.supply.stage === "CANCELLED" && isOutsideSupply(prior.supplySource) && !prior.supplyCancelledAt && Boolean(prior.supplierRef) && plainRef(prior.supplierRef) !== plainRef(o.supply.supplierRef);
+      const keptSupply = relinkKept || replaced || (!supplyKnown && isOutsideSupply(prior.supplySource));
       // A purchase that fell through keeps its references (that is the history); one that simply vanished is forgotten.
       const supply: Array<[keyof BookUnit, unknown]> = keptSupply
         ? []
@@ -154,7 +156,7 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
           events.push({ unitId: prior.id, kind: "FACT", source: "CHANNEL", note: factNote(field, value), payload: { field, from: prior[field] ?? null, to: value ?? null } as Prisma.InputJsonValue, at: now });
         }
       }
-      if (relinkKept) {
+      if (relinkKept || replaced) {
         // The channel speaks of a purchase that is not this unit's any more.
       } else if (target.supplyCancelled && !prior.supplyCancelledAt) {
         data.supplyCancelledAt = now;
@@ -299,7 +301,9 @@ export async function setUnitSupply(db: BookDb, input: SupplyInput, now: Date = 
   const source: StateSource = input.source === "OPERATOR" ? "OPERATOR" : "SYSTEM";
   // What the supplier's account or mailbox adds to a link a person corrected does not undo the correction.
   const keepsRelink = relinkMark(prior.supplySource) !== null && input.source !== "OPERATOR";
-  const data: Prisma.OrderBookUnitUpdateInput = { supplySource: keepsRelink ? prior.supplySource : input.source };
+  // Nor does it make the channel forget a purchase only we know of: the status read on the account is not its origin.
+  const keepsOrigin = keepsRelink || (isOutsideSupply(prior.supplySource) && Boolean(prior.supplierRef) && (input.source === "STOCKX" || input.source === "GOAT"));
+  const data: Prisma.OrderBookUnitUpdateInput = { supplySource: keepsOrigin ? prior.supplySource : input.source };
   const events: EventRow[] = [];
   for (const field of ["supplierName", "supplierRef", "tracking", "eta", "purchasedAt"] as const) {
     const value = input[field];

@@ -10,6 +10,14 @@ import { goatAllInChf, normGoatSize, type GoatCostModel } from "@/lib/stockxBuye
 /** Théo, 2026-12-28: at most 500 CHF for one pair and 1,000 CHF in one day, everything included. */
 export const PAIR_CAP_CHF = 500;
 export const DAY_CAP_CHF = 1000;
+/** Théo, 2026-12-28: « on buy si petite perte » when it unblocks an order. 15 % is what the StockX buyer accepts too. */
+export const smallLossChf = (saleChf: number): number => Math.min(25, Math.round(saleChf * 15) / 100);
+
+/** GOAT charges the card in dollars: the bank's exchange fee. 2 % until the statement says better (GOAT_CARD_FX). */
+export const cardFxRate = (env: NodeJS.ProcessEnv = process.env): number => {
+  const v = Number(env.GOAT_CARD_FX);
+  return env.GOAT_CARD_FX && v >= 0 && v < 0.1 ? v : 0.02;
+};
 
 /** The order GOAT prepared, not paid yet (`/checkout-api/v1/orders/<n>`). */
 export type GoatDraft = { number: string; status: string; totalCents: number; itemCents: number; addressId: number; goatId: number; size: string; isNew: boolean; goodBox: boolean; name: string };
@@ -39,11 +47,16 @@ export function readDraft(raw: unknown): GoatDraft | null {
   return d;
 }
 
-export type Wanted = { goatId: number; sizeUs: string; saleChf: number | null; channel: SaleChannel };
+export const AT_A_LOSS = "à perte";
+
+export type Wanted = { goatId: number; sizeUs: string; saleChf: number | null; channel: SaleChannel; /** Waiting for 3 days or more: a small loss is accepted. */ stuck?: boolean };
 export type Limits = { addressId: number; spentTodayChf: number; model: GoatCostModel; /** A person's own limit for this pair. */ maxChf?: number | null };
 
-/** What the pair costs once here: GOAT's total (shipping in it), Swiss VAT, average import fee. */
-export const draftCostChf = (d: Pick<GoatDraft, "totalCents">, m: GoatCostModel): number => goatAllInChf(d.totalCents / 100, { ...m, shipUsd: 0 });
+/** What the pair costs once here: GOAT's total (shipping in it), the card's exchange fee, Swiss VAT, average import fee. */
+export function draftCostChf(d: Pick<GoatDraft, "totalCents">, m: GoatCostModel): number {
+  const usd = d.totalCents / 100;
+  return Math.round((goatAllInChf(usd, { ...m, shipUsd: 0 }) + usd * m.usdChf * cardFxRate()) * 100) / 100;
+}
 
 /** Why this order must not be paid, in the words of the phone; null when it may be. */
 export function draftProblem(d: GoatDraft, want: Wanted, l: Limits): string | null {
@@ -56,10 +69,12 @@ export function draftProblem(d: GoatDraft, want: Wanted, l: Limits): string | nu
   if (cost > PAIR_CAP_CHF) return `${Math.round(cost)} CHF, au-dessus du plafond de ${PAIR_CAP_CHF} CHF par paire`;
   if (l.maxChf != null && cost > l.maxChf) return `${Math.round(cost)} CHF, au-dessus de la limite donnée (${l.maxChf} CHF)`;
   if (l.spentTodayChf + cost > DAY_CAP_CHF) return `plafond de ${DAY_CAP_CHF} CHF par jour atteint (${Math.round(l.spentTodayChf)} CHF déjà dépensés)`;
+  // A person gave the price they accept for this pair: it replaces the loss rule, never the two caps above.
+  if (l.maxChf != null) return null;
   if (!(want.saleChf && want.saleChf > 0)) return "prix de vente inconnu";
   const purchase = purchaseCost({ supplierKey: "goat", priceChf: cost });
   const margin = purchase ? netMargin({ channel: want.channel, saleChf: want.saleChf, purchase }) : null;
-  if (!margin || margin.marginChf < 0) return `à perte : ${Math.round(cost)} CHF tout compris pour une vente à ${Math.round(want.saleChf)} CHF`;
+  if (!margin || margin.marginChf < (want.stuck ? -smallLossChf(want.saleChf) : 0)) return `${AT_A_LOSS} : ${Math.round(cost)} CHF tout compris pour une vente à ${Math.round(want.saleChf)} CHF`;
   return null;
 }
 

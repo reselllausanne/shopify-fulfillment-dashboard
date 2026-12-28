@@ -3,9 +3,12 @@ import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 import { listOpenUnits, setUnitSupply, type BookUnit } from "@/lib/orderbook/book";
+import { ALERT_MAX_AGE_MS } from "@/lib/orderbook/goatOrderAlert";
 import { goatSalesOf, styleOfSku } from "@/lib/orderbook/goatSale";
+import { goatEta } from "@/lib/orderbook/goatSync";
+import { plainRef } from "@/lib/orderbook/rules";
 import { buildTodo } from "@/lib/orderbook/todo";
-import { searchGmailPurchaseHits } from "@/lib/stockxAutoCheckout/prebuyDedupe";
+import { filterRebuyHits, findUnlinkedStockxMatches, searchGmailPurchaseHits } from "@/lib/stockxAutoCheckout/prebuyDedupe";
 import { hold } from "@/lib/stockxBuyer/control";
 import { goatCostModel } from "@/lib/stockxBuyer/goatWatch";
 import { BUYER_DIR, loadReduced, readJson, type Reduced } from "@/lib/stockxBuyer/ledger";
@@ -14,16 +17,18 @@ import { linkedBuyBlocksNewPurchase } from "@/lib/stockxBuyer/refundRelease";
 import type { BuyDeps, GoatJob } from "./buyer";
 import { withGoatCheckout } from "./checkout";
 import { pairKeyOf } from "./claims";
+import { linkGoatPurchase } from "./link";
 
 /** A Galaxus attempt leaves no closing mark when nothing changed: past this age it is an old one. */
 const GALAXUS_ATTEMPT_MS = 30 * 60_000;
 const POSSIBLE_BUY = new Set(["paid_no_number", "inflight_possible_buy", "inflight_unverifiable"]);
 
-/** Pure: what the StockX buyer's ledger says against buying this pair elsewhere. */
-export function stockxSays(r: Reduced, key: string, now: number): string | null {
+/** Pure: what the StockX buyer's ledger says against buying this pair elsewhere. `cancelled`: the purchase that fell through. */
+export function stockxSays(r: Reduced, key: string, now: number, cancelled: string | null = null): string | null {
   for (const [k, a] of r.inflight) if (pairKeyOf(k) === key && (a.source === "shopify" || now - a.t < GALAXUS_ATTEMPT_MS)) return "l'acheteur StockX est dessus";
   for (const [k, s] of r.states) {
     if (pairKeyOf(k) !== key) continue;
+    if (s.status === "bought" && cancelled && plainRef(s.stockxOrderNumber) === plainRef(cancelled)) continue;
     if (s.status === "bought") return "déjà achetée sur StockX";
     if (s.status === "done") return "rien à acheter selon l'acheteur StockX";
     if (s.status === "held") return "mise de côté par une personne";
@@ -72,8 +77,8 @@ export async function findGoatJobs(order?: string): Promise<Array<GoatJob & { or
     (u) =>
       u.state === "ORDERED" &&
       !u.express &&
-      !u.supplyCancelledAt &&
-      !u.supplierRef &&
+      // Nothing bought, or a purchase the supplier cancelled.
+      (!u.supplierRef || u.supplyCancelledAt) &&
       unitKey(u) &&
       // As the StockX buyer: a person handles an order delivered abroad, and a shop line of several pairs.
       (u.channel !== "SHOPIFY" || (["CH", "LI"].includes(String(u.countryCode ?? "CH").toUpperCase()) && perLine.get(u.lineRef) === 1)) &&
@@ -83,34 +88,51 @@ export async function findGoatJobs(order?: string): Promise<Array<GoatJob & { or
   const wanted = units.filter((u) => sales.has(u.id));
   if (!wanted.length) return [];
   const [todo, prices] = await Promise.all([buildTodo(prisma, new Date(), { elsewhere: false }), salePrices(wanted)]);
-  const toBuy = new Set(todo.units.filter((u) => u.issue.kind === "TO_BUY").map((u) => u.id));
+  const toBuy = new Set(todo.units.filter((u) => u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED").map((u) => u.id));
   return wanted.flatMap((u) => {
     const s = sales.get(u.id)!;
     if (!toBuy.has(u.id) || !s.slug) return [];
-    return [{ key: unitKey(u)!, unitId: u.id, orderRef: u.orderRef, title: u.productName, channel: u.channel === "SHOPIFY" ? ("SHOPIFY" as const) : ("GALAXUS" as const), saleChf: prices.get(u.id) ?? null, goatId: s.goatId, slug: s.slug, sizeUs: s.sizeUs, url: s.url, orderedAt: u.orderedAt }];
+    return [{ key: unitKey(u)!, unitId: u.id, orderRef: u.orderRef, title: u.productName, channel: u.channel === "SHOPIFY" ? ("SHOPIFY" as const) : ("GALAXUS" as const), saleChf: prices.get(u.id) ?? null, goatId: s.goatId, slug: s.slug, sizeUs: s.sizeUs, url: s.url, knownChf: s.chf, stuck: Date.now() - u.orderedAt.getTime() >= ALERT_MAX_AGE_MS, orderedAt: u.orderedAt }];
   });
 }
 
 const no = (why: string, tell = false) => ({ why, tell });
 
 async function taken(job: GoatJob): Promise<{ why: string; tell: boolean } | null> {
-  const stockx = stockxSays(await loadReduced(), job.key, Date.now());
-  if (stockx) return no(stockx);
   const u = await prisma.orderBookUnit.findUnique({ where: { id: job.unitId } });
-  if (!u || u.state !== "ORDERED" || u.supplierRef || u.supplyCancelledAt) return no("la commande a changé d'état");
+  const cancelled = u?.supplyCancelledAt ? u.supplierRef : null;
+  const stockx = stockxSays(await loadReduced(), job.key, Date.now(), cancelled);
+  if (stockx) return no(stockx);
+  if (!u || u.state !== "ORDERED" || (u.supplierRef && !cancelled)) return no("la commande a changé d'état");
   if (job.channel === "SHOPIFY") {
     const id = u.lineRef.replace(/\D/g, "");
     const m = await prisma.orderMatch.findMany({ where: { shopifyLineItemId: { in: [u.lineRef, id, `gid://shopify/LineItem/${id}`] } }, select: { stockxOrderNumber: true, stockxStatus: true } });
     if (m.some((x) => linkedBuyBlocksNewPurchase(x))) return no("déjà achetée sur StockX");
+    // The shop itself, now: a line refunded, cancelled or shipped since the last reading is gone from the open lines.
+    const { loadShopifyLine } = await import("@/lib/stockxCheckout");
+    const live = await loadShopifyLine(u.orderRef, u.lineRef, { strictLine: true }).then(() => null, (err: Error) => err.message);
+    if (live) return no(`la boutique ne confirme pas la ligne : ${live.slice(0, 120)}`);
   } else {
     const where = { galaxusOrderLineId: u.lineRef, unitIndex: u.unitIndex };
     const [m, ext] = await Promise.all([prisma.galaxusStockxMatch.findMany({ where, select: { stockxOrderNumber: true, stockxStatus: true } }), prisma.galaxusExternalBuy.count({ where: { ...where, cancelledAt: null } })]);
     if (ext || m.some((x) => linkedBuyBlocksNewPurchase(x))) return no("déjà achetée");
   }
-  // A person may have bought it by hand without noting it: the same mail check as before a StockX purchase. A failure blocks.
+  // A person may have bought it by hand without noting it: on GOAT the mails say it, on StockX the account's own list does
+  // (same model and size, linked to no order). A read that fails blocks the purchase.
   const style = styleOfSku(u.sku, u.sizeLabel) ?? (await styleOfUnit(u.gtin));
-  const hits = await searchGmailPurchaseHits({ shopifyOrderName: u.orderRef, shopifyOrderId: u.orderKey, shopifyLineItemId: u.lineRef, shopifyCreatedAt: u.orderedAt.toISOString(), title: u.productName, sku: style, sizeEU: u.sizeLabel ?? /\(([^()]+)\)\s*$/.exec(u.productName)?.[1] ?? null, gtin: u.gtin });
-  return hits.length ? no(`un mail d'achat ${hits[0].provider} existe déjà pour ce modèle et cette taille (${hits[0].date.slice(0, 10)})`, true) : null;
+  const line = { shopifyOrderName: u.orderRef, shopifyOrderId: u.orderKey, shopifyLineItemId: u.lineRef, shopifyCreatedAt: u.orderedAt.toISOString(), title: u.productName, sku: style, sizeEU: u.sizeLabel ?? /\(([^()]+)\)\s*$/.exec(u.productName)?.[1] ?? null, gtin: u.gtin };
+  const [mails, unlinked] = await Promise.all([searchGmailPurchaseHits(line, { always: true }), findUnlinkedStockxMatches(line)]);
+  let hits = { gmailHits: mails.filter((m) => m.provider === "GOAT"), stxCandidates: unlinked };
+  // What belongs to the cancelled purchase itself is no news; what came after it is.
+  if (cancelled) hits = filterRebuyHits(hits, { stockxOrderNumber: cancelled, purchasedAt: u.purchasedAt });
+  // A number written on another pair of the book is that pair's.
+  const mailNumber = (subject: string) => /#(\d{6,})/.exec(subject)?.[1] ?? "";
+  const numbers = [...new Set([...hits.gmailHits.map((m) => mailNumber(m.subject)), ...hits.stxCandidates.map((c) => c.orderNumber)])].filter(Boolean);
+  const theirs = new Set(numbers.length ? (await prisma.orderBookUnit.findMany({ where: { supplierRef: { in: numbers }, id: { not: u.id } }, select: { supplierRef: true } })).map((x) => x.supplierRef) : []);
+  const stx = hits.stxCandidates.find((c) => !theirs.has(c.orderNumber));
+  if (stx) return no(`un achat StockX de ce modèle et de cette taille n'est lié à aucune commande (${stx.orderNumber})`, true);
+  const mail = hits.gmailHits.find((m) => !theirs.has(mailNumber(m.subject)));
+  return mail ? no(`un mail d'achat GOAT existe déjà pour ce modèle (${mail.date.slice(0, 10)})`, true) : null;
 }
 
 async function styleOfUnit(gtin: string | null): Promise<string | null> {
@@ -128,7 +150,10 @@ export function liveBuyDeps(): BuyDeps {
     checkout: withGoatCheckout,
     model: goatCostModel,
     record: async (job, goatOrder, chf) => {
-      await setUnitSupply(prisma, { unitId: job.unitId, source: "GOAT", actor: "acheteur GOAT", supplierName: "GOAT", supplierRef: goatOrder, purchasedAt: new Date(), note: `Achetée sur GOAT par l'acheteur automatique, environ ${Math.round(chf)} CHF tout compris.` });
+      await setUnitSupply(prisma, { unitId: job.unitId, source: "GOAT", actor: "acheteur GOAT", supplierName: "GOAT", supplierRef: goatOrder, purchasedAt: new Date(), eta: goatEta(new Date()), note: `Achetée sur GOAT par l'acheteur automatique, environ ${Math.round(chf)} CHF tout compris.` });
+      // The channel's record of the purchase (scan, cost, customer mails). The follow-up writes it again if this fails.
+      const u = await prisma.orderBookUnit.findUniqueOrThrow({ where: { id: job.unitId } });
+      await linkGoatPurchase(u, { number: goatOrder, word: null, chf }).catch((err) => console.error("[goat-buyer] purchase record", job.orderRef, err instanceof Error ? err.message : String(err)));
       // The claim already keeps the StockX buyer away; the hold is what the console shows.
       await hold(job.key, `achetée sur GOAT ${goatOrder}`);
     },

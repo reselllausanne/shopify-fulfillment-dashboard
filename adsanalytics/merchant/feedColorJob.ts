@@ -14,6 +14,7 @@ import { resolveAdsConfig } from "@/adsanalytics/config";
 import { searchRows } from "@/adsanalytics/google/adsClient";
 import { insertSupplementalProductAttributes } from "@/adsanalytics/explorer/merchantClient";
 import { feedColor, type FeedColorLanguage } from "@/adsanalytics/merchant/feedColor";
+import { sendAll, type SendOptions, type SendResult } from "@/adsanalytics/merchant/sendAll";
 
 export const MERCHANT_ID = "669442699";
 export const COLOR_SOURCE = `accounts/${MERCHANT_ID}/dataSources/10809487486`;
@@ -76,47 +77,18 @@ export async function readColorways(): Promise<Map<string, string>> {
   return new Map(rows.map((row) => [row.sid.split("/").pop() as string, row.colorway]));
 }
 
-/** Sends the colours in parallel, never faster than `perSecond` (Google allows 1,000 per second). */
-export async function sendColors(
+/** Sends the colours in parallel (see sendAll). */
+export function sendColors(
   writes: readonly ColorWrite[],
   feedLabel: string,
   language: FeedColorLanguage,
-  options: {
-    perSecond: number;
-    concurrency: number;
-    onSent?: (offerId: string) => void;
-    onProgress?: (sent: number, failed: number) => void;
-    send?: typeof insertSupplementalProductAttributes;
-  }
-): Promise<{ sent: number; failed: number; errors: string[] }> {
+  options: SendOptions & { send?: typeof insertSupplementalProductAttributes }
+): Promise<SendResult> {
   const send = options.send ?? insertSupplementalProductAttributes;
-  const startedAt = Date.now();
-  const errors: string[] = [];
-  let next = 0;
-  let sent = 0;
-  let failed = 0;
-  // A wrong setting refuses everything: stop early instead of sending 800,000 refusals.
-  const tooManyFailures = () => failed >= 200 && failed > sent * 0.05;
-
-  const worker = async () => {
-    while (next < writes.length && !tooManyFailures()) {
-      const index = next;
-      next += 1;
-      const wait = startedAt + (index / options.perSecond) * 1000 - Date.now();
-      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-      const { offerId, color } = writes[index];
-      try {
-        await send(MERCHANT_ID, COLOR_SOURCE, { offerId, contentLanguage: language, feedLabel }, { color });
-        sent += 1;
-        options.onSent?.(offerId);
-      } catch (err) {
-        failed += 1;
-        if (errors.length < 10) errors.push(`${offerId}: ${String(err instanceof Error ? err.message : err).slice(0, 300)}`);
-      }
-      if ((sent + failed) % 10_000 === 0) options.onProgress?.(sent, failed);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(options.concurrency, writes.length) }, worker));
-  if (tooManyFailures()) errors.unshift(`stopped after ${failed} refusals`);
-  return { sent, failed, errors };
+  return sendAll(
+    writes,
+    (write) => write.offerId,
+    ({ offerId, color }) => send(MERCHANT_ID, COLOR_SOURCE, { offerId, contentLanguage: language, feedLabel }, { color }),
+    options
+  );
 }

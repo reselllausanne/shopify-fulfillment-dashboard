@@ -31,6 +31,8 @@ export type SystemFacts = {
   /** Warehouse mirror and catalogue passes (WarehouseChannelStockMeta). */
   mirror: { lastOkAt: Date | null; lastRunAt: Date | null; lastError: string | null } | null;
   catalog: { lastOkAt: Date | null; lastRunAt: Date | null; lastError: string | null } | null;
+  /** Hourly check « Galaxus is told the warehouse price » (lib/warehouseChannelStock/galaxusReadBack). */
+  galaxusPrices: { lastOkAt: Date | null; lastRunAt: Date | null; lastError: string | null } | null;
   /** Decathlon loop (decathlon/stock): null = switched off or never passed. */
   decathlon: { lastOkAt: Date | null; lastError: string | null; offers: number | null; pairs: number | null; toLookAt: number } | null;
   /** Shopify price/express bulk feed (.data/shopify-bulk-feed.json). */
@@ -152,6 +154,17 @@ export function judgeSystems(f: SystemFacts): SystemCheck[] {
     else if (c.lastError && olderThan(c.lastOkAt, now, 3 * HOUR)) out.push({ key, label, tone: "bad", fact: `en échec : ${c.lastError.slice(0, 100)}` });
     else if (olderThan(c.lastOkAt, now, 3 * HOUR)) out.push({ key, label, tone: "warn", fact: `dernier passage réussi ${ago(c.lastOkAt, now)}` });
     else out.push({ key, label, tone: "ok", fact: `dernier passage ${ago(c.lastOkAt, now)}` });
+  }
+
+  {
+    const key = "galaxusPrices";
+    const label = "Prix Galaxus = prix entrepôt";
+    const href = "/admin/prix-stock";
+    const c = f.galaxusPrices;
+    if (!c) out.push({ key, label, tone: "off", fact: "pas encore passé (nouveau)", href });
+    else if (c.lastError) out.push({ key, label, tone: "bad", fact: c.lastError.slice(0, 160), href });
+    else if (olderThan(c.lastOkAt, now, 3 * HOUR)) out.push({ key, label, tone: "warn", fact: `dernier contrôle réussi ${ago(c.lastOkAt, now)}`, href });
+    else out.push({ key, label, tone: "ok", fact: `dernier contrôle ${ago(c.lastOkAt, now)}`, href });
   }
 
   {

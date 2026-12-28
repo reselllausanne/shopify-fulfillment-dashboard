@@ -6,7 +6,7 @@ import type { GoatCostModel } from "@/lib/stockxBuyer/goatWatch";
 import { draftCostChf, draftProblem, mayWrite, payGate, readDraft, readPayAnswer, type GoatDraft } from "../buyRules";
 import { buyOnGoat, dueJobs, settleCrashed, type BuyDeps, type GoatJob } from "../buyer";
 import type { PayResult } from "../checkout";
-import { goatHalt, listClaims, oneAtATime, pairKeyOf, readClaim, REFUSED_MS, spentToday, STALE_MS, takenByGoat, writeClaim, type Claim } from "../claims";
+import { CARD_PAUSE_MS, cardPaused, cardRefused, goatHalt, listClaims, oneAtATime, pairKeyOf, readClaim, REFUSED_MS, spentToday, STALE_MS, takenByGoat, writeClaim, type Claim } from "../claims";
 
 const model: GoatCostModel = { usdChf: 0.8, shipUsd: 50, vat: 0.081, importFeeChf: 20, minSavingChf: 30, minSavingPct: 0.12 };
 const ADDRESS = 103838673;
@@ -43,7 +43,7 @@ beforeEach(() => {
 
 describe("what may be paid", () => {
   it("the right pair, new, to the warehouse, with a margin", () => {
-    expect(draftCostChf(draft(), model)).toBeCloseTo(175 * 0.8 * 1.081 + 20, 2);
+    expect(draftCostChf(draft(), model)).toBeCloseTo(175 * 0.8 * (1.081 + 0.02) + 20, 2);
     expect(draftProblem(draft(), want, limits)).toBeNull();
   });
   it.each([
@@ -56,9 +56,23 @@ describe("what may be paid", () => {
     ["over 500 CHF", draft({ finalPriceCents: 60000, pricingBreakdown: { total: { localizedAmount: { amountUsdCents: 60000 } } } }), { saleChf: 2000 }, {}, /500 CHF par paire/],
     ["over 1000 CHF in the day", draft(), {}, { spentTodayChf: 900 }, /1000 CHF par jour/],
     ["over the person's limit", draft(), {}, { maxChf: 150 }, /limite donnée/],
-    ["at a loss", draft(), { saleChf: 172 }, {}, /à perte/],
+    ["at a loss once the card fee is counted", draft(), { saleChf: 178 }, {}, /à perte/],
     ["an unknown sale price", draft(), { saleChf: null }, {}, /inconnu/],
   ])("not %s", (_n, d, w, l, why) => expect(draftProblem(d, { ...want, ...w }, { ...limits, ...l })).toMatch(why));
+  it("a person's own limit accepts a loss, never above that limit nor above the caps", () => {
+    const cost = draftCostChf(draft(), limits.model);
+    const at = (maxChf: number | null, spentTodayChf = 0) => draftProblem(draft(), { ...want, saleChf: 50 }, { ...limits, spentTodayChf, maxChf });
+    expect(at(null)).toMatch(/à perte/);
+    expect(at(Math.ceil(cost))).toBeNull();
+    expect(at(Math.floor(cost) - 1)).toMatch(/limite donnée/);
+    expect(at(Math.ceil(cost), 1000)).toMatch(/par jour/);
+  });
+  it("a small loss only when the order has waited: 25 CHF, 15 % of the sale at most", () => {
+    const at = (saleChf: number, stuck: boolean) => draftProblem(draft(), { ...want, saleChf, stuck }, limits);
+    expect(at(165, false)).toMatch(/à perte/);
+    expect(at(165, true)).toBeNull(); // -14.5
+    expect(at(150, true)).toMatch(/à perte/); // -29
+  });
   it("an order missing a field, or with two totals, is unreadable", () => {
     expect(readDraft(raw({ finalPriceCents: 17400 }))).toBeNull();
     expect(readDraft(raw({ pricingBreakdown: null }))).toBeNull();
@@ -106,9 +120,9 @@ describe("one purchase", () => {
     const d = deps({ taken: async () => (seen.push((readClaim("galaxus:line1:0") as Claim).status), null), pay: async () => (seen.push((readClaim("galaxus:line1:0") as Claim).status), { kind: "paid" }) });
     expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "bought", goatOrder: "789855779" });
     expect(seen).toEqual(["busy", "busy", "paying"]);
-    expect(d.record).toHaveBeenCalledWith(expect.objectContaining({ unitId: "u1" }), "789855779", expect.closeTo(171.34, 1));
+    expect(d.record).toHaveBeenCalledWith(expect.objectContaining({ unitId: "u1" }), "789855779", expect.closeTo(174.14, 1));
     expect(takenByGoat("galaxus:line1:0")).toBe(true);
-    expect(spentToday(listClaims(), NOW)).toBeCloseTo(171.34, 1);
+    expect(spentToday(listClaims(), NOW)).toBeCloseTo(174.14, 1);
     // Never twice.
     expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "skipped" });
     expect(d.pay).toHaveBeenCalledTimes(1);
@@ -147,6 +161,12 @@ describe("one purchase", () => {
     expect(dueJobs([j], listClaims(), new Date(NOW.getTime() + 3_600_000))).toHaveLength(0);
     expect(dueJobs([j], listClaims(), new Date(NOW.getTime() + REFUSED_MS))).toHaveLength(1);
   });
+  it("at a loss: not bought, and the phone stays quiet", async () => {
+    const d = deps();
+    expect(await buyOnGoat(job({ saleChf: 150 }), d, at)).toMatchObject({ kind: "refused", reason: expect.stringContaining("à perte") });
+    expect(d.pay).not.toHaveBeenCalled();
+    expect(d.notify).not.toHaveBeenCalled();
+  });
   it.each([
     ["no clear answer", async () => ({ kind: "unknown", reason: "GOAT n'a pas répondu" }) as PayResult],
     ["the browser dies after the click", async () => { throw new Error("Target closed"); }],
@@ -169,6 +189,21 @@ describe("one purchase", () => {
     const d = deps({ record: async () => { throw new Error("db"); } });
     expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "bought" });
     expect(d.notify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("À noter à la main") }));
+  });
+});
+
+describe("which pairs", () => {
+  it("an order still open is bought whatever its age, on both channels", () => {
+    const old = new Date(NOW.getTime() - 30 * 86_400_000);
+    const jobs = [{ ...job({ key: "shopify:1", channel: "SHOPIFY" }), orderedAt: old }, { ...job(), orderedAt: old }, { ...job({ key: "shopify:2", channel: "SHOPIFY" }), orderedAt: NOW }];
+    expect(dueJobs(jobs, [], NOW).map((j) => j.key)).toEqual(["shopify:1", "galaxus:line1:0", "shopify:2"]);
+  });
+});
+
+describe("a pair GOAT is known to sell far above the sale", () => {
+  it("is not opened; a small gap is looked at", () => {
+    const at = (knownChf?: number, stuck = false) => dueJobs([{ ...job({ saleChf: 200, knownChf, stuck }), orderedAt: NOW }], [], NOW).length;
+    expect([at(), at(180), at(208), at(230), at(230, true), at(245, true)]).toEqual([1, 1, 1, 0, 1, 0]);
   });
 });
 
@@ -198,5 +233,27 @@ describe("after a crash, and side by side", () => {
     const inside = await oneAtATime(async () => await oneAtATime(async () => "second"));
     expect(inside).toBeNull();
     expect(await oneAtATime(async () => "next")).toBe("next");
+  });
+});
+
+describe("an empty card", () => {
+  const EMPTY = "GOAT refuse : There was a problem processing your payment. Your payment could not be processed due to insufficient funds.";
+
+  it("rings about the card, not about the pair, and everything waits 3 h", async () => {
+    const d = deps({ pay: async () => ({ kind: "refused", reason: EMPTY }) });
+    expect((await buyOnGoat(job(), d, at)).kind).toBe("refused");
+    expect(d.notify).toHaveBeenCalledTimes(1);
+    expect((d.notify.mock.calls as unknown[][])[0][0]).toMatchObject({ dedupeKey: "goat-card" });
+    expect(d.record).not.toHaveBeenCalled();
+    expect(takenByGoat("galaxus:line1:0")).toBe(false);
+    expect(cardPaused(listClaims(), NOW)).toBe(true);
+    const later = new Date(NOW.getTime() + CARD_PAUSE_MS);
+    expect(cardPaused(listClaims(), later)).toBe(false);
+    expect(dueJobs([{ ...job(), orderedAt: NOW }], listClaims(), later)).toHaveLength(1);
+  });
+
+  it("another refusal does not stop the other pairs", () => {
+    expect(cardRefused("GOAT demande le code au dos de la carte")).toBe(false);
+    expect(cardRefused("la page GOAT ne répond pas (taille)")).toBe(false);
   });
 });
