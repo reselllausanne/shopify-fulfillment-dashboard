@@ -12,6 +12,7 @@ import {
   looksLikeManualQuery,
   shouldAllowScanAutoActions,
 } from "./scanInputGuards";
+import { fixSwappedUpsCode } from "./swappedKeyboard";
 import {
   activatePrintStation,
   deactivatePrintStation,
@@ -1756,7 +1757,7 @@ export default function LegacyScanPage() {
     opts?: { fromScannerBurst?: boolean; fromSuggestion?: boolean }
   ) => {
     const startedAt = Date.now();
-    const rawCode = overrideCode !== undefined ? overrideCode : code;
+    const rawCode = fixSwappedUpsCode(overrideCode !== undefined ? overrideCode : code);
     const scanCodeForPacking = String(rawCode ?? "").trim();
     const allowAutoActions = shouldAllowScanAutoActions({
       code: scanCodeForPacking,

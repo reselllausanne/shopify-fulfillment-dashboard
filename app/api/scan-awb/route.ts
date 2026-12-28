@@ -1,4 +1,5 @@
 import { pickOpenOrderMatch } from "@/app/lib/pickOpenOrderMatch";
+import { fixSwappedUpsCode } from "@/app/scan/swappedKeyboard";
 import { withCatalogImages } from "@/lib/orderbook/images";
 import { equivalentGtins } from "@/lib/barcodeAlias";
 import { NextRequest, NextResponse } from "next/server";
@@ -291,7 +292,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const rawCode = body?.code;
     const scanSessionKey = String(body?.scanSessionKey ?? "").trim() || null;
     scanSessionKeyForLog = scanSessionKey;
-    const rawClean = String(rawCode ?? "").trim();
+    const rawClean = fixSwappedUpsCode(String(rawCode ?? "").trim());
     rawCleanForLog = rawClean;
     // Include DHL JJD→10-digit AWB variants; StockX stores the short AWB, scanners often send JJD…
     const awbCandidates = awbLookupCandidates(rawClean);
