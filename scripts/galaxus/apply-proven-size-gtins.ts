@@ -227,6 +227,13 @@ async function main() {
     await tx.$executeRaw`
       UPDATE "ChannelListingState" c SET "supplierVariantId" = v.sv, "updatedAt" = ${now}
       FROM unnest(${offers.map((o) => o.id)}::text[], ${offers.map((o) => o.to)}::text[]) AS v(id, sv) WHERE c."id" = v.id`;
+    // Our own pairs: the warehouse mirror remembers the shop size of each barcode. Forgotten here, it asks the shop again
+    // and moves the pair (Hoka 28.12: the 38 2/3 stayed on sale as a 38, 48 h, after its barcode had moved).
+    const moved = shopChanges.flatMap((c) => c.variants.map((v) => v.id));
+    await tx.$executeRaw`
+      UPDATE "WarehouseShopifyListing" SET "variantId" = NULL, "productId" = NULL, "inventoryItemId" = NULL, "resolveError" = NULL, "resolvedAt" = NULL,
+        "qty" = NULL, "priceChf" = NULL, "owner" = NULL, "delivery48h" = false, "updatedAt" = ${now}
+      WHERE "variantId" = ANY(${moved}::text[]) AND "gtinKey" = ANY(${[...codes].map(bare)}::text[])`;
   }, { timeout: 180_000, maxWait: 30_000 });
   console.log("database written");
 
