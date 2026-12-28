@@ -1,7 +1,8 @@
 import { prisma, prismaDirect } from "@/app/lib/prisma";
 import { validateGtin } from "@/app/lib/normalize";
 import { withOfficialGtins } from "@/galaxus/gtin/officialGtins";
-import { fetchStockxProductByIdOrSlugRaw, extractVariantGtin, extractVariantEan } from "@/galaxus/kickdb/client";
+import { extractVariantGtin, extractVariantEan } from "@/galaxus/kickdb/client";
+import { fetchListedProductRaw } from "@/pckt/goatPrices";
 import { assertMappingIntegrity, buildProviderKey } from "@/galaxus/supplier/providerKey";
 import { stxDataSource } from "@/pckt/config";
 import { listForceImportStxSupplierVariantIds } from "@/galaxus/stx/forceImportSlugs";
@@ -698,7 +699,7 @@ export async function runStxSync(options: StxSyncOptions = {}): Promise<StxSyncR
         if (!dbProductId || !fetchId) return;
         let payload: any;
         try {
-          const res = await fetchStockxProductByIdOrSlugRaw(fetchId);
+          const res = await fetchListedProductRaw(fetchId);
           payload = res.product;
         } catch {
           return;
@@ -1057,7 +1058,7 @@ export async function runStxPriceStockRefresh(options: StxSyncOptions = {}): Pro
           if (!dbProductId || !fetchId) return empty;
           let payload: any;
           try {
-            const res = await fetchStockxProductByIdOrSlugRaw(fetchId);
+            const res = await fetchListedProductRaw(fetchId);
             payload = res.product;
           } catch {
             // Rotate past permanent KickDB failures; still mark as touched below.
@@ -1168,7 +1169,7 @@ export async function runStxPriceStockRefresh(options: StxSyncOptions = {}): Pro
 /**
  * Same as one product in `runStxPriceStockRefresh`, but keyed by StockX slug / `urlKey`.
  * Resolves `KickDBProduct` in DB so `zeroStockForStxVariantsNotInEligibleBatch` uses the real `kickdbProductId`
- * while `fetchStockxProductByIdOrSlugRaw` still prefers `urlKey` when stored (slug vs UUID freshness).
+ * while `fetchListedProductRaw` still prefers `urlKey` when stored (slug vs UUID freshness).
  */
 export async function refreshStxProductByUrlKey(urlKey: string): Promise<StxSyncResult> {
   const slug = String(urlKey ?? "").trim();
@@ -1198,7 +1199,7 @@ export async function refreshStxProductByUrlKey(urlKey: string): Promise<StxSync
 
   let payload: any;
   try {
-    const res = await fetchStockxProductByIdOrSlugRaw(fetchId);
+    const res = await fetchListedProductRaw(fetchId);
     payload = res.product;
   } catch (err) {
     console.warn("[galaxus][sync:stx-urlkey] fetch failed", { fetchId, err });
@@ -1340,7 +1341,7 @@ export async function refreshStxProductsByKickdbProductIds(
         const fetchId = kickRow ? kickdbStockxFetchId(kickRow) : cleanId;
         let payload: any;
         try {
-          const res = await fetchStockxProductByIdOrSlugRaw(fetchId);
+          const res = await fetchListedProductRaw(fetchId);
           payload = res.product;
         } catch {
           failedProductIds.push(cleanId);

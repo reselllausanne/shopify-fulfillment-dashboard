@@ -400,3 +400,21 @@ describe("best source — the same pair under another barcode", () => {
     expect((await loadSupplierRows(db(false), "888408260963")).map((r) => r.id)).toEqual(["stx-own"]);
   });
 });
+
+describe("a StockX size on sale at a GOAT price", () => {
+  it("shows StockX at its own price and GOAT apart, with its page", async () => {
+    const stx = row({ supplierVariantId: "stx_v1", price: 193, standardBuyPrice: 193, deliveryType: "standard" });
+    const db = {
+      variantMapping: { findMany: vi.fn().mockResolvedValue([]) },
+      supplierVariant: { findMany: vi.fn().mockResolvedValue([stx]) },
+      $queryRawUnsafe: vi.fn().mockResolvedValue([{ variantId: "v1", goatId: 7, slug: "dunk-low-dd1391-100", name: "Nike Dunk Low 'Panda'", use: { size: "9", usd: 150, chf: 193, stx: 251, price: 251, stock: 4 } }]),
+    } as unknown as BestSourceDb;
+    const rows = await loadSupplierRows(db, "194513902217");
+    const r = buildBestSource({ rows, gtin: "194513902217", sizeLabel: "42.5", line: null, sale: null, live: null, now: NOW });
+    expect(r.offers.map((o) => [o.supplier, o.lane, o.costChf, o.url])).toEqual([
+      ["GOAT", null, 193, "https://www.goat.com/sneakers/dunk-low-dd1391-100"],
+      ["StockX", "standard", 251, null],
+    ]);
+    expect(r.stockx?.chf).toBe(251);
+  });
+});

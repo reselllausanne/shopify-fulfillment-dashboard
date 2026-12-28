@@ -18,6 +18,8 @@ import {
   type PurchaseCost,
   type SaleChannel,
 } from "@/lib/profitability";
+import { goatUrl } from "@/lib/stockxBuyer/goatWatch";
+import { goatUsesFor, rowWithoutGoat } from "@/pckt/goatPrices";
 import { gtinKey, parseSize, sizeMatch } from "./buyElsewhere";
 import { CHANNEL_LABEL, CHANNELS, type Channel } from "./types";
 
@@ -50,6 +52,7 @@ export const MAX_ROWS = 100;
 
 const SUPPLIER_LABELS: Record<string, string> = {
   stx: "StockX",
+  goat: "GOAT",
   ner: "NER",
   gld: "Golden",
   golden: "Golden",
@@ -87,6 +90,8 @@ export type SupplierRow = {
   updatedAt: Date | string | null;
   /** Found under another barcode of the same model and size (KickDB), not under the line's own. */
   otherBarcode?: boolean;
+  /** The page of the offer, when the row knows it (GOAT). */
+  offerUrl?: string | null;
 };
 
 export type BestSourceOffer = {
@@ -334,7 +339,7 @@ export function buildBestSource(input: BestSourceInput): BestSourceResult {
     if (!(stock > 0)) continue;
     const seenAt = iso(row.lastSyncAt ?? row.updatedAt);
     const sizeSeen = text(row.sizeNormalized) ?? text(row.sizeRaw);
-    const url = isStockx ? null : (readLandedNote(row.manualNote)?.url ?? null);
+    const url = isStockx ? null : (row.offerUrl ?? readLandedNote(row.manualNote)?.url ?? null);
     const lanes = isStockx ? stockxLanes(row) : [{ lane: null, priceChf: positive(row.price) }];
     for (const { lane, priceChf } of lanes) {
       if (priceChf == null) continue;
@@ -416,7 +421,7 @@ export function buildBestSource(input: BestSourceInput): BestSourceResult {
 // ───────────────────────────── Reads ─────────────────────────────
 
 export type BestSourceDb = Pick<PrismaClient, "orderBookUnit" | "buyerLineVerdict" | "orderMatch" | "galaxusOrderLine" | "decathlonOrderLine" | "variantMapping" | "supplierVariant" | "partner"> &
-  Partial<Pick<PrismaClient, "kickDBVariant">>;
+  Partial<Pick<PrismaClient, "kickDBVariant" | "$queryRawUnsafe">>;
 
 /** At most this many other barcodes of the same model and size are searched. */
 export const MAX_SIBLING_GTINS = 12;
@@ -503,7 +508,23 @@ async function loadBarcodeRows(db: BestSourceDb, gtin: string): Promise<Supplier
     select: ROW_SELECT,
     take: MAX_ROWS,
   });
-  return rows as unknown as SupplierRow[];
+  return splitGoat(db, rows as unknown as SupplierRow[]);
+}
+
+/**
+ * A StockX row whose price is GOAT's (pckt/goatLane.ts) becomes two: StockX at its own price, and GOAT with its page.
+ * GOAT's price is all in (shipping, VAT, import).
+ */
+async function splitGoat(db: BestSourceDb, rows: SupplierRow[]): Promise<SupplierRow[]> {
+  const uses = await goatUsesFor(rows.map((r) => r.supplierVariantId), db);
+  if (!uses.size) return rows;
+  return rows.flatMap((r) => {
+    const use = uses.get(r.supplierVariantId);
+    if (!use) return [r];
+    const id = r.supplierVariantId.replace(/^stx_/, "goat_");
+    const goat: SupplierRow = { ...r, id: `${r.id}:goat`, supplierVariantId: id, providerKey: null, price: use.chf, stock: 1, supplierProductName: use.name ?? r.supplierProductName, manualLock: false, manualStock: null, manualNote: null, deliveryType: null, standardBuyPrice: null, expressBuyPrice: null, offerUrl: goatUrl(use.slug, use.size) };
+    return [rowWithoutGoat(r, use), goat];
+  });
 }
 
 export async function loadPartnerNames(db: BestSourceDb, keys: string[]): Promise<Map<string, string>> {

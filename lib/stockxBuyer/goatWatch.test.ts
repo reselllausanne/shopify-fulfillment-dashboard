@@ -6,6 +6,8 @@ import {
   goatCostModel,
   goatCostModelFromEnv,
   goatLinkTarget,
+  goatPlan,
+  GOAT_BY_HAND_MS,
   goatStyleId,
   goatUrl,
   lookupGoatAsk,
@@ -117,5 +119,26 @@ describe("the live GOAT price", () => {
     expect((await goatCostModel(env, t, answer({ rates: { CHF: 0.8648 } }))).usdChf).toBe(0.8648);
     expect((await goatCostModel(env, t + 2 * day, down)).usdChf).toBe(0.8648);
     expect((await goatCostModel({ GOAT_USD_CHF: "0.9" } as unknown as NodeJS.ProcessEnv, t + 4 * day, down)).usdChf).toBe(0.9);
+  });
+});
+
+describe("goatPlan: a pair sold at a GOAT price", () => {
+  const cheaper = { kind: "goat_cheaper", goatChf: 200, stockxChf: 250, savingChf: 50, savingPct: 0.2, askUsd: 150 } as const;
+  const base = { verdict: cheaper, stockxChf: 250, stockxMarginPct: -3, soldAtGoat: true, mayWait: true, firstSeenAt: null, now: 1_000 };
+  it("is left to a person when StockX leaves no margin, for two days", () => {
+    expect(goatPlan(base)).toBe("by_hand");
+    expect(goatPlan({ ...base, firstSeenAt: 0, now: GOAT_BY_HAND_MS - 1 })).toBe("by_hand");
+    expect(goatPlan({ ...base, firstSeenAt: 0, now: GOAT_BY_HAND_MS })).toBe("none");
+  });
+  it("keeps the 30 minute pause when StockX still pays, once", () => {
+    expect(goatPlan({ ...base, stockxMarginPct: 12 })).toBe("pause");
+    expect(goatPlan({ ...base, stockxMarginPct: 12, firstSeenAt: 0 })).toBe("none");
+  });
+  it("never for express, a rebuy or an old order, a size sold at a StockX price, a small saving", () => {
+    expect(goatPlan({ ...base, mayWait: false })).toBe("pause");
+    expect(goatPlan({ ...base, mayWait: false, firstSeenAt: 0 })).toBe("none");
+    expect(goatPlan({ ...base, soldAtGoat: false })).toBe("pause");
+    expect(goatPlan({ ...base, verdict: { kind: "stockx_ok", goatChf: 240, stockxChf: 250 } })).toBe("none");
+    expect(goatPlan({ ...base, verdict: { kind: "no_goat", reason: "no_ask" } })).toBe("none");
   });
 });

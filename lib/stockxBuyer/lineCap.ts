@@ -27,7 +27,7 @@ export function lineCapBypassesBlock(
   hasCap: boolean
 ): boolean {
   if (!hasCap) return false;
-  if (status === "too_expensive" && (reason === "margin_abort" || reason === "margin")) return true;
+  if (status === "too_expensive" && (reason === "margin_abort" || reason === "margin" || reason === "goat_cheaper")) return true;
   return status === "needs_review" && reason === "payment_declined";
 }
 

@@ -222,6 +222,7 @@ const REASON_FR: Record<string, string> = {
   margin: "Au-dessus de la perte acceptée",
   margin_abort: "Au-dessus de la perte acceptée",
   cap: "Au-dessus du plafond de la ligne",
+  goat_cheaper: "Vendue au prix GOAT : à acheter sur GOAT",
 };
 
 function reasonText(reason: string | null): string {

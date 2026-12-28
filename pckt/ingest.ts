@@ -13,9 +13,12 @@
 import { isHiddenStxVariant } from "@/galaxus/stx/variantPriceLanes";
 import { prisma } from "@/app/lib/prisma";
 import { upsertKickdbProductPayload, type KickdbUpsertResult } from "@/galaxus/kickdb/upsertProduct";
+import { goatCostModel } from "@/lib/stockxBuyer/goatWatch";
 import { pcktClient, PcktNotFoundError } from "./client";
 import { applyLanesToCompatPayload } from "./compat";
 import { fetchPcktProductCompat } from "./fetch";
+import { goatRuleFromEnv, withGoatOffer } from "./goatLane";
+import { loadGoatOffers } from "./goatPrices";
 import { lanesFromPriceItems } from "./snapshot";
 
 export { fetchPcktProductCompat } from "./fetch";
@@ -180,6 +183,8 @@ export async function ingestPcktPricesForProducts(
       batch
     );
     const rawById = new Map(stored.map((r) => [r.kickdbProductId, r.rawJson]));
+    const goat = await loadGoatOffers(batch);
+    const goatCost = await goatCostModel();
     const unchangedIds: string[] = [];
 
     await mapPool(batch, concurrency, async (productId) => {
@@ -195,16 +200,17 @@ export async function ingestPcktPricesForProducts(
           addFull(await ingestPcktProduct(productId), productId);
           return;
         }
-        const merged = {
+        const stockx = {
           ...applyLanesToCompatPayload(existing as Record<string, unknown>, lanes, tickAt),
           price_rule: PCKT_PRICE_RULE,
           hidden_sizes_dropped: true,
         };
+        const merged = withGoatOffer(stockx, goat.get(productId)?.offer ?? null, goatCost, { rule: goatRuleFromEnv(), previous: existing });
         if (skipUnchanged && !needsPriceRuleRewrite(existing, merged) && !needsHiddenSizeRewrite(existing, merged) && compatAskSignature(existing) === compatAskSignature(merged)) {
           unchangedIds.push(productId);
           return;
         }
-        const res = await upsertKickdbProductPayload({ data: merged, priceOnly: true, existingRaw: existing, skipShopifyPriceSync: true });
+        const res = await upsertKickdbProductPayload({ data: merged, priceOnly: true, existingRaw: existing, skipShopifyPriceSync: true, goat: goat.get(productId) ?? null });
         if (!res.ok) {
           result.errors.push({ productId, error: res.error });
           return;

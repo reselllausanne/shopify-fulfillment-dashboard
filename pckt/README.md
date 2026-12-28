@@ -113,6 +113,29 @@ re-fetching a product between waves returns identical data. Rules:
 
 Shopify and Galaxus both read the DB; neither triggers a pckt call.
 
+## GOAT next to StockX (2026-12-28)
+
+GOAT is one more `standard` offer on a StockX size: same page, same barcode, same Galaxus record. It is used when it
+costs at least 12 % less than every StockX lane, all costs in, or when StockX has nobody selling the size.
+
+- **Row** (`pckt/goatLane.ts`): in `KickDBProduct.rawJson` the size's `standard` row becomes the GOAT offer, marked
+  `source: "goat"`; its `price` is the StockX ask that would cost us the same, so Galaxus, Shopify and the page creator
+  price it with no change. The StockX row is kept inside (`stockx`) and comes back when GOAT leaves.
+  Cost: `goatAllInChf`, (ask + 50 USD) in CHF + 8.1 % + 20 CHF.
+- **Link** (`pckt/goatLink.ts`): same style id only (1,046 of 1,046 right on 2026-12-28), women's sizes only on a women's
+  GOAT product. Refused: sets, packs, special boxes, widths one name says and not the other, shoes of brands GOAT lists in
+  British or Italian sizes (Prada, Gucci, Dr. Martens…), a size listed twice, a price under 35 % or over 250 % of the model's middle price.
+- **Asks** (`pckt/goatPrices.ts`, table `GoatProductLink`): GOAT's daily Hong Kong and American lists give the Swiss price
+  (2 % too high in the middle, 1 % of sizes more than 3 % too low), GOAT itself for the models we really sell. An ask older
+  than 36 h is no offer: a stopped worker brings StockX prices back with the daily sweep. `inUse` = the sizes on sale from GOAT and what
+  StockX alone would give.
+- **Worker** `worker-goat-prices` (`scripts/workers/goatPricesWorker.ts`): links `GOAT_LINK_PER_HOUR` (10 000) products an
+  hour, reads the sizes on sale once a day after 06:00 UTC and the rest every third day, and reprices at once the products
+  whose GOAT asks moved (1 % or more). StockX moves go through `worker-pckt-changes`, which applies the GOAT offers too. Waits under `GOAT_MIN_CREDITS` (40 000). About 5 000 credits a day.
+- **StockX alone**: code that pays StockX or prices our own pairs must not see GOAT: `fetchStockxProductByIdOrSlugRaw`,
+  `stockxRowAlone`, `atStockxPrice`. Code that writes prices or stock uses `fetchListedProductRaw`.
+- `GOAT_OFFERS=0` takes GOAT out everywhere (prices go back at the next read), `GOAT_OFFER_MIN_SAVING_PCT` moves the 12 %.
+
 ## Lanes and buying
 
 Never sum lanes. `standard` feeds the standard buy price. Express is per channel
