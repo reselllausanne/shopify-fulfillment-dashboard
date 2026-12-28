@@ -28,6 +28,11 @@ describe("the StockX buyer has the pair", () => {
     expect(says("galaxus:l:0", attempt("galaxus:l:0", T - 3_600_000))).toBeNull();
     expect(says("shopify:1", attempt("shopify:1", T - 3_600_000))).toMatch(/dessus/);
   });
+  it("a purchase StockX cancelled does not block; a newer one does", () => {
+    const bought = (n: string): LedgerEvent => ({ t: T, ev: "state", state: { key: "shopify:1", status: "bought", at: T, tries: 1, source: "shopify", orderRef: "1", stockxOrderNumber: n } as JobState });
+    expect(stockxSays(reduceEvents([bought("03-AAA")]), "shopify:1", T, "03-AAA")).toBeNull();
+    expect(stockxSays(reduceEvents([bought("03-BBB")]), "shopify:1", T, "03-AAA")).toMatch(/achetée/);
+  });
   it("same key as the StockX buyer, per channel", () => {
     const u = { lineRef: "gid://shopify/LineItem/77", unitIndex: 0, orderRef: "#1" };
     expect(unitKey({ ...u, channel: "SHOPIFY" })).toBe("shopify:77");

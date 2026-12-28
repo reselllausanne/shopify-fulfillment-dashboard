@@ -59,6 +59,12 @@ describe("what may be paid", () => {
     ["at a loss once the card fee is counted", draft(), { saleChf: 178 }, {}, /à perte/],
     ["an unknown sale price", draft(), { saleChf: null }, {}, /inconnu/],
   ])("not %s", (_n, d, w, l, why) => expect(draftProblem(d, { ...want, ...w }, { ...limits, ...l })).toMatch(why));
+  it("a small loss only when the order has waited: 25 CHF, 15 % of the sale at most", () => {
+    const at = (saleChf: number, stuck: boolean) => draftProblem(draft(), { ...want, saleChf, stuck }, limits);
+    expect(at(165, false)).toMatch(/à perte/);
+    expect(at(165, true)).toBeNull(); // -14.5
+    expect(at(150, true)).toMatch(/à perte/); // -29
+  });
   it("an order missing a field, or with two totals, is unreadable", () => {
     expect(readDraft(raw({ finalPriceCents: 17400 }))).toBeNull();
     expect(readDraft(raw({ pricingBreakdown: null }))).toBeNull();
@@ -188,8 +194,8 @@ describe("which pairs", () => {
 
 describe("a pair GOAT is known to sell far above the sale", () => {
   it("is not opened; a small gap is looked at", () => {
-    const at = (knownChf?: number) => dueJobs([{ ...job({ saleChf: 200, knownChf }), orderedAt: NOW }], [], NOW).length;
-    expect([at(), at(180), at(208), at(230)]).toEqual([1, 1, 1, 0]);
+    const at = (knownChf?: number, stuck = false) => dueJobs([{ ...job({ saleChf: 200, knownChf, stuck }), orderedAt: NOW }], [], NOW).length;
+    expect([at(), at(180), at(208), at(230), at(230, true), at(245, true)]).toEqual([1, 1, 1, 0, 1, 0]);
   });
 });
 

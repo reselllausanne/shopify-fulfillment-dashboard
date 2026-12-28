@@ -128,7 +128,9 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
       const relinkKept = relink.keep;
       if (relink.source !== undefined) data.supplySource = relink.source;
       // A purchase a person, the mailbox or the GOAT buyer gave stands as long as the channel knows of none.
-      const keptSupply = relinkKept || (!supplyKnown && isOutsideSupply(prior.supplySource));
+      // So does one made after the channel's own fell through: the channel goes on repeating the cancelled number.
+      const replaced = o.supply.stage === "CANCELLED" && isOutsideSupply(prior.supplySource) && !prior.supplyCancelledAt && Boolean(prior.supplierRef) && plainRef(prior.supplierRef) !== plainRef(o.supply.supplierRef);
+      const keptSupply = relinkKept || replaced || (!supplyKnown && isOutsideSupply(prior.supplySource));
       // A purchase that fell through keeps its references (that is the history); one that simply vanished is forgotten.
       const supply: Array<[keyof BookUnit, unknown]> = keptSupply
         ? []
@@ -154,7 +156,7 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
           events.push({ unitId: prior.id, kind: "FACT", source: "CHANNEL", note: factNote(field, value), payload: { field, from: prior[field] ?? null, to: value ?? null } as Prisma.InputJsonValue, at: now });
         }
       }
-      if (relinkKept) {
+      if (relinkKept || replaced) {
         // The channel speaks of a purchase that is not this unit's any more.
       } else if (target.supplyCancelled && !prior.supplyCancelledAt) {
         data.supplyCancelledAt = now;
