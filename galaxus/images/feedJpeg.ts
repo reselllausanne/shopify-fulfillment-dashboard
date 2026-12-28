@@ -3,10 +3,10 @@
  * refused with "Image download error" (2026-12-25: 53,958 of 54,002 refusals were WebP).
  *
  * Two cases, applied while the CSV is written so the million snapshot rows are not rewritten in the database:
- * - shops that publish the same picture as .jpg next to the .webp (checked 2026-12-26): only the extension changes;
+ * - shops that publish the same picture as .jpg next to the .webp (checked 2026-12-26, ftshp 2026-12-28): only the extension changes;
  * - tradeinn, which answers WebP whatever the address says: our public route converts the picture on the fly.
  */
-const JPG_TWIN_HOSTS = /^(?:images-\d\.cdn\.hhv\.de|www\.gigasport\.ch|www\.kastner-oehler\.ch|titoloshop\.com)$/;
+const JPG_TWIN_HOSTS = /^(?:images-\d\.cdn\.hhv\.de|www\.gigasport\.ch|www\.kastner-oehler\.ch|titoloshop\.com|static\.ftshp\.digital)$/;
 const TRADEINN = /^https:\/\/www\.tradeinn\.com\/f\/(\d{1,10})\/(\d{1,12})\/(\d{1,12}(?:_\d{1,3})?)\.webp$/i;
 
 export const FEED_IMAGE_COLUMNS = ["MainImageUrl", "ImageUrl_1", "ImageUrl_2"] as const;
