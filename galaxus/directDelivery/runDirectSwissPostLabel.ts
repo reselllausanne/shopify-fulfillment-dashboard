@@ -426,7 +426,7 @@ export async function runDirectSwissPostLabelForOrder(
 
   let swissRes;
   try {
-    swissRes = await requestSwissPostLabelForOrderWithTrackingHint(order, hint);
+    swissRes = await requestSwissPostLabelForOrderWithTrackingHint(order, hint, selection.map((item) => item.lineId));
   } catch (err: any) {
     // Partial parcel is freshly created this call — drop it on label failure so the
     // selected pair is not left reserved (blocking a retry).
