@@ -174,13 +174,19 @@ async function split(entry: Entry, busy: ReadonlySet<string>): Promise<{ status:
   const summary = `stay ${plan.staying}, leave ${plan.move.length}, barcode ${plan.rebarcode.length}, sold out ${plan.soldOut.length}`;
   if (!APPLY) return { status: "planned", created: moved.filter((r) => Number(r.stock ?? 0) > 0).length, detail: summary };
 
+  // Left behind by a run cut off while making the page: a second attempt would make a second page.
+  const started = path.join(DIR, `${entry.page}-started`);
+  if (fs.existsSync(started)) return { status: "interrupted", detail: `a person must look, then delete ${started}` };
+
   const cls = await prisma.$queryRawUnsafe(
     `SELECT * FROM "ChannelListingState" WHERE id = ANY($1::text[])`,
     rows.map((r) => r.cls).filter(Boolean)
   );
   fs.writeFileSync(path.join(DIR, `${entry.page}-before.json`), JSON.stringify({ entry, page, links, cls }, null, 1));
 
+  fs.writeFileSync(started, new Date().toISOString());
   const made = await createOwnPage(entry.slug, path.join(DIR, `${entry.page}-create.log`));
+  if (!made.ok && made.reason !== "no_answer") fs.rmSync(started);
   if (!made.ok) return { status: made.reason === "limit" ? "limit" : "not created", detail: made.reason };
   fs.writeFileSync(path.join(DIR, `${entry.page}-new.txt`), made.productId);
   try {
@@ -189,6 +195,7 @@ async function split(entry: Entry, busy: ReadonlySet<string>): Promise<{ status:
     // The new page exists but the rest did not go through: stop here, a person must look.
     throw new Error(`HALF DONE ${entry.page} -> ${made.productId}: ${err instanceof Error ? err.message : err}`);
   }
+  fs.rmSync(started);
   return { status: "split", created: made.created, detail: `${summary} -> ${made.productId}` };
 }
 
