@@ -28,6 +28,11 @@ function isAbsoluteUrl(value: string): boolean {
   }
 }
 
+/** GOAT sends cut-out PNGs: on a page or in a feed they need a white background. */
+function isTransparentPngHost(url: string): boolean {
+  return url.startsWith("https://image.goat.com/");
+}
+
 function normalizeContentType(value: string | null): string {
   if (!value) return "";
   return value.split(";")[0]?.trim().toLowerCase() ?? "";
@@ -116,8 +121,8 @@ export async function hostSupplierImage(params: {
   const download = await downloadImage(sourceImageUrl);
   let buffer = download.buffer;
   let contentType = download.contentType;
-  if (!SUPPORTED_CONTENT_TYPES.has(contentType)) {
-    buffer = await sharp(buffer).jpeg({ quality: 90 }).toBuffer();
+  if (!SUPPORTED_CONTENT_TYPES.has(contentType) || isTransparentPngHost(sourceImageUrl)) {
+    buffer = await sharp(buffer).flatten({ background: "#ffffff" }).jpeg({ quality: 90 }).toBuffer();
     contentType = "image/jpeg";
   }
   const extension = extensionFromContentType(contentType);

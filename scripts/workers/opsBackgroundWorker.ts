@@ -3,6 +3,7 @@ import { resolveAppOriginForPartnerJobs } from "@/app/lib/partnerJobOrigin";
 import { rebuildFeedSnapshotFromExports } from "@/galaxus/exports/feedSnapshot";
 import { rebuildMasterSpecsSnapshot } from "@/galaxus/exports/masterSpecsSnapshot";
 import { MASTER_SPECS_REBUILD_JOB_NAME } from "@/galaxus/exports/masterSpecsSnapshotAsync";
+import { startMissingPhotosLoop } from "@/galaxus/images/missingPhotos";
 import { resolveImageSyncSupplierKeys, runImageSync } from "@/galaxus/jobs/imageSync";
 import { runStockPriceSync } from "@/galaxus/jobs/stockSync";
 import { runStxHotSellersRefresh } from "@/galaxus/jobs/stxHotSellersRefresh";
@@ -97,6 +98,8 @@ async function run() {
   // On unless SHOPIFY_CATEGORY_SYNC=0: each night, products whose Shopify category contradicts
   // StockX's own category path (a figurine under "Sneakers") are corrected (shopify/classify).
   startShopifyCategorySyncLoop();
+  // On unless MISSING_PHOTOS=0: once a day, StockX products without a photo get GOAT's photo of the same style code.
+  startMissingPhotosLoop();
   // On unless VINTED_MONITOR=0: saved Vinted searches of the /vinted page, polled through pckt.sh (idle without a watch).
   startVintedMonitorLoop();
 
