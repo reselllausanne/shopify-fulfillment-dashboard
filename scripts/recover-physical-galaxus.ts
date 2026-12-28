@@ -24,6 +24,7 @@ import {
   assertMappingIntegrity,
   buildProviderKey,
 } from "@/galaxus/supplier/providerKey";
+import { standInsAllowed } from "@/galaxus/jobs/physicalStockRecovery";
 
 const VAT_DIVISOR = 1.081;
 const FALLBACK_PRICE_CHF = 150; // last-resort sell price if Shopify has none
@@ -119,6 +120,12 @@ async function main() {
   const skipFeed = process.argv.includes("--skip-feed");
   const limitArg = process.argv.find((a) => a.startsWith("--limit="));
   const limit = limitArg ? Number.parseInt(limitArg.split("=")[1], 10) : null;
+
+  if (!standInsAllowed()) {
+    console.error("[recover] refused: the warehouse is the only source of pairs on hand, a row made from the shop's copy would sell the same pair twice, without VAT.");
+    process.exitCode = 1;
+    return;
+  }
 
   console.log("[recover] loading physical mirror rows…");
 
