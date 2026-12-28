@@ -37,7 +37,7 @@ FEED_IMAGE_BASE_URL="$(grep -E '^NEXT_PUBLIC_BASE_URL=' .env | head -1 | cut -d=
 jpeg_sql() {
   local col="\"rowJson\"->>'$1'"
   local tradeinn='^https://www[.]tradeinn[.]com/f/([0-9]{1,10})/([0-9]{1,12})/([0-9]{1,12}(_[0-9]{1,3})?)[.]webp$'
-  local twin='^(https://(images-[0-9][.]cdn[.]hhv[.]de|www[.]gigasport[.]ch|www[.]kastner-oehler[.]ch|titoloshop[.]com)/[^?#]*)[.]webp($|[?])'
+  local twin='^(https://(images-[0-9][.]cdn[.]hhv[.]de|www[.]gigasport[.]ch|www[.]kastner-oehler[.]ch|titoloshop[.]com|static[.]ftshp[.]digital)/[^?#]*)[.]webp($|[?])'
   printf '%s' "regexp_replace(regexp_replace($col, '$tradeinn', '$FEED_IMAGE_BASE_URL/api/feed-image/tradeinn/\\1/\\2/\\3.jpg', 'i'), '$twin', '\\1.jpg\\3', 'i')"
 }
 
