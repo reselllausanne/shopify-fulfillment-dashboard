@@ -349,6 +349,17 @@ const CLOTHING_SIZE_KINDS = new Set<GalaxusProductKind>([
   "gloves",
   "scarf",
   "belt",
+  "skirt",
+  "blouse",
+  "jeans",
+  "coat",
+  "suit",
+  "jumpsuit",
+  "bodysuit",
+  "bikini",
+  "bra",
+  "pajama",
+  "hosiery",
 ]);
 
 export function requiresGalaxusSizeSpec(kind: GalaxusProductKind): boolean {
@@ -452,6 +463,9 @@ export function warehouseKindFromType(supplierProductType: string | null | undef
 export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusProductKind {
   const supplierKey = String(input.supplierKey ?? "").toLowerCase();
   const brand = sanitizeText(input.brand ?? "").toLowerCase();
+
+  // Companys and Tally Weijl: the category was decided when the shop was read (app/lib/scrapedShopKinds.ts), never guessed here.
+  if (supplierKey === "cpy" || supplierKey === "tly") return warehouseKindFromType(input.supplierProductType) ?? "unknown";
 
   if (supplierKey === "whs") {
     const named = warehouseKindFromType(input.supplierProductType);

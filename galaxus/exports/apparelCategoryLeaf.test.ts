@@ -142,7 +142,7 @@ describe("apparel category leaves", () => {
 
   it.each([
     ["Oakley Holbrook Sunglasses Matte Black Tortoise", ["accessories", "eyewear", "sunglasses"], "Sonnenbrille"],
-    ["Casio G-Shock GW-9400-1", ["accessories", "watches"], "Uhren"],
+    ["Casio G-Shock GW-9400-1", ["accessories", "watches"], "Armbanduhr"],
     ["Jacquemus Le Bob Gadjo Bow Knotted Bucket Hat Off White", ["accessories", "headwear", "bucket-hats"], "Hut"],
     ["Arc'teryx Bird Head Toque Black", ["accessories", "headwear", "beanies"], "Mütze"],
     ["Supreme The North Face S Logo Nuptse Mitts Black", ["accessories", "other-accessories", "gloves"], "Handschuhe"],
