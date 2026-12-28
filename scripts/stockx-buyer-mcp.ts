@@ -77,9 +77,9 @@ const TOOLS: Tool[] = [
   },
   {
     name: "buyer_stop",
-    description: "Remove buyer.on. The worker finishes the current pair and exits cleanly.",
-    inputSchema: { type: "object", properties: {} },
-    run: () => control.stopBuyer(),
+    description: "Remove buyer.on. The worker finishes the current pair and exits cleanly. It stays off until buyer_start.",
+    inputSchema: { type: "object", properties: { reason: str("why") } },
+    run: (a) => control.stopBuyer(a.reason ? String(a.reason) : ""),
   },
   {
     name: "buyer_halt",

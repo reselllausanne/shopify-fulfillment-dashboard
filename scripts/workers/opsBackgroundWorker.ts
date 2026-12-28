@@ -19,6 +19,7 @@ import { startOutboundTrackingLoop } from "@/lib/outboundTracking/loop";
 import { startSavGorgiasLoop } from "@/lib/sav/gorgiasSyncLoop";
 import { startUnbuyableRefundLoop } from "@/lib/unbuyableRefund/loop";
 import { startElsewhereFillLoop } from "@/lib/orderbook/elsewhereFill";
+import { startBuyerAliveWatchLoop } from "@/lib/stockxBuyer/aliveWatch";
 import { startExchangeLoop } from "@/lib/sav/exchangeLoop";
 import { startSavWeeklyLoop } from "@/lib/sav/weekly";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
@@ -80,6 +81,8 @@ async function run() {
   // Off unless PARTNER_AUTO_PRICES=1: depositors' automatic prices follow the market every 30 min, not only when they open the portal.
   startPartnerAutoPricesLoop();
   startAlertsLoop();
+  // On unless STOCKX_BUYER_ALIVE_WATCH=0: the phone rings when the StockX buyer is off or silent and nobody asked for it.
+  startBuyerAliveWatchLoop();
   // Off unless LOST_PARCEL_SCAN=1: shipped parcels silent at La Poste for 3 business days → SAV task.
   startLostParcelLoop();
   // On when the Swiss Post tracking credentials exist: parcels we sent, followed until delivered or back to us

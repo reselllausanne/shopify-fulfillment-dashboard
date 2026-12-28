@@ -1,0 +1,14 @@
+[Unit]
+Description=Keeps the StockX session of the automatic buyer alive (scripts/stockx-selfheal.sh)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/bin/bash /opt/resell/scripts/stockx-selfheal.sh
+Restart=always
+RestartSec=30
+# A login under way is a child of the container, not of this unit: stopping it only ends the pause (trap).
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
