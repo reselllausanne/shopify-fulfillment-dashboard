@@ -147,6 +147,12 @@ describe("one purchase", () => {
     expect(dueJobs([j], listClaims(), new Date(NOW.getTime() + 3_600_000))).toHaveLength(0);
     expect(dueJobs([j], listClaims(), new Date(NOW.getTime() + REFUSED_MS))).toHaveLength(1);
   });
+  it("at a loss: not bought, and the phone stays quiet", async () => {
+    const d = deps();
+    expect(await buyOnGoat(job({ saleChf: 150 }), d, at)).toMatchObject({ kind: "refused", reason: expect.stringContaining("à perte") });
+    expect(d.pay).not.toHaveBeenCalled();
+    expect(d.notify).not.toHaveBeenCalled();
+  });
   it.each([
     ["no clear answer", async () => ({ kind: "unknown", reason: "GOAT n'a pas répondu" }) as PayResult],
     ["the browser dies after the click", async () => { throw new Error("Target closed"); }],

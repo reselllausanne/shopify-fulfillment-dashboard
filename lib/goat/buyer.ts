@@ -13,7 +13,7 @@ import type { NtfyMessage } from "@/lib/notify/ntfy";
 import type { GoatCostModel } from "@/lib/stockxBuyer/goatWatch";
 import { ALERT_MAX_AGE_MS, inAlertHours } from "@/lib/orderbook/goatOrderAlert";
 import { goatSizeWords } from "@/lib/orderbook/goatSale";
-import { draftCostChf, draftProblem } from "./buyRules";
+import { AT_A_LOSS, draftCostChf, draftProblem } from "./buyRules";
 import type { GoatCheckout, PayResult } from "./checkout";
 import { dropClaim, goatHalt, haltGoat, isGoatBuyerOn, listClaims, oneAtATime, readClaim, REFUSED_MS, spentToday, STALE_MS, writeClaim, type Claim } from "./claims";
 import { GoatSessionExpired } from "./read";
@@ -48,7 +48,7 @@ export async function buyOnGoat(job: GoatJob, deps: BuyDeps, opts: { quoteOnly?:
   const claim: Claim = { key: job.key, unitId: job.unitId, orderRef: job.orderRef, title: job.title, at: now().getTime(), status: "busy" };
   writeClaim(claim);
   const free = () => (before ? writeClaim(before) : dropClaim(job.key));
-  const ring = (title: string, message: string, tag: string) => deps.notify({ title: `${title} : ${job.orderRef}`, message, priority: "high", tags: [tag], click: job.url }).catch(() => null);
+  const ring = (title: string, message: string, tag: string, once?: Pick<NtfyMessage, "dedupeKey" | "dedupeTtlMs">) => deps.notify({ title: `${title} : ${job.orderRef}`, message, priority: "high", tags: [tag], click: job.url, ...once }).catch(() => null);
   const what = `${job.title} · ${goatSizeWords(job.sizeUs)}`;
 
   let paying: Claim | null = null;
@@ -89,9 +89,10 @@ export async function buyOnGoat(job: GoatJob, deps: BuyDeps, opts: { quoteOnly?:
   }
   const no = "no" in result ? result.no : result.pay.kind === "refused" ? result.pay.reason : null;
   if (no) {
-    // Nothing paid: StockX may have the pair again; a person is told, with the page to buy it.
+    // Nothing paid: StockX may have the pair again; a person is told once, with the page to buy it. A pair GOAT sells at a
+    // loss is not worth a ring: « À acheter » shows its price.
     writeClaim({ ...claim, at: now().getTime(), status: "refused", reason: no });
-    await ring("À acheter à la main sur GOAT", `${what}\nPas acheté : ${no}.\nPuis noter l'achat dans « À acheter ».`, "goat");
+    if (!no.startsWith(AT_A_LOSS)) await ring("À acheter à la main sur GOAT", `${what}\nPas acheté : ${no}.\nPuis noter l'achat dans « À acheter ».`, "goat", { dedupeKey: `goat-buyer-no:${job.key}`, dedupeTtlMs: 7 * 86_400_000 });
     return { kind: "refused", reason: no };
   }
   const { pay, goatOrder, chf } = result as { pay: PayResult; goatOrder: string; chf: number };

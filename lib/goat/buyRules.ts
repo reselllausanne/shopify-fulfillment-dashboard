@@ -45,6 +45,8 @@ export function readDraft(raw: unknown): GoatDraft | null {
   return d;
 }
 
+export const AT_A_LOSS = "à perte";
+
 export type Wanted = { goatId: number; sizeUs: string; saleChf: number | null; channel: SaleChannel };
 export type Limits = { addressId: number; spentTodayChf: number; model: GoatCostModel; /** A person's own limit for this pair. */ maxChf?: number | null };
 
@@ -68,7 +70,7 @@ export function draftProblem(d: GoatDraft, want: Wanted, l: Limits): string | nu
   if (!(want.saleChf && want.saleChf > 0)) return "prix de vente inconnu";
   const purchase = purchaseCost({ supplierKey: "goat", priceChf: cost });
   const margin = purchase ? netMargin({ channel: want.channel, saleChf: want.saleChf, purchase }) : null;
-  if (!margin || margin.marginChf < 0) return `à perte : ${Math.round(cost)} CHF tout compris pour une vente à ${Math.round(want.saleChf)} CHF`;
+  if (!margin || margin.marginChf < 0) return `${AT_A_LOSS} : ${Math.round(cost)} CHF tout compris pour une vente à ${Math.round(want.saleChf)} CHF`;
   return null;
 }
 

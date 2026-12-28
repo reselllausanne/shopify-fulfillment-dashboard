@@ -34,7 +34,7 @@ dollar of the day × 1.081 + 20 CHF, + 2 % of exchange fee on the card (`GOAT_CA
 | --- | --- |
 | accepted | written in the order book (GOAT + order number), StockX line held, phone |
 | bank confirmation asked (3-D Secure) | phone; 5 minutes to confirm in the card's app |
-| refused, or nothing left the page (robot check) | nothing paid; StockX may have the pair; phone with the link; again after 12 h |
+| refused, or nothing left the page (robot check) | nothing paid; StockX may have the pair; phone with the link, once a week per pair, never for a pair at a loss; tried again after 12 h |
 | anything else | « unknown », see 5 |
 
 A robot check is never worked around: a person buys the pair. A purchase cancelled by GOAT frees the pair for StockX at the
