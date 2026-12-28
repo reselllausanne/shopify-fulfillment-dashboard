@@ -15,7 +15,7 @@ import { AdminFrame } from "../_components/AdminFrame";
 const API = "/api/admin/channels";
 const COLUMNS: { channel: Channel; label: string }[] = [
   { channel: "GALAXUS", label: "Galaxus" },
-  { channel: "SHOPIFY", label: "Mon site" },
+  { channel: "SHOPIFY", label: "mon site" },
   { channel: "DECATHLON", label: "Decathlon" },
 ];
 const SHOWS: { value: Show; label: string }[] = [
@@ -54,7 +54,7 @@ function ChannelCell({ label, s, busy, onSet }: { label: string; s: ChannelState
       >
         <span className={cx("absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all", s.allowed ? "left-[22px]" : "left-0.5")} />
       </button>
-      <div className={cx("text-xs", TEXT[s.state])}>
+      <div className={cx("text-xs", TEXT[s.partial ? "NOT" : s.state])}>
         {busy ? "Enregistrement…" : s.text}
         {!busy && s.url ? (
           <a href={s.url} target="_blank" rel="noreferrer" className="block text-slate-500 underline">
@@ -147,7 +147,7 @@ function Screen() {
       setProgress(`${where} : ${i + 1} sur ${list.length}…`);
       await set(p, channel, on).catch((e: Error) => errors.push(`${p.name} : ${e.message}`));
     }
-    setProgress(`${where} : ${list.length - errors.length} produit${list.length - errors.length > 1 ? "s" : ""} ${on ? "remis en vente" : "retirés"}.`);
+    setProgress(`${where[0].toUpperCase() + where.slice(1)} : ${list.length - errors.length} produit${list.length - errors.length > 1 ? "s" : ""} ${on ? "remis en vente" : "retirés"}.`);
     if (errors.length) setError(new Error(`${errors.length} pas passés. ${errors.slice(0, 3).join(" · ")}`));
   };
 
@@ -162,11 +162,11 @@ function Screen() {
           {!catalogue ? (
             <>
               <Segmented<Show> value={show} onChange={setShow} options={SHOWS} />
-              <select className={cx(inputCls, "w-auto")} value={owner} onChange={(e) => setOwner(e.target.value)} aria-label="Propriétaire">
+              <div className="w-56"><select className={inputCls} value={owner} onChange={(e) => setOwner(e.target.value)} aria-label="Propriétaire">
                 <option value="">Tous les propriétaires</option>
                 {owner && !owners.includes(owner) ? <option value={owner}>{ownerName(owner)}</option> : null}
                 {owners.map((o) => <option key={o} value={o}>{ownerName(o)}</option>)}
-              </select>
+              </select></div>
             </>
           ) : null}
         </div>
@@ -202,7 +202,7 @@ function Screen() {
                     <Th><input type="checkbox" aria-label="Tout cocher" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(items.map((p) => p.key)))} /></Th>
                     <Th>Produit</Th>
                     <Th className="text-right">Paires</Th>
-                    {COLUMNS.map((c) => <Th key={c.channel}>{c.label}</Th>)}
+                    {COLUMNS.map((c) => <Th key={c.channel}>{c.label[0].toUpperCase() + c.label.slice(1)}</Th>)}
                   </tr>
                 </thead>
                 <tbody>

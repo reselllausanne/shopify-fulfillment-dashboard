@@ -37,7 +37,7 @@ export type Product = {
 };
 
 /** ON: sold there now. OFF: taken off by hand. MOVING: asked, the channel is being told. NOT: allowed, but not sold there. */
-export type ChannelState = { state: "ON" | "OFF" | "MOVING" | "NOT"; allowed: boolean; text: string; url?: string };
+export type ChannelState = { state: "ON" | "OFF" | "MOVING" | "NOT"; allowed: boolean; text: string; url?: string; /** On sale, but part of our stock is not. */ partial?: boolean };
 export type ProductView = Product & { channels: Record<Channel, ChannelState> };
 
 const styleKey = (s: string | null) => {
@@ -112,7 +112,7 @@ export function marketState(input: { block: BlockFacts; live: number; total: num
     if (block.told && !input.leftover) return { state: "OFF", allowed: false, text: `Retiré le ${day(block.at)}` };
     return { state: "MOVING", allowed: false, text: block.error ? `Retrait pas encore passé : ${block.error}` : "Retrait en cours, quelques minutes" };
   }
-  if (live > 0 && input.notOurs) return { state: "ON", allowed: true, text: `En vente par StockX, pas nos paires : ${input.notOurs}` };
+  if (live > 0 && input.notOurs) return { state: "ON", allowed: true, partial: true, text: `En vente par StockX, pas nos paires : ${input.notOurs}` };
   if (live > 0) return { state: "ON", allowed: true, text: total > live ? `En vente, ${live} sur ${sizes(total)}` : `En vente, ${sizes(live)}` };
   if (block && !block.told) return { state: "MOVING", allowed: true, text: block.error ? `Remise en vente pas encore passée : ${block.error}` : "Remise en vente en cours, quelques minutes" };
   return { state: "NOT", allowed: true, text: `Pas en vente : ${input.notOurs ?? mainReason(input.reasons) ?? input.none}` };
@@ -127,7 +127,7 @@ export function siteState(input: { block: BlockFacts; pages: PageFacts[]; withou
   const on = pages.find((p) => p.status === "ACTIVE" && p.url);
   if (on) {
     const text = input.notOurs ? `En vente par StockX, pas nos paires : ${input.notOurs}` : input.without ? `En vente, sauf ${sizes(input.without)} : ${reason ?? "taille absente de la page"}` : "En vente";
-    return { state: "ON", allowed: true, url: on.url!, text };
+    return { state: "ON", allowed: true, url: on.url!, text, ...(text === "En vente" ? {} : { partial: true }) };
   }
   if (pages.some((p) => p.status === "ACTIVE")) return { state: "NOT", allowed: true, text: "Pas en vente : page active mais pas publiée sur la boutique" };
   if (block?.inForce) return { state: "OFF", allowed: false, text: `Retiré le ${day(block.at)}` };
