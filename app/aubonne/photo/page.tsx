@@ -2,21 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PhotoItem, PhotoSize } from "@/lib/aubonne/photoVerdict";
+import type { ScanEntry } from "@/lib/aubonne/scanLog";
 
-type Shot = { id: number; thumb: string; items: PhotoItem[] | null; error: string | null };
+/** `items` null: being read. `blob` kept while the server has not received it. */
+type Shot = { id: string; serverId?: string; thumb: string; items: PhotoItem[] | null; error: string | null; blob?: Blob };
 
 /** Small print on the tags needs pixels: keep the photo this wide. */
-const UPLOAD_WIDTH = 2400;
+const UPLOAD_WIDTH = 2000;
 
-const BOX: Record<PhotoItem["code"], string> = {
-  ACHETER: "bg-emerald-600 text-white",
-  POTENTIEL: "bg-amber-400 text-black",
-  PRIX: "bg-sky-700 text-white",
-  NON: "bg-zinc-800 text-zinc-400",
-  INCONNU: "bg-zinc-800 text-amber-300",
-};
-
-const sizes = (list: PhotoSize[]) => list.map((s) => s.sizeEu ?? "?").join(" · ");
+const sizes = (list: PhotoSize[]) => list.map((s) => s.sizeEu ?? "?").join(" ");
 
 function toJpeg(source: HTMLVideoElement | ImageBitmap, width: number, height: number): Promise<Blob> {
   const scale = Math.min(1, UPLOAD_WIDTH / Math.max(width, height));
@@ -24,15 +18,14 @@ function toJpeg(source: HTMLVideoElement | ImageBitmap, width: number, height: n
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
   canvas.getContext("2d")!.drawImage(source, 0, 0, canvas.width, canvas.height);
-  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Photo illisible"))), "image/jpeg", 0.85));
+  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Photo illisible"))), "image/jpeg", 0.8));
 }
 
 export default function AubonnePhotoPage() {
   const [shots, setShots] = useState<Shot[]>([]);
   const [cameraError, setCameraError] = useState("");
-  const [onlyBuy, setOnlyBuy] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const nextId = useRef(1);
+  const sending = useRef(new Set<string>());
 
   useEffect(() => {
     let stream: MediaStream | null = null;
@@ -53,96 +46,134 @@ export default function AubonnePhotoPage() {
     };
   }, []);
 
-  const send = useCallback(async (blob: Blob) => {
-    const id = nextId.current++;
+  // What was already scanned stays on the server: show it again after a reload, and pick up later lookups.
+  const reload = useCallback(() => {
+    fetch("/api/aubonne/photo", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((data) => {
+        if (!data.ok) return;
+        const kept = new Map<string, Shot>(
+          (data.entries as ScanEntry[]).map((e) => [e.id, { id: e.id, thumb: `/api/aubonne/photo?photo=${e.id}`, items: e.items, error: e.error }])
+        );
+        setShots((prev) => {
+          const updated = prev.map((p) => kept.get(p.serverId ?? p.id) ?? p);
+          const shownIds = new Set(updated.map((p) => p.serverId ?? p.id));
+          return [...updated, ...[...kept.values()].filter((k) => !shownIds.has(k.id))];
+        });
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => reload(), [reload]);
+
+  const pending = shots.some((s) => s.items?.some((i) => (i as { pending?: boolean }).pending));
+  useEffect(() => {
+    if (!pending) return;
+    const timer = window.setInterval(reload, 6_000);
+    return () => window.clearInterval(timer);
+  }, [pending, reload]);
+
+  const upload = useCallback(async (id: string, blob: Blob) => {
+    if (sending.current.has(id)) return;
+    sending.current.add(id);
     const patch = (p: Partial<Shot>) => setShots((prev) => prev.map((s) => (s.id === id ? { ...s, ...p } : s)));
-    setShots((prev) => [{ id, thumb: URL.createObjectURL(blob), items: null, error: null }, ...prev]);
+    patch({ items: null, error: null });
     try {
       const body = new FormData();
       body.append("photo", blob, "photo.jpg");
-      const res = await fetch("/api/aubonne/photo", { method: "POST", body });
+      const res = await fetch("/api/aubonne/photo", { method: "POST", body, signal: AbortSignal.timeout(60_000) });
       const data = await res.json();
-      if (!data.ok) return patch({ error: data.error, items: [] });
-      patch({ items: data.items });
-      if ((data.items as PhotoItem[]).some((i) => i.code === "ACHETER")) navigator.vibrate?.([80, 60, 80]);
-    } catch (err) {
-      patch({ error: err instanceof Error ? err.message : "Erreur réseau", items: [] });
+      if (!data.ok) throw new Error(data.error);
+      const entry = data.entry as ScanEntry;
+      patch({ items: entry.items, error: entry.error, blob: undefined, serverId: entry.id });
+      // One buzz: read. Three: nothing read, take it again.
+      navigator.vibrate?.(entry.items.length ? 60 : [80, 60, 80, 60, 80]);
+    } catch {
+      patch({ items: [], error: "Pas envoyée : nouvel essai tout seul, garde la page ouverte." });
+    } finally {
+      sending.current.delete(id);
     }
   }, []);
+
+  const send = useCallback(
+    (blob: Blob) => {
+      const id = `local-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      setShots((prev) => [{ id, thumb: URL.createObjectURL(blob), items: null, error: null, blob }, ...prev]);
+      void upload(id, blob);
+    },
+    [upload]
+  );
+
+  // Photos the network refused are sent again every 15 s.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      for (const s of shots) if (s.blob && s.error) void upload(s.id, s.blob);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [shots, upload]);
+
+  const unsent = shots.filter((s) => s.blob).length;
 
   const shoot = async () => {
     const v = videoRef.current;
     if (!v?.videoWidth) return;
     navigator.vibrate?.(30);
-    void send(await toJpeg(v, v.videoWidth, v.videoHeight));
+    send(await toJpeg(v, v.videoWidth, v.videoHeight));
   };
 
   const pick = async (files: FileList | null) => {
     for (const file of Array.from(files ?? [])) {
       const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-      void send(await toJpeg(bitmap, bitmap.width, bitmap.height));
+      send(await toJpeg(bitmap, bitmap.width, bitmap.height));
     }
   };
 
-  const shown = onlyBuy ? shots.filter((s) => !s.items || s.items.some((i) => i.code !== "NON")) : shots;
+  const styles = new Set(shots.flatMap((s) => s.items?.map((i) => i.styleColor) ?? []));
 
   return (
-    <main className="min-h-screen bg-zinc-950 text-zinc-100 px-3 py-3">
-      <div className="max-w-xl mx-auto space-y-3">
-        <header className="flex items-center justify-between text-sm">
-          <a href="/aubonne/scanner" className="text-zinc-400">← Code-barres</a>
-          <label className="flex items-center gap-2 text-zinc-400">
-            <input type="checkbox" checked={onlyBuy} onChange={(e) => setOnlyBuy(e.target.checked)} />
-            Seulement à acheter
-          </label>
-        </header>
-
-        <button type="button" onClick={shoot} className="sticky top-0 z-10 block w-full overflow-hidden rounded-lg border border-zinc-700 bg-black">
-          <video ref={videoRef} className="h-[34vh] w-full object-cover" muted playsInline />
-          <span className="block bg-emerald-600 py-4 text-lg font-bold">PHOTO</span>
+    <main className="min-h-screen bg-zinc-950 text-zinc-100 px-3 py-2">
+      <div className="max-w-xl mx-auto space-y-2">
+        <button type="button" onClick={shoot} className="sticky top-0 z-10 block w-full overflow-hidden rounded-lg bg-black">
+          <video ref={videoRef} className="h-[55vh] w-full object-cover" muted playsInline />
+          <span className="block bg-emerald-600 py-5 text-xl font-bold">PHOTO</span>
         </button>
         {cameraError ? <p className="text-sm text-amber-300">{cameraError}</p> : null}
-        <label className="block rounded-lg bg-zinc-800 py-2 text-center text-sm">
-          Choisir des photos
-          <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => void pick(e.target.files)} />
-        </label>
 
-        {shown.map((shot) => (
-          <section key={shot.id} className="space-y-1">
-            {shot.items === null ? (
-              <div className="flex items-center gap-2 rounded-lg bg-zinc-900 p-2 text-sm text-zinc-400">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={shot.thumb} alt="" className="h-10 w-14 rounded object-cover" />
-                Lecture…
-              </div>
-            ) : shot.error || !shot.items.length ? (
-              <div className="flex items-center gap-2 rounded-lg bg-zinc-900 p-2 text-sm text-amber-300">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={shot.thumb} alt="" className="h-10 w-14 rounded object-cover" />
-                {shot.error ?? "Aucune étiquette lue : approche-toi."}
-              </div>
-            ) : (
+        <div className="flex items-center justify-between text-sm text-zinc-400">
+          <span>
+            {styles.size} modèles{unsent ? ` · ${unsent} à envoyer` : ""}
+          </span>
+          <span className="flex gap-4">
+            <label className="underline">
+              Depuis l&apos;album
+              <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => void pick(e.target.files)} />
+            </label>
+            <a href="/api/aubonne/photo?csv=1" className="underline">Liste</a>
+          </span>
+        </div>
+
+        <ul className="divide-y divide-zinc-800">
+          {shots.map((shot) =>
+            shot.items?.length ? (
               shot.items.map((i) => (
-                <a key={i.styleColor} href={`/aubonne/scanner?code=${i.styleColor}`} className={`block rounded-lg p-3 ${BOX[i.code]}`}>
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-xl font-bold">{i.code === "PRIX" ? `≤ ${i.maxBuyChf} CHF` : i.code === "POTENTIEL" ? "PEUT-ÊTRE" : i.code === "INCONNU" ? "PAS DE DONNÉES" : i.code}</span>
-                    <span className="text-lg">{i.priceChf != null ? `${i.priceChf} CHF` : "prix non lu"}</span>
+                <li key={`${shot.id}-${i.styleColor}`} className="py-2">
+                  <div className="flex justify-between gap-2 font-semibold">
+                    <span>{i.styleColor}</span>
+                    <span>{i.priceChf != null ? `${i.priceChf} CHF` : "prix ?"}</span>
                   </div>
-                  <div className="text-xs opacity-80">{i.styleColor} · {i.name}</div>
-                  {i.buy.length ? (
-                    <div className="mt-1 text-base font-semibold">
-                      EU {sizes(i.buy)}
-                      {i.priceChf != null ? ` · jusqu'à +${Math.round(Math.max(...i.buy.map((s) => s.profitChf ?? 0)))} CHF` : ""}
-                    </div>
-                  ) : null}
-                  {i.maybe.length ? <div className="text-sm">Peut-être EU {sizes(i.maybe)}</div> : null}
-                  {i.note ? <div className="text-xs">{i.note}</div> : null}
-                  {!i.shelfKnown && (i.buy.length || i.maybe.length) ? <div className="text-xs">Tailles en rayon à vérifier.</div> : null}
-                </a>
+                  <div className="truncate text-xs text-zinc-400">{i.name}</div>
+                  <div className="text-xs text-zinc-300">{i.inStore?.length ? `EU ${sizes(i.inStore)}` : i.note}</div>
+                </li>
               ))
-            )}
-          </section>
-        ))}
+            ) : (
+              <li key={shot.id} className="flex items-center gap-2 py-2 text-sm text-amber-300">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={shot.thumb} alt="" loading="lazy" className="h-10 w-10 rounded object-cover" />
+                {shot.items === null ? "Lecture…" : (shot.error ?? "Pas lue : refais-la.")}
+              </li>
+            )
+          )}
+        </ul>
       </div>
     </main>
   );

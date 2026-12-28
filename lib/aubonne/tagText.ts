@@ -38,7 +38,10 @@ export function parseTagText(lines: string[], priceText: string): ShopTag | null
   const styleColor = readStyleCode(lines[at])!;
   const name = lines[at + 1]?.trim() || null;
   const conseille = lines.findIndex((l) => /conse/i.test(l));
-  const retailChf = conseille < 0 ? null : (amount(lines[conseille]) ?? amount(lines[conseille + 1] ?? ""));
+  // Without a readable « Conseillé », the first « CHF x » on the tag is the recommended price.
+  const retailChf =
+    (conseille < 0 ? null : (amount(lines[conseille]) ?? amount(lines[conseille + 1] ?? ""))) ??
+    amount(lines.find((l) => /CHF\s*\d/i.test(l)) ?? "");
   let priceChf = amount(priceText);
   // A price above the recommended one is a misread.
   if (priceChf != null && (priceChf < 5 || (retailChf != null && priceChf > retailChf))) priceChf = null;

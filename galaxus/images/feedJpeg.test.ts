@@ -16,6 +16,9 @@ describe("toGalaxusJpegUrl", () => {
       "https://images-1.cdn.hhv.de/items/images/generated/1000x1000/01402/1402405/1-a.jpg"
     );
     expect(toGalaxusJpegUrl("https://titoloshop.com/wp-content/uploads/2026/08/KI4740-1.webp", BASE)).toMatch(/KI4740-1\.jpg$/);
+    expect(toGalaxusJpegUrl("https://static.ftshp.digital/img/p/1/9/4/2/1/4/7/1942147-thickbox.webp", BASE)).toBe(
+      "https://static.ftshp.digital/img/p/1/9/4/2/1/4/7/1942147-thickbox.jpg"
+    );
   });
   it("leaves every other address alone", () => {
     for (const u of [

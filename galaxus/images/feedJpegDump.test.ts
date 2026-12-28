@@ -25,6 +25,7 @@ describe("daily product file: pictures as JPEG", () => {
       "https://www.gigasport.ch/a/b.webp?w=1000",
       "https://www.kastner-oehler.ch/a/b.webp",
       "https://titoloshop.com/wp-content/uploads/2026/08/KI4740-1.webp",
+      "https://static.ftshp.digital/img/p/1/9/4/2/1/4/7/1942147-thickbox.webp",
       "https://cdn.shopify.com/s/files/1/JR4359-1.webp?v=1",
       "https://evil.example/www.gigasport.ch/a.webp",
       "https://images.stockx.com/images/x.jpg?fm=jpg",
