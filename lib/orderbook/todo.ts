@@ -390,7 +390,7 @@ export async function buildTodo(db: BookDb, now: Date = new Date(), opts: { else
   }
   // Where else the pairs to buy were seen: stored searches only, a short read, no tag when it fails. Read beside the StockX word.
   const wanted = opts.elsewhere === false ? [] : units.filter((u) => u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED");
-  const tagsRead = loadElsewhereTags(db, wanted.map((u) => ({ id: u.id, gtin: u.gtin, sku: u.sku, productName: u.productName, sizeLabel: u.sizeLabel, saleChf: u.task?.sellChf ?? null })), { now }).catch(() => new Map<string, ElsewhereTag>());
+  const tagsRead = loadElsewhereTags(db, wanted.map((u) => ({ id: u.id, gtin: u.gtin, sku: u.sku, productName: u.productName, sizeLabel: u.sizeLabel, saleChf: u.task?.sellChf ?? null, express: u.express })), { now }).catch(() => new Map<string, ElsewhereTag>());
   // What the StockX account says about each purchase: shipped, pending, cancelled.
   try {
     const stockx = await loadStockxStatus(db, units.map((u) => (u.supplier.name === "STOCKX" ? u.supplier.ref : u.task?.stockxOrderNumber) ?? ""));
