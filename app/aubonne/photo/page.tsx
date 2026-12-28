@@ -149,6 +149,7 @@ export default function AubonnePhotoPage() {
               <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => void pick(e.target.files)} />
             </label>
             <a href="/api/aubonne/photo?csv=1" className="underline">Liste</a>
+            <a href="/api/aubonne/photo?sim=1" className="underline">Simulation</a>
           </span>
         </div>
 
