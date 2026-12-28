@@ -118,6 +118,14 @@ const RECORD_SQL = `
     "attempts" = "WarehouseShopifyCreation"."attempts" + 1, "lastTriedAt" = excluded."lastTriedAt", "updatedAt" = excluded."updatedAt"`;
 
 /** The mirror looks this barcode up again on its next pass (its NOT_ON_SHOPIFY answer is otherwise kept a day). */
+/**
+ * An article left out for want of a price is due again as soon as it has one. Six daily tries gave up for good: the
+ * Booster Bundles priced on 2026-12-28 would never have had a page.
+ */
+const PRICED_SINCE_SQL = `UPDATE "WarehouseShopifyCreation" s SET "attempts" = 0, "lastTriedAt" = NULL, "updatedAt" = ${UTC_NOW}
+  FROM "WarehouseChannelStock" c
+  WHERE c."gtinKey" = s."gtinKey" AND c."priceChf" IS NOT NULL AND s."status" = 'NEEDS_DATA' AND s."detail" LIKE '%aucun prix%'`;
+
 const RERESOLVE_SQL = `UPDATE "WarehouseShopifyListing" SET "resolvedAt" = NULL, "resolveError" = NULL, "updatedAt" = ${UTC_NOW} WHERE "gtinKey" = $1`;
 
 const HEARTBEAT_SQL = `
@@ -470,6 +478,8 @@ export async function runCreateMissing(deps: {
   if (mode === "off") return { ...done(), skipped: "switch off" };
   const hasState = await tableExists(deps.q, "WarehouseShopifyCreation");
   if (!hasState && mode === "live") return { ...done(), skipped: "table WarehouseShopifyCreation absent: run the migration" };
+
+  if (hasState && mode === "live") await deps.exec(PRICED_SINCE_SQL, []);
 
   // A dry run works before the migration: no retry state, nothing recorded.
   const rows = await deps.q<any>(hasState ? MISSING_SQL : MISSING_SQL.replace(/LEFT JOIN "WarehouseShopifyCreation"[^\n]*\n/, "").replace(/s\."status" AS "createStatus", s\."attempts" AS "createAttempts", s\."lastTriedAt"::text AS "createLastTriedAt"/, 'NULL AS "createStatus", NULL AS "createAttempts", NULL AS "createLastTriedAt"'));
