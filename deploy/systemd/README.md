@@ -22,3 +22,9 @@ All units assume repo path `/opt/resell` and dockerized app user with `.env` loa
 ## Couleur manquante dans les flux Google
 
 - `resell-google-feed-colors.service` / `.timer` : chaque jour 05:50 UTC, lit les sneakers que Google signale sans couleur en France et envoie la couleur StockX traduite (« Noir/Blanc »), par notre source « Resell Lausanne Colors » du Merchant Center. Simprosys garde la priorité sur tout le reste. Essai sans envoi : `npx tsx scripts/google-feed-colors.ts`.
+
+## Prix français chez Google
+
+- `resell-google-feed-prices.timer` (toutes les 2 h) : envoie à Google le prix exact du site en euros pour les tailles de sneakers modifiées dans les 5 dernières heures.
+- `resell-google-feed-prices-full.timer` (chaque nuit, 03:10 UTC) : compare tout le site, y compris l'effet du taux de change.
+- Source « Resell Lausanne Prices » du Merchant Center, placée avant Simprosys pour la France. Échec = notification téléphone. Pour revenir aux prix de Simprosys : retirer cette source de la règle du flux français. Essai sans envoi : `npx tsx scripts/google-feed-prices.ts --since-hours=5`.
