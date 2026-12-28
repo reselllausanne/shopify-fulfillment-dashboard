@@ -13,7 +13,7 @@
  *    with a fresh read.
  */
 import { prisma } from "@/app/lib/prisma";
-import { fetchStockxProductByIdOrSlugRaw } from "@/galaxus/kickdb/client";
+import { fetchListedProductRaw } from "@/pckt/goatPrices";
 import { kickdbStockxFetchId } from "@/galaxus/jobs/stxSync";
 import { exportVariantSnapshot, type VariantSnapshot } from "@/shopify/bulk/variantSnapshot";
 import { ONLINE_LOCATION } from "@/shopify/inventory/locationConfig";
@@ -192,7 +192,7 @@ export async function reconcileShopifyStxStock(options: {
       let payload: unknown = null;
       if (!row.product.notFound) {
         try {
-          payload = (await fetchStockxProductByIdOrSlugRaw(kickdbStockxFetchId(row.product))).product;
+          payload = (await fetchListedProductRaw(kickdbStockxFetchId(row.product))).product;
         } catch {
           kicksFail += 1;
           continue;

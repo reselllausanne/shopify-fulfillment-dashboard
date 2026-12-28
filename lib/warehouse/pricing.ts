@@ -616,6 +616,7 @@ export type MarketOffer = {
   supplierSku?: string | null;
   sizeRaw?: string | null;
   sizeNormalized?: string | null;
+  supplierVariantId?: string | null;
 };
 export type MarketOffersReader = (gtins: string[], styleCodes: string[]) => Promise<MarketOffer[]>;
 let marketOffersReader: MarketOffersReader | null = null;
@@ -655,6 +656,20 @@ async function ownFeedPrefix(conn: WarehouseConn, partnerId: string): Promise<st
   const rows = await conn.$queryRaw<{ key: string | null }[]>(Prisma.sql`SELECT "key" FROM "Partner" WHERE "id" = ${partnerId}`).catch(() => []);
   const key = String(rows[0]?.key ?? "").trim().toUpperCase();
   return key || null;
+}
+
+/** The StockX offers at StockX's own price: a size priced from GOAT gets StockX's back, or leaves when nobody sells it there. */
+export async function atStockxPrice(conn: WarehouseConn, offers: MarketOffer[]): Promise<MarketOffer[]> {
+  const variants = [...new Set(offers.map((o) => String(o.supplierVariantId ?? "")).filter((id) => id.startsWith("stx_")))].map((id) => id.slice(4));
+  if (!variants.length) return offers;
+  const table = await conn.$queryRaw<{ ok: boolean }[]>(Prisma.sql`SELECT to_regclass('public."GoatProductLink"') IS NOT NULL AS ok`);
+  if (!table[0]?.ok) return offers;
+  const rows = await conn.$queryRaw<{ variantId: string; price: string | null }[]>(Prisma.sql`
+    SELECT kv."kickdbVariantId" AS "variantId", l."inUse" -> kv."kickdbVariantId" ->> 'price' AS "price"
+    FROM "KickDBVariant" kv JOIN "KickDBProduct" p ON p."id" = kv."productId" JOIN "GoatProductLink" l ON l."kickdbProductId" = p."kickdbProductId"
+    WHERE kv."kickdbVariantId" IN (${Prisma.join(variants)}) AND jsonb_exists(l."inUse", kv."kickdbVariantId")`);
+  const own = new Map(rows.map((r) => [`stx_${r.variantId}`, r.price]));
+  return offers.flatMap((o) => (o.supplierVariantId && own.has(o.supplierVariantId) ? (Number(own.get(o.supplierVariantId)) > 0 ? [{ ...o, price: own.get(o.supplierVariantId)! }] : []) : [o]));
 }
 
 /**
@@ -713,14 +728,22 @@ export async function marketForItems(
     offers = marketOffersReader
       ? await marketOffersReader(gtins, styleCodes)
       : await conn.$queryRaw<MarketOffer[]>(Prisma.sql`
-          SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized" FROM "SupplierVariant"
+          SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized", "supplierVariantId" FROM "SupplierVariant"
           WHERE "gtin" IN (${Prisma.join(gtins.length ? gtins : ["-"])}) AND "stock" > 0 AND "price" > 0
           UNION
-          SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized" FROM "SupplierVariant"
+          SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized", "supplierVariantId" FROM "SupplierVariant"
           WHERE "supplierSku" IN (${Prisma.join(styleSpellings(styleCodes))}) AND "stock" > 0 AND "price" > 0`);
   } catch {
     // A reference, not a gesture: when the offers cannot be read, "no market price" is shown, nothing fails.
     return {};
+  }
+  // A StockX size may be on sale at a GOAT price (pckt/goatLane.ts). Our own pairs follow StockX, never GOAT.
+  if (stockxOnly) {
+    try {
+      offers = await atStockxPrice(conn, offers);
+    } catch {
+      return {};
+    }
   }
   const out: Record<string, MarketRef> = {};
   const take = (itemId: string, o: MarketOffer, matchedBy: MarketRef["matchedBy"]) => {

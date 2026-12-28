@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { stockxRowAlone } from "@/pckt/goatPrices";
 import { galaxusUnitNetRevenueChf } from "@/galaxus/orders/margin";
 import {
   galaxusLineWarehouseStockHint,
@@ -267,6 +268,8 @@ export async function resolveGalaxusStxBuyCandidate(input: {
         deliveryType: true,
       },
     });
+    // The buyer pays StockX: a size we list at a GOAT price keeps StockX's own price here.
+    if (sv) sv = await stockxRowAlone(sv);
   }
 
   let slug: string | null = null;

@@ -11,6 +11,7 @@ import {
 import { syncShopifyStxStockForKickdbProduct } from "@/shopify/stx/stxStockShopify";
 import { fillMissingGtinsForProduct } from "@/galaxus/gtin/fillMissingGtins";
 import { carriesNoGtin, withOfficialGtins } from "@/galaxus/gtin/officialGtins";
+import { applyStoredGoat, recordGoatUses, type GoatLinkState } from "@/pckt/goatPrices";
 
 export type KickdbUpsertBody = {
   data?: unknown;
@@ -23,6 +24,11 @@ export type KickdbUpsertBody = {
    */
   existingRaw?: unknown;
   skipShopifyPriceSync?: boolean;
+  /**
+   * The product's GOAT link when `data` already carries its GOAT offers (null: not linked). Absent: they are read and
+   * applied here (pckt/goatPrices.ts).
+   */
+  goat?: GoatLinkState | null;
 };
 
 export type KickdbUpsertResult =
@@ -53,9 +59,9 @@ export type KickdbUpsertResult =
 
 export async function upsertKickdbProductPayload(body: KickdbUpsertBody): Promise<KickdbUpsertResult> {
   const startedAt = Date.now();
-  const data = withOfficialGtins(body?.data as Record<string, unknown> | undefined);
-  const kickdbProductId = pickString(data?.id);
-  if (!data || !kickdbProductId) {
+  const incoming = withOfficialGtins(body?.data as Record<string, unknown> | undefined);
+  const kickdbProductId = pickString(incoming?.id);
+  if (!incoming || !kickdbProductId) {
     return { ok: false, error: "missing_data_or_id", ms: Date.now() - startedAt };
   }
 
@@ -78,6 +84,8 @@ export async function upsertKickdbProductPayload(body: KickdbUpsertBody): Promis
     };
   }
 
+  const applied = body.goat === undefined ? await applyStoredGoat(incoming) : { payload: incoming, state: body.goat };
+  const data = applied.payload;
   const digest = digestProductFields(data);
   const priceOnly = body?.priceOnly === true;
 
@@ -211,6 +219,9 @@ export async function upsertKickdbProductPayload(body: KickdbUpsertBody): Promis
       `
     );
   }
+
+  // Before the prices go out: the pages and the price of our own pairs tell a GOAT price from a StockX one with it.
+  if (applied.state) await recordGoatUses(kickdbProductId, data, applied.state);
 
   const ingest = await ingestStxFromRawPayload(data, kickdbProductId, {
     skipShopifyPriceSync: body?.skipShopifyPriceSync === true,

@@ -5804,3 +5804,27 @@ model VintedMonitorSettings {
 
   @@schema("public")
 }
+
+/// GOAT next to StockX (pckt/goatPrices.ts): the GOAT product of a StockX product (same style id), its asks per size,
+/// and the sizes GOAT supplies right now. The offer itself lives in KickDBProduct.rawJson (pckt/goatLane.ts).
+model GoatProductLink {
+  kickdbProductId String    @id
+  styleId         String?
+  /// LINKED | NOT_FOUND | OTHER_PRODUCT
+  status          String
+  goatId          Int?
+  goatSku         String?
+  goatTitle       String?
+  goatSlug        String?
+  /// { "<size>": { u: USD for Switzerland, h: Hong Kong list price, l: 1 when read live } }
+  asks            Json?
+  asksAt          DateTime?
+  liveAt          DateTime?
+  /// { "<StockX variant id>": { size, usd, chf, stx, price, stock } }: the sizes priced from GOAT right now
+  inUse           Json?
+  checkedAt       DateTime
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @default(now())
+
+  @@schema("public")
+}

@@ -59,7 +59,9 @@ import { recoverShopifyPaidNoNumber } from "@/lib/stockxBuyer/recoverShopifyBuy"
 import { maybeMorningReport } from "@/lib/stockxBuyer/morningReport";
 import { CARD_DECLINED_HALT_REASON } from "@/lib/stockxPaymentDiag";
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
-import { checkGoat, goatAlertText } from "@/lib/stockxBuyer/goatWatch";
+import { checkGoat, goatAlertText, goatPlan } from "@/lib/stockxBuyer/goatWatch";
+import { netMargin, purchaseCost } from "@/lib/profitability";
+import { goatUsesFor } from "@/pckt/goatPrices";
 import { galaxusChannel, recordVerdict, type VerdictChannel, type VerdictSource } from "@/lib/stockxBuyer/verdictStore";
 import type { LiveLaneTotals } from "@/lib/stockxAutoCheckout/liveQuote";
 import { retailReferenceChf, suspectCheapVerdict, SUSPECT_CHEAP_REASON } from "@/lib/stockxBuyer/suspectCheap";
@@ -522,8 +524,16 @@ function liveGateRawResult(verdict: Exclude<LiveGateVerdict, { status: "buyable"
   return { kind: "needs_human", reason, detail: verdict.detail };
 }
 
-/** GOAT price watch. Returns true if the pair should wait (alert sent, inside the hold window). */
-async function goatHold(
+/** An order older than this is bought on StockX without waiting for a person to buy it on GOAT. */
+const GOAT_WAIT_ORDER_AGE_MS = 72 * 3_600_000;
+
+type GoatStep = { kind: "go" } | { kind: "pause" } | { kind: "by_hand"; detail: string };
+
+/**
+ * GOAT before StockX is paid. `pause`: GOAT is clearly cheaper, a person is told and has 30 minutes. `by_hand`: the pair
+ * was sold at a GOAT price and StockX would leave no margin (goatPlan), a person buys it on GOAT.
+ */
+async function goatStep(
   rt: Runtime,
   p: {
     key: string;
@@ -533,15 +543,21 @@ async function goatHold(
     sizeEU: string;
     slug: string | null;
     saleChf: number | null;
+    channel: "SHOPIFY" | "GALAXUS";
     lane: "STANDARD" | "EXPRESS";
-    stockxRefChf?: number | null;
+    /** Our StockX row: says whether this size is on sale at a GOAT price. */
+    supplierVariantId: string | null;
+    /** Express, a rebuy after a cancellation or an order already old does not wait for GOAT. */
+    mayWait: boolean;
+    /** What StockX asks right now, all in (live quote); else our stored StockX price. */
+    stockxChf: number | null;
   }
-): Promise<boolean> {
-  if (!rt.cfg.goatWatch) return false;
+): Promise<GoatStep> {
+  if (!rt.cfg.goatWatch) return { kind: "go" };
   const now = Date.now();
-  const at = rt.alerted.get(p.key);
-  if (at != null) return now - at < rt.cfg.goatHoldMs;
-  let ref = p.stockxRefChf ?? null;
+  const at = rt.alerted.get(p.key) ?? null;
+  if (at != null && now - at < rt.cfg.goatHoldMs) return { kind: "pause" };
+  let ref = p.stockxChf;
   if (ref == null && p.sku) {
     const pre = await precheckStockxBuyability({
       line: { sku: p.sku, sizeEU: p.sizeEU, title: p.title, saleChf: p.saleChf },
@@ -550,21 +566,32 @@ async function goatHold(
     ref = pre?.expectedBuyChf ?? null;
   }
   const v = await checkGoat({ sku: p.sku, sizeEU: p.sizeEU, title: p.title, slug: p.slug, stockxAllInChf: ref });
-  if (v.kind !== "goat_cheaper") return false;
-  rt.alerted.set(p.key, now);
-  rt.counters.goatAlerts += 1;
-  if (!rt.cfg.dryRun) await appendEvent({ t: now, ev: "note", msg: `goat_alert:${p.key}:${now}` });
-  const text = goatAlertText({
-    orderRef: p.orderRef,
-    title: p.title,
-    sizeEU: p.sizeEU,
-    verdict: v,
-    sizeUs: (v as { sizeUs?: string }).sizeUs,
-    holdMinutes: Math.round(rt.cfg.goatHoldMs / 60_000),
-  });
-  log(text.replace(/\n/g, " | "));
-  if (!rt.cfg.dryRun) await postSlack(`:moneybag: ${text}`).catch(() => false);
-  return true;
+  const purchase = ref != null ? purchaseCost({ supplierKey: "stx", priceChf: ref }) : null;
+  const margin = purchase && p.saleChf ? netMargin({ channel: p.channel, saleChf: p.saleChf, purchase }) : null;
+  const id = p.supplierVariantId;
+  const soldAtGoat = id && p.mayWait && v.kind !== "no_goat" ? await goatUsesFor([id]).then((m) => m.has(id), () => false) : false;
+  const plan = goatPlan({ verdict: v, stockxChf: ref, stockxMarginPct: margin?.marginPct ?? null, soldAtGoat, mayWait: p.mayWait, firstSeenAt: at, now });
+  if (plan === "none") return { kind: "go" };
+  if (at == null) {
+    rt.alerted.set(p.key, now);
+    rt.counters.goatAlerts += 1;
+    if (!rt.cfg.dryRun) await appendEvent({ t: now, ev: "note", msg: `goat_alert:${p.key}:${now}` });
+  }
+  if (plan === "by_hand" && v.kind !== "no_goat") {
+    return { kind: "by_hand", detail: `GOAT ≈ ${Math.round(v.goatChf)} CHF tout compris, StockX ${Math.round(ref ?? 0)} CHF, vente ${Math.round(p.saleChf ?? 0)} CHF${v.url ? ` · ${v.url}` : ""}` };
+  }
+  if (v.kind === "goat_cheaper") {
+    const text = goatAlertText({ orderRef: p.orderRef, title: p.title, sizeEU: p.sizeEU, verdict: v, sizeUs: v.sizeUs, holdMinutes: Math.round(rt.cfg.goatHoldMs / 60_000) });
+    log(text.replace(/\n/g, " | "));
+    if (!rt.cfg.dryRun) await postSlack(`:moneybag: ${text}`).catch(() => false);
+  }
+  return { kind: "pause" };
+}
+
+/** The cheapest live StockX total among the lanes this sale may use, or null. */
+function cheapestLane(lanes: LiveLaneTotals | null | undefined, expressOnly: boolean): number | null {
+  const totals = Object.entries(lanes ?? {}).flatMap(([lane, chf]) => (typeof chf === "number" && chf > 0 && !(expressOnly && lane === "STANDARD") ? [chf] : []));
+  return totals.length ? Math.min(...totals) : null;
 }
 
 async function killLeftoverChrome(): Promise<void> {
@@ -632,6 +659,7 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
   for (const j of ordered) {
     if (batch.length >= rt.cfg.batchSize) break;
     if (!(await isOn()) && !rt.cfg.once) break;
+    let supplierVariantId: string | null = null;
     if (rt.cfg.liveGate) {
       const sv = await resolveSupplierVariantForLine({
         sku: j.sku,
@@ -640,6 +668,7 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
         title: j.title,
         saleChf: j.saleChf,
       }).catch(() => null);
+      supplierVariantId = sv?.supplierVariantId ?? null;
       const gate = await liveGateFor(rt, sv?.supplierVariantId, {
         sellChf: j.saleChf,
         policy: { kind: "desired", desired: j.express ? "EXPRESS" : "STANDARD", maxAllInChf: Math.min(SHOPIFY_MAX_ALL_IN_CHF, rt.cfg.maxAllInChf) },
@@ -688,8 +717,35 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
       if (hint) hints.set(j.key, hint);
       log(`live gate ${j.orderRef} ok — ${gate.detail}`);
     }
-    if (await goatHold(rt, { ...j, lane: j.express ? "EXPRESS" : "STANDARD", slug: j.slug })) {
+    const liveLanes = hints.get(j.key)?.lanes ?? null;
+    const goat = await goatStep(rt, {
+      key: j.key,
+      orderRef: j.orderRef,
+      title: j.title,
+      sku: j.sku,
+      sizeEU: j.sizeEU,
+      slug: j.slug,
+      saleChf: j.saleChf,
+      channel: "SHOPIFY",
+      lane: j.express ? "EXPRESS" : "STANDARD",
+      supplierVariantId,
+      mayWait: !j.express && !j.rebuyOfCancelled && Date.now() - j.createdAt < GOAT_WAIT_ORDER_AGE_MS,
+      stockxChf: cheapestLane(liveLanes, j.express),
+    });
+    if (goat.kind === "pause") {
       log(`goat hold ${j.orderRef} (${j.title.slice(0, 40)})`);
+      continue;
+    }
+    if (goat.kind === "by_hand") {
+      log(`goat by hand ${j.orderRef} — ${goat.detail}`);
+      if (!rt.cfg.dryRun) {
+        await appendEvent({ t: Date.now(), ev: "attempt", key: j.key, source: "shopify", orderRef: j.orderRef, title: j.title, sizeEU: j.sizeEU, slug: j.slug });
+      }
+      await handleOutcome(
+        rt,
+        { key: j.key, source: "shopify", orderRef: j.orderRef, title: j.title, express: j.express, createdAt: j.createdAt, ctx: { sellChf: j.saleChf, liveLanes: liveLanes ?? undefined, source: "live_gate" } },
+        { kind: "verdict", status: "too_expensive", reason: "goat_cheaper", detail: goat.detail }
+      );
       continue;
     }
     batch.push(j);
@@ -980,7 +1036,19 @@ async function galaxusPhase(rt: Runtime, beforeMs: number | null = null): Promis
       liveQuote = (await galaxusLiveGate(rt, pair)).hint;
       if (liveQuote) log(`live quote galaxus ${pair.galaxusOrderId} u${pair.unitIndex} (override) lanes=${JSON.stringify(liveQuote.lanes)}`);
     }
-    if (!forced && !caps.has(String(pair.galaxusOrderId)) && (await galaxusGoatHold(rt, pair, key))) continue;
+    if (!forced && !caps.has(String(pair.galaxusOrderId))) {
+      const goat = await galaxusGoatStep(rt, pair, key, liveQuote);
+      if (goat.kind === "pause") continue;
+      if (goat.kind === "by_hand") {
+        const k = pairKey(pair);
+        night[k] = { status: "too_expensive", reason: "goat_cheaper", detail: goat.detail.slice(0, 300), at: Date.now(), title: pair.productName, orderId: pair.galaxusOrderId, failCounts: night[k]?.failCounts };
+        await saveNightState(night);
+        log(`goat by hand galaxus ${pair.galaxusOrderId} u${pair.unitIndex} — ${goat.detail}`);
+        await mirrorGalaxus(rt, pair, key, night[k]!, { liveLanes: liveQuote?.lanes, source: "live_gate" });
+        handled += 1;
+        continue;
+      }
+    }
     const before = night[pairKey(pair)];
     if (!rt.cfg.dryRun) {
       await appendEvent({
@@ -1035,13 +1103,13 @@ async function galaxusLiveGate(rt: Runtime, pair: NightPair): Promise<LiveGate> 
   }
 }
 
-async function galaxusGoatHold(rt: Runtime, pair: NightPair, key: string): Promise<boolean> {
-  if (!rt.cfg.goatWatch) return false;
+async function galaxusGoatStep(rt: Runtime, pair: NightPair, key: string, live: LiveQuoteHint | null): Promise<GoatStep> {
+  if (!rt.cfg.goatWatch) return { kind: "go" };
   try {
     const r = await resolvePair(pair);
-    if (!r.ok) return false;
+    if (!r.ok) return { kind: "go" };
     const c = r.candidate;
-    return await goatHold(rt, {
+    return await goatStep(rt, {
       key,
       orderRef: pair.galaxusOrderId,
       title: pair.productName,
@@ -1049,11 +1117,14 @@ async function galaxusGoatHold(rt: Runtime, pair: NightPair, key: string): Promi
       sizeEU: c.sizeEU,
       slug: c.slug,
       saleChf: c.sellChf,
+      channel: "GALAXUS",
       lane: c.desiredLaneHint,
-      stockxRefChf: c.standardBuyChf ?? c.expressBuyChf ?? null,
+      supplierVariantId: c.supplierVariantId,
+      mayWait: Date.now() - pair.orderDate.getTime() < GOAT_WAIT_ORDER_AGE_MS,
+      stockxChf: cheapestLane(live?.lanes, false) ?? c.standardBuyChf ?? c.expressBuyChf ?? null,
     });
   } catch {
-    return false;
+    return { kind: "go" };
   }
 }
 

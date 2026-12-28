@@ -5,9 +5,9 @@ import {
   extractVariantGtin,
   extractVariantEan,
   kickdbVariantMatchesGtin,
-  fetchStockxProductByIdOrSlugRaw,
   matchVariantsBySize,
 } from "@/galaxus/kickdb/client";
+import { fetchListedProductRaw } from "@/pckt/goatPrices";
 import {
   bulkInsertSupplierVariants,
   bulkUpdateSupplierVariants,
@@ -328,7 +328,7 @@ export async function importStxProductByInput(
 
   let product: any;
   try {
-    const response = await fetchStockxProductByIdOrSlugRaw(normalizedInput);
+    const response = await fetchListedProductRaw(normalizedInput);
     product = response.product as any;
     diagnostics.kickdbFetchOk = true;
   } catch (error: any) {
