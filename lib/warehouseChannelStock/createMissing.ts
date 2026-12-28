@@ -14,6 +14,7 @@ import { resolveGtinFromLocalSources } from "@/shopify/restock/scanRestockOrches
 import {
   findExistingShopifyProductForCatalogIdentifier,
   findShopifyProductIdByStyleSku,
+  pageCarriesArticle,
   pickVariantBySize,
   type ShopifyVariantChoice,
 } from "@/shopify/restock/shopifyExistingProduct";
@@ -128,7 +129,7 @@ const HEARTBEAT_SQL = `
     "lastError" = excluded."lastError", "report" = excluded."report", "updatedAt" = excluded."updatedAt"`;
 
 const PRODUCT_VARIANTS_QUERY = `query WarehouseCreateVariants($id: ID!) {
-  product(id: $id) { variants(first: 100) { nodes { id title sku barcode price inventoryItem { id } } } }
+  product(id: $id) { handle variants(first: 100) { nodes { id title sku barcode price inventoryItem { id } } } }
 }`;
 
 const PRODUCT_SET = `mutation WarehouseCreateProduct($input: ProductSetInput!) {
@@ -141,6 +142,13 @@ const PRODUCT_SET = `mutation WarehouseCreateProduct($input: ProductSetInput!) {
 function images(value: unknown): string[] {
   if (Array.isArray(value)) return value.map((v) => String(v ?? "")).filter((u) => /^https?:\/\//i.test(u));
   return [];
+}
+
+async function pageIsFor(productId: string, article: { slug: string; styleCode: string | null }): Promise<boolean> {
+  const res = await shopifyGraphQL<{ product: { handle: string; variants: { nodes: { sku: string | null }[] } } | null }>(PRODUCT_VARIANTS_QUERY, { id: productId });
+  if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
+  const page = res.data?.product;
+  return Boolean(page && pageCarriesArticle({ handle: page.handle, skus: page.variants.nodes.map((v) => v.sku) }, article));
 }
 
 async function productVariants(productId: string): Promise<ShopifyVariantChoice[]> {
@@ -384,6 +392,7 @@ async function processGroup(group: MissingArticle[], shelfKeys: Set<string>, dry
   const head = pending[0]!;
   if (slug) {
     let productId = (await findExistingShopifyProductForCatalogIdentifier({ slug, styleSku: head.styleCode }).catch(() => null))?.productId ?? null;
+    if (productId && !(await pageIsFor(productId, { slug, styleCode: head.styleCode }))) productId = null;
     let made = "";
     if (!productId) {
       if (dry) {

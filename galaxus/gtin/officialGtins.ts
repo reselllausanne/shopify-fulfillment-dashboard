@@ -69,6 +69,18 @@ export const NO_GTIN_URLKEYS: ReadonlySet<string> = new Set([
   "nike-air-force-1-low-07-white-travis-scott-cactus-jack-utopia-edition-womens",
 ]);
 
+/**
+ * "…-4x-lot": several boxes put together by the resellers. No maker prints a barcode on it: the code StockX gives it is
+ * the one of a single box (2026-12-28: our single 30th Celebration Booster Bundle went on sale as the "2x Lot").
+ */
+const LOT_SLUG = /(?:^|-)\d+x-(?:lot|bundle)(?:-|$)/i;
+
+/** StockX products that must never carry a barcode: the listed editions and every lot. */
+export function carriesNoGtin(urlKey: string | null | undefined): boolean {
+  const slug = String(urlKey ?? "").trim().toLowerCase();
+  return NO_GTIN_URLKEYS.has(slug) || LOT_SLUG.test(slug);
+}
+
 const bare = (gtin: string) => gtin.replace(/\D/g, "").replace(/^0+/, "");
 const euKey = (raw: string | null | undefined) => {
   const t = String(raw ?? "").replace(/^EU\s*/i, "").trim().replace(",", ".");
@@ -82,7 +94,7 @@ const OWNED: ReadonlyMap<string, string> = new Map(
 
 /**
  * Pure. The barcode an imported size must carry. Unchanged unless a rule applies:
- * - a listed edition (NO_GTIN_URLKEYS) carries none;
+ * - a listed edition (NO_GTIN_URLKEYS) or a lot carries none;
  * - a product of the table carries Nike's code for its EU size (none when Nike has no such size
  *   and the incoming code belongs to another size);
  * - any other product loses a code the table gives to a listed product.
@@ -90,7 +102,7 @@ const OWNED: ReadonlyMap<string, string> = new Map(
 export function officialGtin(input: { urlKey: string | null | undefined; sizeEu: string | null | undefined; gtin: string | null }): string | null {
   const urlKey = String(input.urlKey ?? "").trim().toLowerCase();
   const gtin = input.gtin ? String(input.gtin).trim() : null;
-  if (NO_GTIN_URLKEYS.has(urlKey)) return null;
+  if (carriesNoGtin(urlKey)) return null;
   const owner = gtin ? OWNED.get(bare(gtin)) : undefined;
   const table = OFFICIAL_GTIN_BY_URLKEY[urlKey];
   if (table) {
@@ -110,7 +122,7 @@ const OWNED_ID = (value: unknown) => typeof value === "string" && OWNED.has(bare
  * size, wrong ones first, and the live price ticks re-read that list all day: correcting rows only, as on
  * 2026-12-26, was undone four hours later.
  * - a size of a listed product keeps one identifier, Nike's code;
- * - NO_GTIN editions keep none;
+ * - NO_GTIN editions and lots keep none;
  * - on any other product only the codes that belong to a listed product are dropped.
  * Same object back when there is nothing to change.
  */
@@ -120,7 +132,7 @@ export function withOfficialGtins<T>(input: T): T {
   const p = payload as Record<string, unknown>;
   if (!Array.isArray(p.variants)) return payload;
   const urlKey = String(p.slug ?? p.url_key ?? p.urlKey ?? "").trim().toLowerCase();
-  const none = NO_GTIN_URLKEYS.has(urlKey);
+  const none = carriesNoGtin(urlKey);
   const table = OFFICIAL_GTIN_BY_URLKEY[urlKey];
   let changed = false;
   const variants = (p.variants as PayloadVariant[]).map((v) => {

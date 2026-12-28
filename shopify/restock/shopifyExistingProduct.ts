@@ -10,6 +10,17 @@ export type ShopifyVariantChoice = {
   inventoryItemId: string | null;
 };
 
+/**
+ * Pure. Is this page really the article's: its address is the StockX one, or one of its SKUs carries the reference.
+ * 2026-12-22: the lookup answered a football jersey for a supplier's Pokémon reference, and the box's barcode went on it.
+ */
+export function pageCarriesArticle(page: { handle: string | null; skus: (string | null)[] }, article: { slug: string | null; styleCode: string | null }): boolean {
+  const plain = (v: string | null | undefined) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (article.slug && page.handle && plain(page.handle) === plain(article.slug)) return true;
+  const style = plain(article.styleCode);
+  return style.length >= 5 && page.skus.some((sku) => plain(sku).includes(style));
+}
+
 /** Strip duplicate "EU" prefix for UI ("EU 39.5" not "EU EU 39.5"). */
 export function formatSizeEuLabel(sizeEu: string | null | undefined): string {
   const raw = String(sizeEu ?? "").trim();
@@ -106,11 +117,20 @@ export function sizeTitlesMatch(
   const nb = parseSizeToNumber(b);
   if (na != null && nb != null) return Math.abs(na - nb) < 0.05;
 
-  const sa = normalizeSizeTitle(a);
-  const sb = normalizeSizeTitle(b);
-  if (!sa || !sb) return false;
-  return sa === sb || sa.includes(sb) || sb.includes(sa);
+  // Whole words: "XL" is not "L", and "US" (what StockX writes for a product without sizes) is not "S".
+  const sa = sizeWords(a);
+  const sb = sizeWords(b);
+  if (!sa.trim() || !sb.trim()) return false;
+  return sa.includes(sb) || sb.includes(sa);
 }
+
+const sizeWords = (value: string | null | undefined) =>
+  ` ${normalizeSizeTitle(value)
+    .replace(/[^a-z0-9./]+/g, " ")
+    .replace(/(^| )us(?= |$)/g, " ")
+    .replace(/(^| )(\d)xl(?= |$)/g, (_, space: string, n: string) => `${space}${"x".repeat(Number(n))}l`)
+    .replace(/\s+/g, " ")
+    .trim()} `;
 
 function skuTailSize(sku: string | null | undefined): string {
   const s = String(sku ?? "").trim();
@@ -125,6 +145,8 @@ export function pickVariantBySize(
   sizeUs: string | null | undefined
 ): ShopifyVariantChoice | null {
   if (!variants.length) return null;
+  // StockX gives a product without sizes the size "US": the page's only variant is the one.
+  if (!sizeEu && variants.length === 1 && /^us$/i.test(String(sizeUs ?? "").trim())) return variants[0]!;
   const wantedEu = sizeEu ? normalizeSizeTitle(sizeEu) : null;
   const wantedUs = sizeUs ? normalizeSizeTitle(sizeUs) : null;
 

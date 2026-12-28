@@ -10,7 +10,7 @@ import {
 } from "@/galaxus/jobs/stxSync";
 import { syncShopifyStxStockForKickdbProduct } from "@/shopify/stx/stxStockShopify";
 import { fillMissingGtinsForProduct } from "@/galaxus/gtin/fillMissingGtins";
-import { NO_GTIN_URLKEYS, withOfficialGtins } from "@/galaxus/gtin/officialGtins";
+import { carriesNoGtin, withOfficialGtins } from "@/galaxus/gtin/officialGtins";
 
 export type KickdbUpsertBody = {
   data?: unknown;
@@ -219,7 +219,7 @@ export async function upsertKickdbProductPayload(body: KickdbUpsertBody): Promis
   // Barcodes known on one table and not the other, or only on Barcodes.gg, are added (never overwritten):
   // a size without a barcode on the catalogue side was invisible to the Shopify price worker.
   // Full fetches only (price ticks do not carry barcodes); a failure here never blocks the ingest.
-  if (!priceOnly && process.env.GTIN_FILL !== "0" && !NO_GTIN_URLKEYS.has(String(digest.urlKey ?? "").toLowerCase())) {
+  if (!priceOnly && process.env.GTIN_FILL !== "0" && !carriesNoGtin(digest.urlKey)) {
     try {
       const filled = await fillMissingGtinsForProduct(productRowId, digest.styleId ?? null);
       if (filled.kvFilled > 0 || filled.svFilled > 0) {
