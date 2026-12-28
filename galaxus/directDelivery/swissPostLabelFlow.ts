@@ -8,6 +8,7 @@ import { getStorageAdapter } from "@/galaxus/storage/storage";
 import { DocumentType } from "@prisma/client";
 import { uploadDelrForShipment } from "@/galaxus/warehouse/delr";
 import { sendOutgoingEdi } from "@/galaxus/edi/service";
+import { galaxusLabelProduct, isExpressGalaxusParcel } from "@/galaxus/directDelivery/labelProduct";
 
 function getLabelFileExtension(format?: string) {
   const cleaned = String(format || "pdf").toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -86,7 +87,7 @@ function buildRecipient(order: any) {
   };
 }
 
-function buildSwissPostPayload(order: any, trackingNumber: string) {
+function buildSwissPostPayload(order: any, trackingNumber: string, express: boolean) {
   const language = process.env.SWISS_POST_LANGUAGE || "DE";
   const frankingLicense = process.env.SWISS_POST_FRANKING_LICENSE || "";
   const ppFranking = process.env.SWISS_POST_PP_FRANKING === "1";
@@ -97,11 +98,7 @@ function buildSwissPostPayload(order: any, trackingNumber: string) {
     allowedNotifications.includes(notificationServiceCode) && notificationServiceCode > 0
       ? String(notificationServiceCode)
       : null;
-  const basePrzlValues = (process.env.SWISS_POST_PRZL || "ECO")
-    .split(",")
-    .map((value: string) => value.trim())
-    .filter(Boolean);
-  const przlValues = basePrzlValues.length ? basePrzlValues : ["ECO"];
+  const przlValues = galaxusLabelProduct(express);
 
   const sender = {
     name1: process.env.SWISS_POST_CUSTOMER_NAME1 || "",
@@ -157,8 +154,23 @@ function buildSwissPostPayload(order: any, trackingNumber: string) {
   };
 }
 
-export async function requestSwissPostLabelForOrderWithTrackingHint(order: any, trackingHint: string) {
-  const payload = buildSwissPostPayload(order, trackingHint);
+/** `lineIds`: the order lines in this parcel, when known. A line sold as fast delivery makes it an A-Post parcel (PRI). */
+export async function requestSwissPostLabelForOrderWithTrackingHint(
+  order: any,
+  trackingHint: string,
+  lineIds?: string[] | null
+) {
+  // Callers coming from a shipment load the order without its lines: the promised dates are per line.
+  const lines =
+    order?.expressDelivery && !order.lines?.length && order.id
+      ? await prisma.galaxusOrderLine.findMany({
+          where: { orderId: order.id, closedAt: null },
+          select: { id: true, arrivalDateEnd: true },
+        })
+      : order?.lines;
+  const express = isExpressGalaxusParcel({ ...order, lines }, lineIds);
+  const payload = buildSwissPostPayload(order, trackingHint, express);
+  console.log("[POST-LABEL] product", { order: order?.galaxusOrderId ?? trackingHint, express, przl: payload.item.attributes.przl });
   return requestSwissPostLabel(payload);
 }
 
