@@ -14,6 +14,7 @@ import {
   buildMasterSpecsValidationReport,
   countCriticalGtinIssues,
 } from "@/galaxus/exports/feedValidation";
+import { galaxusBrandName } from "@/galaxus/exports/brandNames";
 import { pickGalaxusProductImageList } from "@/galaxus/exports/productImages";
 import { publishStxStockFromAsks } from "@/galaxus/stx/stockPublish";
 import {
@@ -340,7 +341,7 @@ export function buildMasterRowsFromCandidates(
       ProviderKey: providerKey,
       Gtin: resolvedGtin,
       ManufacturerKey: manufacturerKey,
-      BrandName: supplierBrand || normalizeBrand(payload?.brand ?? product?.brand ?? ""),
+      BrandName: galaxusBrandName(supplierBrand || normalizeBrand(payload?.brand ?? product?.brand ?? "")),
       ProductCategory: category,
       ProductTitle_de: title,
       ProductTitle_en: title,
@@ -415,7 +416,7 @@ export function buildSpecsRowsFromCandidates(exportCandidates: FeedExportCandida
       rows.push({
         ProviderKey: providerKey,
         SpecificationKey: "Brand",
-        SpecificationValue: supplierBrand || product.brand,
+        SpecificationValue: galaxusBrandName(String(supplierBrand || product.brand)),
       });
     }
     const color =
