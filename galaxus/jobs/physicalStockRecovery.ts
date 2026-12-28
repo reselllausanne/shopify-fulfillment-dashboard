@@ -2,6 +2,7 @@ import { prisma } from "@/app/lib/prisma";
 import { normalizeSize, normalizeSku, validateGtin } from "@/app/lib/normalize";
 import { assertMappingIntegrity, buildProviderKey } from "@/galaxus/supplier/providerKey";
 import { isGalaxusCatalogReady } from "@/galaxus/exports/feedEligibility";
+import { isStandIn } from "@/galaxus/supplier/standIn";
 import { resolvePhysicalCatalogIdentity } from "@/galaxus/jobs/physicalCatalogHydrate";
 import { hydrateSupplierVariantsMissingCatalog } from "@/galaxus/jobs/hydrateCatalogIdentity";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
@@ -41,8 +42,8 @@ type RecoverPhysicalStockResult = {
   supplierVariantsCreated: number;
   supplierVariantsUpdated: number;
   supplierVariantsSkipped: number;
-  /** Redundant `ner:` rows removed because a catalog-ready row already covers the GTIN. */
-  duplicateNerRowsRemoved: number;
+  /** Our own `ner:` stand-ins whose stock went to 0 (retireStandIns). */
+  standInsRetired: number;
   /** Existing `ner:` rows that gained brand + images from KickDB. */
   catalogRowsHydrated: number;
   /** GTINs where neither local KickDB nor the API could supply brand + images. */
@@ -186,12 +187,11 @@ async function hydrateIncompletePhysicalRows(
 }
 
 /**
- * A `ner:` row is only ever a stand-in for a GTIN the catalog did not have yet.
- * When the real catalog row shows up later (StockX SSE upsert, partner import), the
- * stand-in becomes a second ProviderKey for one physical pair — Galaxus then sees two
- * competing offers. Retire the stand-in and let the catalog row carry the stock.
+ * Takes our stand-ins off sale (isStandIn): always once the warehouse is the source of pairs on hand, otherwise when a
+ * real catalogue row covers the barcode. Their stock goes to 0, the row stays: until 28.12.2026 every `ner:` row was
+ * deleted here, real offers of the partner NER included, and their line stayed for sale on Galaxus with nothing behind.
  */
-async function removeRedundantPhysicalRows(normalizedGtins: string[]): Promise<number> {
+async function retireStandIns(normalizedGtins: string[], always: boolean): Promise<number> {
   if (normalizedGtins.length === 0) return 0;
 
   const rows = await prisma.$queryRaw<
@@ -199,6 +199,8 @@ async function removeRedundantPhysicalRows(normalizedGtins: string[]): Promise<n
       normalized_gtin: string;
       supplierVariantId: string;
       providerKey: string | null;
+      price: unknown;
+      stock: number;
       images: unknown;
       sourceImageUrl: string | null;
       hostedImageUrl: string | null;
@@ -211,6 +213,8 @@ async function removeRedundantPhysicalRows(normalizedGtins: string[]): Promise<n
       regexp_replace(sv."gtin", '^0+', '') AS normalized_gtin,
       sv."supplierVariantId",
       sv."providerKey",
+      sv."price",
+      sv."stock",
       sv."images",
       sv."sourceImageUrl",
       sv."hostedImageUrl",
@@ -219,44 +223,27 @@ async function removeRedundantPhysicalRows(normalizedGtins: string[]): Promise<n
       sv."supplierSku"
     FROM "public"."SupplierVariant" sv
     WHERE regexp_replace(sv."gtin", '^0+', '') = ANY(${normalizedGtins}::text[])
-      -- Our warehouse rows (whs:) come and go with the shelf: never the keeper that deletes a NER row.
+      -- Our warehouse rows (whs:) come and go with the shelf: never the row that stands for the catalogue.
       AND sv."supplierVariantId" NOT LIKE 'whs:%'
   `;
 
-  const byGtin = new Map<string, typeof rows>();
-  for (const row of rows) {
-    const list = byGtin.get(row.normalized_gtin) ?? [];
-    list.push(row);
-    byGtin.set(row.normalized_gtin, list);
-  }
+  const covered = new Set(
+    rows.filter((row) => !String(row.providerKey ?? "").startsWith("NER_") && isGalaxusCatalogReady(row)).map((row) => row.normalized_gtin)
+  );
+  const retired = rows.filter((row) => row.stock > 0 && isStandIn(row) && (always || covered.has(row.normalized_gtin)));
+  if (retired.length === 0) return 0;
 
-  const redundant: string[] = [];
-  for (const list of byGtin.values()) {
-    if (list.length < 2) continue;
-    const keeper = list.find(
-      (row) => !String(row.providerKey ?? "").startsWith("NER_") && isGalaxusCatalogReady(row)
-    );
-    if (!keeper) continue;
-    for (const row of list) {
-      if (row.supplierVariantId === keeper.supplierVariantId) continue;
-      if (!String(row.providerKey ?? "").startsWith("NER_")) continue;
-      redundant.push(row.supplierVariantId);
-    }
-  }
-
-  if (redundant.length === 0) return 0;
-
-  await prisma.variantMapping.deleteMany({
-    where: { supplierVariantId: { in: redundant } },
+  const done = await prisma.supplierVariant.updateMany({
+    where: { supplierVariantId: { in: retired.map((row) => row.supplierVariantId) } },
+    data: { stock: 0 },
   });
-  const deleted = await prisma.supplierVariant.deleteMany({
-    where: { supplierVariantId: { in: redundant } },
+  console.warn("[galaxus][physical-recovery] stand-ins taken off sale", {
+    count: done.count,
+    sample: retired.slice(0, 10).map((row) => row.providerKey),
   });
-
-  console.info("[galaxus][physical-recovery] removed redundant ner rows", {
-    count: deleted.count,
-  });
-  return deleted.count;
+  const { patchFeedForPhysicalGtins } = await import("@/galaxus/ops/physicalStockFeedPatch");
+  await patchFeedForPhysicalGtins([...new Set(retired.map((row) => row.normalized_gtin))]);
+  return done.count;
 }
 
 export async function recoverPhysicalStockForGalaxus(
@@ -431,7 +418,7 @@ export async function recoverPhysicalStockForGalaxus(
   let supplierVariantsCreated = 0;
   let supplierVariantsUpdated = 0;
   let supplierVariantsSkipped = 0;
-  let duplicateNerRowsRemoved = 0;
+  let standInsRetired = 0;
   let catalogRowsHydrated = 0;
   const catalogUnhydrated: string[] = [];
 
@@ -585,8 +572,7 @@ export async function recoverPhysicalStockForGalaxus(
   }
 
   if (!dryRun) {
-    // Dedupe first so we never spend a KickDB lookup on a row we are about to delete.
-    duplicateNerRowsRemoved = await removeRedundantPhysicalRows(normalizedGtins);
+    standInsRetired = await retireStandIns(normalizedGtins, !standInsAllowed());
     catalogRowsHydrated = await hydrateIncompletePhysicalRows(normalizedGtins, catalogUnhydrated);
     const stxHydrated = await hydrateSupplierVariantsMissingCatalog({
       supplierVariantIdPrefix: "stx_",
@@ -600,7 +586,7 @@ export async function recoverPhysicalStockForGalaxus(
     mappingRealigned +
     supplierVariantsCreated +
     supplierVariantsUpdated +
-    duplicateNerRowsRemoved +
+    standInsRetired +
     catalogRowsHydrated;
   let feedTriggerId: string | null = null;
   let feedTriggerCreated = false;
@@ -627,7 +613,7 @@ export async function recoverPhysicalStockForGalaxus(
     supplierVariantsCreated,
     supplierVariantsUpdated,
     supplierVariantsSkipped,
-    duplicateNerRowsRemoved,
+    standInsRetired,
     catalogRowsHydrated,
     catalogUnhydrated,
     feedTriggerId,

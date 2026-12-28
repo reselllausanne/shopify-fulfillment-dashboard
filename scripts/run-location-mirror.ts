@@ -49,7 +49,7 @@ async function main() {
         recovery.mappingRealigned +
         recovery.supplierVariantsCreated +
         recovery.supplierVariantsUpdated +
-        recovery.duplicateNerRowsRemoved +
+        recovery.standInsRetired +
         recovery.catalogRowsHydrated >
       0;
     console.info("[LOCATION-MIRROR] recovery done", recovery);

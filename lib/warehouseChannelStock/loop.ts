@@ -147,6 +147,32 @@ function stale48hTick(): void {
   })();
 }
 
+/** What Galaxus is told, read back against the shelf every hour (./galaxusReadBack.ts). « live » only. */
+let galaxusReadBackAt = 0;
+let galaxusRepaired: ReadonlySet<string> = new Set();
+async function galaxusReadBackTick(origin: string, push: MirrorPush): Promise<void> {
+  if (Date.now() - galaxusReadBackAt < READ_BACK_EVERY_MS) return;
+  galaxusReadBackAt = Date.now();
+  try {
+    const { readBackGalaxus } = await import("./galaxusReadBack");
+    const { repaired, ...r } = await readBackGalaxus({
+      q,
+      exec,
+      before: galaxusRepaired,
+      push: async (providerKeys) => void (await push({ providerKeys, offerChanged: true })),
+      pushFile: async () => {
+        const { startFeedPushAsync } = await import("@/galaxus/ops/feedPipelineCore");
+        await startFeedPushAsync({ origin, scope: "stock", triggerSource: "inventory-sync" });
+      },
+    });
+    galaxusRepaired = repaired;
+    if (r.stillWrong.length) console.error("[warehouse-galaxus-read-back] still wrong after a repair", r);
+    else console.info("[warehouse-galaxus-read-back] pass", r);
+  } catch (err) {
+    console.error("[warehouse-galaxus-read-back] failed", err instanceof Error ? err.message : String(err));
+  }
+}
+
 export function startWarehouseChannelStockLoop(origin: string): void {
   const mode = warehouseGalaxusMirrorMode();
   if (mode === "off") {
@@ -189,6 +215,7 @@ export function startWarehouseChannelStockLoop(origin: string): void {
     try {
       if (warehouseGalaxusMirrorMode() === "live") await channelSwitches(origin);
       await shopifyLeg();
+      if (warehouseGalaxusMirrorMode() === "live") await galaxusReadBackTick(origin, push);
     } finally {
       // Pages for the barcodes Shopify lacks: in the background, the stock passes never wait for it.
       if (warehouseShopifyMirrorMode() === "live") createMissingTick();

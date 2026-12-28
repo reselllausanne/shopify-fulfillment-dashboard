@@ -76,7 +76,7 @@ async function mtime(file: string): Promise<Date | null | "missing"> {
 
 export async function readSystemFacts(now = new Date()): Promise<SystemFacts> {
   const dataDir = path.join(process.cwd(), ".data");
-  const [buyer, galaxusFeed, galaxusProductFileAt, errors, portal, mirror, catalog, decathlon, shopifyPrices, lastShopifyOrderAt, lastGalaxusOrderAt, tracking, shopifySync, dbMs, alertsAt] = await Promise.all([
+  const [buyer, galaxusFeed, galaxusProductFileAt, errors, portal, mirror, catalog, galaxusPrices, decathlon, shopifyPrices, lastShopifyOrderAt, lastGalaxusOrderAt, tracking, shopifySync, dbMs, alertsAt] = await Promise.all([
     soft("buyer", null, readBuyer),
     soft<RunFact>("galaxus feed", null, async () => {
       const rows = await q<{ startedAt: Date; finishedAt: Date | null; success: boolean; errorMessage: string | null }>(
@@ -101,6 +101,7 @@ export async function readSystemFacts(now = new Date()): Promise<SystemFacts> {
     }),
     soft("mirror", null, () => readMeta("default")),
     soft("catalog", null, () => readMeta("galaxus-catalog")),
+    soft("galaxus prices", null, () => readMeta("galaxus-prices")),
     soft<SystemFacts["decathlon"]>("decathlon", null, async () => {
       const d = await readDecathlonStatus();
       if (!d || d.mode === "off") return null;
@@ -122,5 +123,5 @@ export async function readSystemFacts(now = new Date()): Promise<SystemFacts> {
     }),
     soft<Date | null | "missing">("alerts", "missing", () => mtime(path.join(process.env.ALERTS_DIR || path.join(dataDir, "alerts"), "tick.heartbeat"))),
   ]);
-  return { now, buyer, galaxusFeed, galaxusProductFileAt, galaxusErrors: errors, galaxusPortal: portal, mirror, catalog, decathlon, shopifyPrices, lastShopifyOrderAt, lastGalaxusOrderAt, tracking, shopifySync, dbMs, alertsAt };
+  return { now, buyer, galaxusFeed, galaxusProductFileAt, galaxusErrors: errors, galaxusPortal: portal, mirror, catalog, galaxusPrices, decathlon, shopifyPrices, lastShopifyOrderAt, lastGalaxusOrderAt, tracking, shopifySync, dbMs, alertsAt };
 }
