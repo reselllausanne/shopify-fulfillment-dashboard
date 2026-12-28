@@ -1,9 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getStaffRoleFromRequest } from "@/app/lib/staffAuth";
-import { prisma } from "@/app/lib/prisma";
-import { checkStyle, loadStyleMeta } from "@/lib/aubonne/nikeStoreStock";
-import { scanAubonneCode } from "@/lib/aubonne/opportunity";
-import { photoItem } from "@/lib/aubonne/photoVerdict";
+import { completeScan, quickItem } from "@/lib/aubonne/photoScan";
 import { readShopTags } from "@/lib/aubonne/readTags";
 import { appendScan, readPhoto, readScans, savePhoto, scansCsv, type ScanEntry } from "@/lib/aubonne/scanLog";
 import type { ShopTag } from "@/lib/aubonne/tagText";
@@ -12,43 +9,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_BYTES = 12 * 1024 * 1024;
-const NIKE_WAIT_MS = 7000;
 const noStore = { "Cache-Control": "no-store" };
 const unauthorized = () => NextResponse.json({ ok: false, error: "Non connecté." }, { status: 401 });
-
-/** Today's sizes on the shelf for this style, also for one the nightly scan never met. Slow or failed: keep what we have. */
-async function refreshShelf(tag: ShopTag): Promise<void> {
-  const known = (await loadStyleMeta(prisma, [tag.styleColor])).get(tag.styleColor);
-  const check = checkStyle(prisma, tag.styleColor, { name: known?.name ?? tag.name, imageUrl: known?.imageUrl ?? null });
-  await Promise.race([check, new Promise((r) => setTimeout(r, NIKE_WAIT_MS))]);
-}
-
-type Item = ScanEntry["items"][number];
-
-async function itemFor(tag: ShopTag): Promise<Item> {
-  const scan = await scanAubonneCode(tag.styleColor);
-  const shelf = scan.ok ? scan.sizes.map((s) => ({ gtin: s.gtin, sizeEu: s.sizeEu, level: s.level })) : [];
-  return { ...photoItem(tag, scan), retailChf: tag.retailChf, shelf };
-}
-
-/** Answer at once from what we already hold; a style the store scan never met is looked up afterwards. */
-async function quickItem(tag: ShopTag): Promise<Item> {
-  const known = await prisma.aubonneStoreStock.count({ where: { styleColor: tag.styleColor } });
-  if (known) return itemFor(tag);
-  const placeholder = photoItem(tag, { ok: false, error: "" });
-  return { ...placeholder, note: "Gardé. Recherche en cours, reviens voir la liste.", retailChf: tag.retailChf, shelf: [], pending: true };
-}
-
-/** After the answer: today's sizes at Nike (and the slow lookups), written over the same scan. */
-async function complete(entry: ScanEntry, tags: ShopTag[]): Promise<void> {
-  const items = await Promise.all(
-    tags.map(async (tag) => {
-      await refreshShelf(tag).catch((err) => console.warn("aubonne photo: shelf refresh failed", tag.styleColor, err));
-      return itemFor(tag).catch(() => entry.items.find((i) => i.styleColor === tag.styleColor)!);
-    })
-  );
-  await appendScan({ ...entry, items });
-}
 
 /** One photo of shelf tags → kept on the server, then one line per style: buy or not, which sizes. */
 export async function POST(req: NextRequest) {
@@ -68,7 +30,7 @@ export async function POST(req: NextRequest) {
       entry.error = err instanceof Error ? err.message : String(err);
     }
     await appendScan(entry);
-    if (tags.length) void complete(entry, tags).catch((err) => console.warn("aubonne photo: completion failed", entry.id, err));
+    if (tags.length) void completeScan(entry, tags).catch((err) => console.warn("aubonne photo: completion failed", entry.id, err));
     return NextResponse.json({ ok: true, entry }, { headers: noStore });
   } catch (err) {
     return NextResponse.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
