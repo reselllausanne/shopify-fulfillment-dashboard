@@ -33,7 +33,7 @@ export type GoatLink = (unit: Awaited<ReturnType<BookDb["orderBookUnit"]["findMa
 
 export async function applyGoatOrders(db: BookDb, orders: GoatWord[], now: Date = new Date(), link?: GoatLink): Promise<{ matched: number; said: string[]; cancelled: string[] }> {
   const byNumber = new Map(orders.flatMap((o) => [o.number, o.orderNumber].filter(Boolean).map((n) => [goatNumber(n), o] as const)));
-  const units = await db.orderBookUnit.findMany({ where: { supplierName: { equals: "GOAT", mode: "insensitive" }, supplierRef: { not: null }, state: { in: ["BOUGHT", "IN_TRANSIT"] } } });
+  const units = await db.orderBookUnit.findMany({ where: { supplierName: { equals: "GOAT", mode: "insensitive" }, supplierRef: { not: null }, state: { in: ["BOUGHT", "IN_TRANSIT", "ARRIVED"] } } });
   const said: string[] = [];
   const cancelled: string[] = [];
   let matched = 0;
@@ -46,6 +46,8 @@ export async function applyGoatOrders(db: BookDb, orders: GoatWord[], now: Date 
     const label = `${u.orderRef} · ${u.productName}`;
     const note = `Selon l'historique GOAT (${o.statusKey ?? o.statusTitle ?? "sans statut"}).`;
     await link?.(u, word, o).catch((err) => console.error("[goat] purchase record", u.orderRef, err instanceof Error ? err.message : String(err)));
+    // Delivered according to GOAT, not scanned yet: only its parcel number is still useful, at the desk.
+    if (u.state === "ARRIVED") continue;
     if (word === "CANCELLED") {
       await cancelUnitSupply(db, { unitId: u.id, actor: null, note: `${note} Annulée : à racheter.` }, now);
       said.push(`${label} : annulée chez GOAT, à racheter.`);

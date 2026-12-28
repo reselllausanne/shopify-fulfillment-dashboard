@@ -50,6 +50,16 @@ describe("the channel's record of the purchase", () => {
     quiet.mockRestore();
   });
 
+  it("keeps the parcel number of a pair GOAT delivered, for the scan, without moving the pair", async () => {
+    setUnitSupply.mockClear();
+    cancelUnitSupply.mockClear();
+    const link = vi.fn(async () => "créée");
+    await applyGoatOrders(db({ ...unit("g", "99"), state: "ARRIVED" }), [{ ...order("GOAT-3", "buyer_confirmed", "1883895716"), number: "99" }], new Date(), link);
+    expect(link).toHaveBeenCalledTimes(1);
+    expect(setUnitSupply).not.toHaveBeenCalled();
+    expect(cancelUnitSupply).not.toHaveBeenCalled();
+  });
+
   it("gives an expected date, 15 days after the purchase, since GOAT gives none", async () => {
     setUnitSupply.mockClear();
     const purchasedAt = new Date("2026-12-17T12:00:00Z");
