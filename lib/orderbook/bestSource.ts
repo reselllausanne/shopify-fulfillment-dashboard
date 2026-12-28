@@ -522,7 +522,7 @@ async function splitGoat(db: BestSourceDb, rows: SupplierRow[]): Promise<Supplie
     const use = uses.get(r.supplierVariantId);
     if (!use) return [r];
     const id = r.supplierVariantId.replace(/^stx_/, "goat_");
-    const goat: SupplierRow = { ...r, id: `${r.id}:goat`, supplierVariantId: id, providerKey: null, price: use.chf, stock: 1, supplierProductName: use.name ?? r.supplierProductName, manualLock: false, manualStock: null, manualNote: null, deliveryType: null, standardBuyPrice: null, expressBuyPrice: null, offerUrl: goatUrl(use.slug, use.size) };
+    const goat: SupplierRow = { ...r, id: `${r.id}:goat`, supplierVariantId: id, providerKey: null, price: use.chf, stock: 1, supplierProductName: use.name ?? r.supplierProductName, manualLock: false, manualStock: null, manualNote: null, deliveryType: null, standardBuyPrice: null, expressBuyPrice: null, offerUrl: goatUrl(use.slug, use.name ?? "") };
     return [rowWithoutGoat(r, use), goat];
   });
 }

@@ -19,6 +19,7 @@ import { startOutboundTrackingLoop } from "@/lib/outboundTracking/loop";
 import { startSavGorgiasLoop } from "@/lib/sav/gorgiasSyncLoop";
 import { startUnbuyableRefundLoop } from "@/lib/unbuyableRefund/loop";
 import { startElsewhereFillLoop } from "@/lib/orderbook/elsewhereFill";
+import { startGoatOrderAlertLoop } from "@/lib/orderbook/goatOrderAlert";
 import { startExchangeLoop } from "@/lib/sav/exchangeLoop";
 import { startSavWeeklyLoop } from "@/lib/sav/weekly";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
@@ -92,6 +93,8 @@ async function run() {
   // On unless ELSEWHERE_FILL=0: pairs StockX cannot supply, looked up on GOAT and in the shops (3 paid searches a
   // pass at most), 08:00–20:00, so « À acheter » shows where else each was found. Never buys (lib/orderbook/elsewhereFill.ts).
   startElsewhereFillLoop();
+  // On unless GOAT_ORDER_ALERT=0: an order on a pair sold at a GOAT price rings the phone, once (lib/orderbook/goatOrderAlert.ts).
+  startGoatOrderAlertLoop();
   // Size exchanges: release the ones checked ok, hand the paid ones to the buyer (lib/sav/exchange.ts).
   startExchangeLoop();
   // Monday morning: what the SAV decided alone in the week (lib/sav/weekly.ts). SAV_WEEKLY=off stops it.
