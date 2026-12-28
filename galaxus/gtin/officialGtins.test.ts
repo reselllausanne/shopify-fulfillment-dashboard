@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { extractVariantEan, extractVariantGtin } from "@/galaxus/kickdb/client";
-import { officialGtin, withOfficialGtins } from "@/galaxus/gtin/officialGtins";
+import { carriesNoGtin, officialGtin, withOfficialGtins } from "@/galaxus/gtin/officialGtins";
 
 const CLASSIC = "nike-air-force-1-low-white-07";
 const WOMEN = "nike-air-force-1-low-white-2018-w";
@@ -28,6 +28,20 @@ describe("officialGtin (Nike codes, 2026-12-26)", () => {
     expect(officialGtin({ urlKey: "some-other-shoe", sizeEu: "44", gtin: "194500874961" })).toBeNull();
     expect(officialGtin({ urlKey: "some-other-shoe", sizeEu: "44", gtin: "196151824432" })).toBe("196151824432");
     expect(officialGtin({ urlKey: null, sizeEu: null, gtin: null })).toBeNull();
+  });
+});
+
+describe("lots (2026-12-28)", () => {
+  it("a lot never carries the barcode of the single box, whatever the import", () => {
+    const slug = "2026-pokemon-mega-evoltion-30th-celebration-booster-bundle-2x-lot";
+    expect(officialGtin({ urlKey: slug, sizeEu: null, gtin: "196214145207" })).toBeNull();
+    const out = withOfficialGtins({ slug, variants: [{ id: "v", gtin: "196214145207", identifiers: [{ identifier: "0196214145207", identifier_type: "EAN" }] }] });
+    expect(extractVariantGtin(out.variants[0])).toBeNull();
+    expect(extractVariantEan(out.variants[0])).toBeNull();
+    for (const s of ["pokemon-tcg-151-booster-bundle-10x-lot", "panini-prizm-6x-lot-2", "etb-2x-bundle"]) expect(carriesNoGtin(s)).toBe(true);
+  });
+  it("shoes and singles with an x or the word lot keep theirs", () => {
+    for (const s of ["nike-dunk-low-off-white-lot-47", "adidas-ultra-boost-5x-carbon", "2026-pokemon-mega-evoltion-30th-celebration-booster-bundle", null]) expect(carriesNoGtin(s)).toBe(false);
   });
 });
 
