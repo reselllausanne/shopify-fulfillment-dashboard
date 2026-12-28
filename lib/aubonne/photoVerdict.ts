@@ -16,11 +16,13 @@ export type PhotoItem = {
   maxBuyChf: number | null;
   /** True when the store scan knows which sizes are on the shelf. */
   shelfKnown: boolean;
+  /** Every size seen on the shelf, worth it or not. */
+  inStore: PhotoSize[];
   note: string | null;
 };
 
 export function photoItem(tag: ShopTag, scan: ScanResult): PhotoItem {
-  const base = { styleColor: tag.styleColor, name: tag.name, priceChf: tag.priceChf, buy: [], maybe: [], maxBuyChf: null, shelfKnown: false };
+  const base = { styleColor: tag.styleColor, name: tag.name, priceChf: tag.priceChf, buy: [], maybe: [], maxBuyChf: null, shelfKnown: false, inStore: [] };
   if (!scan.ok) return { ...base, code: "INCONNU", note: "Modèle absent de nos données (vérifie le code sur l'étiquette)." };
 
   const shelfKnown = scan.sizes.some((s) => s.level != null);
@@ -39,5 +41,5 @@ export function photoItem(tag: ShopTag, scan: ScanResult): PhotoItem {
   const code: PhotoItem["code"] =
     inShop.length && !priced ? "INCONNU" : tag.priceChf == null && maxBuyChf != null ? "PRIX" : buy.length ? "ACHETER" : maybe.length ? "POTENTIEL" : "NON";
   const note = !inShop.length ? "Plus aucune taille en rayon." : !priced ? "Pas de prix de revente connu." : null;
-  return { ...base, name: scan.product.name ?? tag.name, code, buy, maybe, maxBuyChf, shelfKnown, note };
+  return { ...base, name: scan.product.name ?? tag.name, code, buy, maybe, maxBuyChf, shelfKnown, inStore: shelfKnown ? judged : [], note };
 }
