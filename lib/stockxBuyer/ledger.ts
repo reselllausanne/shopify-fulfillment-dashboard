@@ -13,6 +13,17 @@ export const STATUS_FILE = path.join(BUYER_DIR, "status.json");
 export const REPORT_FILE = path.join(BUYER_DIR, "report.md");
 export const ON_FILE = path.join(BUYER_DIR, "buyer.on");
 export const HALT_FILE = path.join(BUYER_DIR, "buyer.halt");
+/**
+ * A machine that needs the StockX session for itself (scripts/stockx-selfheal.sh) writes this file; it never touches
+ * buyer.on, which only a person removes. The pause ends when the file goes, or by itself PAUSE_MAX_MS after its last
+ * write: on 2026-12-28 the repair removed buyer.on, a deploy cut it off, and the buyer stayed off for 50 minutes.
+ */
+export const PAUSE_FILE = path.join(BUYER_DIR, "buyer.pause");
+export const PAUSE_MAX_MS = 45 * 60_000;
+/** Written by `stop`, removed by `start`: a person switched the buyer off, and why. */
+export const OFF_FILE = path.join(BUYER_DIR, "buyer.off.json");
+/** Rewritten every minute by the running buyer. */
+export const HEARTBEAT_FILE = path.join(BUYER_DIR, "buyer.heartbeat");
 
 export type LedgerEvent =
   | {
@@ -112,7 +123,21 @@ async function exists(f: string): Promise<boolean> {
   return fs.stat(f).then(() => true).catch(() => false);
 }
 
-export const isOn = () => exists(ON_FILE);
+export type BuyerPause = { reason: string; at: number };
+
+/** The pause in force, or null: no file, or one nobody has written for PAUSE_MAX_MS. */
+export async function readPause(now = Date.now(), file = PAUSE_FILE): Promise<BuyerPause | null> {
+  try {
+    const at = (await fs.stat(file)).mtimeMs;
+    if (now - at >= PAUSE_MAX_MS) return null;
+    return { reason: (await fs.readFile(file, "utf8")).trim() || "pause", at };
+  } catch {
+    return null;
+  }
+}
+
+/** Switched on by a person and not paused by a machine. */
+export const isOn = async () => (await exists(ON_FILE)) && !(await readPause());
 export const isHalted = () => exists(HALT_FILE);
 
 export async function haltBuyer(reason: string): Promise<void> {

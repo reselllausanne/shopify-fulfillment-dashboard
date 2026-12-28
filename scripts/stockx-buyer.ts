@@ -5,7 +5,7 @@
  *   npx tsx scripts/stockx-buyer.ts run --force          # write buyer.on first
  *   npx tsx scripts/stockx-buyer.ts once [--dry] [--orders=#7661,#7682] [--no-galaxus] [--no-shopify]
  *   npx tsx scripts/stockx-buyer.ts status | queue | report | learnings
- *   npx tsx scripts/stockx-buyer.ts stop | halt <why> | resume
+ *   npx tsx scripts/stockx-buyer.ts stop [why] | halt <why> | resume
  *   npx tsx scripts/stockx-buyer.ts hold <key|#order> <why> | release <key>
  *   npx tsx scripts/stockx-buyer.ts goat <sku> <sizeEU> [stockxAllInChf]
  *   npx tsx scripts/stockx-buyer.ts chrome                 # kill leftover buyer-profile Chromes
@@ -53,7 +53,7 @@ async function main() {
       console.log(await control.startBuyer());
       return;
     case "stop":
-      console.log(await control.stopBuyer());
+      console.log(await control.stopBuyer(args.slice(1).join(" ")));
       return;
     case "halt":
       console.log(await control.haltNow(args.slice(1).join(" ") || "manual"));

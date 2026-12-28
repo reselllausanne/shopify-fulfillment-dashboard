@@ -67,6 +67,7 @@ import type { LiveLaneTotals } from "@/lib/stockxAutoCheckout/liveQuote";
 import { retailReferenceChf, suspectCheapVerdict, SUSPECT_CHEAP_REASON } from "@/lib/stockxBuyer/suspectCheap";
 import {
   BUYER_DIR,
+  HEARTBEAT_FILE,
   ON_FILE,
   REPORT_FILE,
   STATUS_FILE,
@@ -79,6 +80,7 @@ import {
   loadReduced,
   readEvents,
   readHalt,
+  readPause,
   readJson,
   type LedgerEvent,
   renderReport,
@@ -1584,14 +1586,14 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
     await killLeftoverChrome();
     await reconcileShopifyInflight(rt, reduced.inflight);
     await reconcileInflight().catch((e) => log(`galaxus reconcile: ${e?.message || e}`));
-    const heartbeatFile = path.join(BUYER_DIR, "buyer.heartbeat");
-    const beat = () => fs.writeFile(heartbeatFile, String(Date.now()), "utf8").catch(() => undefined);
+    const beat = () => fs.writeFile(HEARTBEAT_FILE, String(Date.now()), "utf8").catch(() => undefined);
     beatTimer = setInterval(() => void beat(), 60_000);
     await beat();
     for (;;) {
       await beat();
       if (!cfg.once && !(await isOn())) {
-        log("stopped: buyer.on removed");
+        const pause = await readPause();
+        log(`stopped: ${pause ? `paused, ${pause.reason}` : "buyer.on removed"}`);
         break;
       }
       if ((await isHalted()) || (await exists(NIGHT_HALT_FILE))) {

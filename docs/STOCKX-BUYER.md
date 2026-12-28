@@ -100,7 +100,21 @@ npx tsx scripts/stockx-buyer.ts halt "why" | resume | stop
 ```
 
 State lives in `.data/stockx-buyer/` (`buyer.on`, `buyer.halt`, `ledger.jsonl`, `status.json`,
-`report.md`, `learnings.jsonl`). Remove `buyer.on` to stop after the current pair.
+`report.md`, `learnings.jsonl`).
+
+## On, off, paused
+
+- **`buyer.on` is a person's switch.** `stockx-buyer.ts start` / `stop [why]`; `stop` leaves `buyer.off.json` (when, why)
+  and the buyer stays off until `start`. No machine writes or removes it. The loop of `docker-entrypoint.sh` always runs:
+  the switch alone is enough, no `run --force` needed.
+- **`buyer.pause` is a machine's.** The buyer steps aside while the file exists and is younger than 45 min, then comes back
+  by itself, whatever happened to the machine that wrote it.
+- **StockX session:** `scripts/stockx-selfheal.sh` runs on the host (`deploy/systemd/stockx-selfheal.service`, enabled at
+  boot). Every 20 min: under 3 h of token, a real renewal (the old `token` cookie is left out, else StockX gives the same
+  one back until it is dead). Login asked → autonomous login, the buyer keeps buying on the old token and is paused only
+  for the swap. Test: `bash scripts/stockx-selfheal.test.sh` (Linux).
+- **The phone rings** (`aliveWatch.ts`, ops background worker, every 5 min) when the switch is off and nobody asked, when
+  there is no sign of life for 20 min, when a pause lasts over an hour, or 12 h after a stop by hand.
 
 ## MCP
 
