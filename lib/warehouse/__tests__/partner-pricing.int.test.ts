@@ -72,6 +72,23 @@ d("the depositor sets his own prices", () => {
     expect((await pricing.listPartnerPrices(w.db, { partnerId: w.partner.id, itemId: item.id })).items[0].priceSource).toBe("PARTNER_MARKET");
   });
 
+  it("no agreement is needed to set prices: the 10 % default applies and the default agreement is created", async () => {
+    const w = await makeWorld();
+    const item = await setup(w, 2);
+    await w.db.$executeRaw`DELETE FROM "WarehouseDepositAgreement" WHERE "partnerId" = ${w.partner.id}`;
+    const pv = await pricing.previewPartnerPricing(w.db, { partnerId: w.partner.id, itemIds: [item.id], mode: "NET", value: 90 });
+    expect(pv.lines[0]).toMatchObject({ newPublicPrice: "100.00", newSellerNet: "90.00", skipped: null });
+    const r = await pricing.applyPartnerPricing(w.db, { opKey: op("pp"), ...base(w, item.id, "NET", 90) }, sys);
+    expect(r).toMatchObject({ updated: 1, units: 2 });
+    const rows = await w.db.$queryRaw<{ status: string; saleAllowed: boolean }[]>`SELECT "status"::text AS "status", "saleAllowed" FROM "WarehouseDepositAgreement" WHERE "partnerId" = ${w.partner.id}`;
+    expect(rows).toEqual([{ status: "ACTIVE", saleAllowed: true }]);
+
+    // An agreement ended by staff is not reopened; the price is still accepted.
+    await w.db.$executeRaw`UPDATE "WarehouseDepositAgreement" SET "status" = 'ENDED' WHERE "partnerId" = ${w.partner.id}`;
+    expect(await pricing.applyPartnerPricing(w.db, { opKey: op("pp"), ...base(w, item.id, "NET", 180) }, sys)).toMatchObject({ updated: 1, units: 2 });
+    expect(await w.db.$queryRaw`SELECT 1 AS ok FROM "WarehouseDepositAgreement" WHERE "partnerId" = ${w.partner.id} AND "status" = 'ACTIVE'`).toEqual([]);
+  });
+
   it("offers can come from another database (injected reader); a failing reader shows no price instead of failing", async () => {
     const w = await makeWorld();
     const item = await setup(w, 1);

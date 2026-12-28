@@ -55,12 +55,6 @@ export default function TermsPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const logout = async () => {
-    await fetch("/api/partners/auth/logout", { method: "POST" });
-    router.push("/partners/login");
-    router.refresh();
-  };
-
   const accept = async () => {
     if (!terms.data?.agreement) return;
     setBusy(true);
@@ -83,7 +77,7 @@ export default function TermsPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Conditions de dépôt" actions={pending ? <Button onClick={() => void logout()}>Se déconnecter</Button> : null} />
+      <PageHeader title="Conditions de dépôt" />
       {!agreement ? (
         <Notice tone="info">Aucun accord de dépôt actif.</Notice>
       ) : (
@@ -110,11 +104,11 @@ export default function TermsPage() {
             </label>
             {error ? <Notice tone="error">{error}</Notice> : null}
             <Button variant="primary" disabled={!agreed} busy={busy} onClick={() => void accept()}>
-              Accepter et continuer
+              Accepter
             </Button>
           </div>
         ) : (
-          <Notice tone="warning">Le propriétaire du compte doit accepter ces conditions avant que vous puissiez utiliser l'espace partenaire.</Notice>
+          <Notice tone="info">Seul le propriétaire du compte peut accepter ces conditions.</Notice>
         )
       ) : agreement ? (
         <p className={cx("text-sm", TEXT_FAINT)}>Accord accepté{terms.data.acceptedAt ? ` le ${formatDate(terms.data.acceptedAt)}` : ""}.</p>

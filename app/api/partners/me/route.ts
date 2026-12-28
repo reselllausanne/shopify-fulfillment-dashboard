@@ -8,8 +8,7 @@ import { partnerHasDropshipping, partnerHidesSoldHistory } from "@/lib/partnerPo
 export const runtime = "nodejs";
 
 export async function GET(req: NextRequest) {
-  // `allowTermsPending`: this call is how the portal learns that the agreement has to be accepted first.
-  const session = await getPartnerSession(req, { allowTermsPending: true });
+  const session = await getPartnerSession(req);
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }

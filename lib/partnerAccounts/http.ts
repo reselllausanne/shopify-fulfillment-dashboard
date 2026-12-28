@@ -47,9 +47,9 @@ export async function readJson(req: NextRequest | Request): Promise<Record<strin
  */
 export async function requirePortalUser(
   req: NextRequest,
-  options: { owner?: boolean; allowTermsPending?: boolean } = {}
+  options: { owner?: boolean } = {}
 ): Promise<SessionUser> {
-  const session = await getPartnerSession(req, { allowTermsPending: options.allowTermsPending });
+  const session = await getPartnerSession(req);
   if (!session) throw new AccountError("UNAUTHORIZED", "Connexion requise.", 401);
   if (!session.userId) {
     throw new AccountError("ACCOUNT_REQUIRED", "Cette rubrique est disponible avec un compte (adresse e-mail et mot de passe).", 403);

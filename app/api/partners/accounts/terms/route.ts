@@ -8,10 +8,10 @@ import { getAccountsDb } from "@/lib/partnerAccounts/types";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** The active deposit agreement and whether it was accepted. Open to a user whose terms are still pending. */
+/** The active deposit agreement and whether it was accepted. */
 export async function GET(req: NextRequest) {
   try {
-    const actor = await requirePortalUser(req, { allowTermsPending: true });
+    const actor = await requirePortalUser(req);
     const status = await getTermsStatus(await getAccountsDb(), actor.partnerId);
     return okJson({ ...status, canAccept: actor.userRole === "OWNER" });
   } catch (err) {
@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
 /** The OWNER accepts the active version. */
 export async function POST(req: NextRequest) {
   try {
-    const actor = await requirePortalUser(req, { owner: true, allowTermsPending: true });
+    const actor = await requirePortalUser(req, { owner: true });
     const body = await readJson(req);
     const status = await acceptTerms(await getAccountsDb(), actor, { agreementId: body.agreementId, meta: requestMeta(req.headers) });
     invalidateSessionCache();

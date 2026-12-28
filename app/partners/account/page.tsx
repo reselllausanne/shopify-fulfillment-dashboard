@@ -189,11 +189,16 @@ export default function AccountPage() {
       <PageHeader
         title="Mon compte"
         actions={
-          local.accountRole === "OWNER" ? (
-            <ButtonLink href="/partners/account/users" variant="secondary">
-              Utilisateurs
+          <>
+            <ButtonLink href="/partners/account/terms" variant="secondary">
+              Conditions de dépôt
             </ButtonLink>
-          ) : null
+            {local.accountRole === "OWNER" ? (
+              <ButtonLink href="/partners/account/users" variant="secondary">
+                Utilisateurs
+              </ButtonLink>
+            ) : null}
+          </>
         }
       />
       <ProfileCard profile={local} onSaved={setLocal} />

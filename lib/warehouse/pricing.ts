@@ -300,7 +300,7 @@ export function scopedUnits(scope: string, a = "u"): Prisma.Sql {
     : Prisma.sql`${col("ownerPartnerId")} = ${scope} AND ${col("ownerKind")} = 'PARTNER'`;
 }
 
-async function agreementTermsTx(tx: WarehouseTx, partnerId: string | null) {
+async function agreementTermsTx(tx: WarehouseConn, partnerId: string | null) {
   if (!partnerId || partnerId === OWN_PRICING_SCOPE) return null;
   const rows = await tx.$queryRaw<{ id: string; commissionRate: string | null; fixedFee: string | null; currency: string; pricingBasisIs: any; pricingFactor: string | null }[]>(
     Prisma.sql`SELECT "id", "commissionRate"::text AS "commissionRate", "fixedFee"::text AS "fixedFee", "currency", "pricingBasisIs", "pricingFactor"::text AS "pricingFactor"
@@ -316,6 +316,26 @@ async function agreementTermsTx(tx: WarehouseTx, partnerId: string | null) {
     commissionRate: a.commissionRate === null ? null : Number(a.commissionRate),
     fixedFee: a.fixedFee === null ? null : Number(a.fixedFee),
   };
+}
+
+/**
+ * Terms used when a depositor sets his own prices. He needs no signed or accepted agreement for that (Théo,
+ * 2026-12-28): without an ACTIVE one, the defaults apply (10 % commission, no fixed fee). Our own stock has no terms.
+ */
+async function depositorTermsTx(tx: WarehouseConn, partnerId: string) {
+  const terms = await agreementTermsTx(tx, partnerId);
+  if (terms || partnerId === OWN_PRICING_SCOPE) return terms;
+  return { id: null, currency: "CHF", pricingBasisIs: "PUBLIC_PRICE" as const, pricingFactor: null, commissionRate: null, fixedFee: null };
+}
+
+/** Version 1, ACTIVE, only for a depositor who never had an agreement (same terms as lib/partnerAccounts/defaultAgreement.ts). */
+async function openDefaultAgreementTx(tx: WarehouseTx, partnerId: string): Promise<void> {
+  await tx.$executeRaw(Prisma.sql`
+    INSERT INTO "WarehouseDepositAgreement" ("id", "partnerId", "version", "status", "saleAllowed", "pricingMode", "pricingBasisIs", "currency", "validFrom", "notes")
+    SELECT ${randomUUID()}, p."id", 1, 'ACTIVE', true, 'MANUAL', 'PUBLIC_PRICE', 'CHF', now(), 'Accord créé automatiquement au premier prix saisi, avec les conditions par défaut : à vérifier et ajuster.'
+    FROM "Partner" p
+    WHERE p."id" = ${partnerId} AND NOT EXISTS (SELECT 1 FROM "WarehouseDepositAgreement" a WHERE a."partnerId" = p."id")
+    ON CONFLICT ("partnerId", "version") DO NOTHING`);
 }
 
 async function insertPriceTx(
@@ -748,7 +768,7 @@ export type PartnerPricingLine = {
   skipped: string | null;
 };
 
-type Terms = Awaited<ReturnType<typeof agreementTermsTx>>;
+type Terms = Awaited<ReturnType<typeof depositorTermsTx>>;
 
 /** Pure: the new public price for one variant, or why there is none. */
 export function priceForMode(
@@ -762,7 +782,7 @@ export function priceForMode(
   else if (mode === "NET") {
     // An agreement without a stated commission applies the 10 % default (same rule as the settlement).
     const rate = effectiveCommissionRate(ctx.terms);
-    if (!ctx.terms || rate === null) return { price: null, skipped: "votre accord de dépôt n'est pas encore activé. Contactez Resell Lausanne, puis saisissez à nouveau vos prix" };
+    if (!ctx.terms || rate === null) return { price: null, skipped: "Pas de commission sur notre propre stock" };
     if (rate >= 1) return { price: null, skipped: "Commission de 100 % ou plus" };
     price = round2((value + (ctx.terms.fixedFee ?? 0)) / (1 - rate));
   } else if (mode === "PERCENT") {
@@ -821,12 +841,7 @@ async function planPartnerPricing(conn: WarehouseConn, input: PartnerPricingInpu
 
 /** What the new prices would be, without writing anything. */
 export async function previewPartnerPricing(conn: WarehouseConn, input: PartnerPricingInput): Promise<{ lines: PartnerPricingLine[] }> {
-  const rows = await conn.$queryRaw<any[]>(Prisma.sql`
-    SELECT "id", "commissionRate"::text AS "commissionRate", "fixedFee"::text AS "fixedFee", "currency", "pricingBasisIs", "pricingFactor"::text AS "pricingFactor"
-    FROM "WarehouseDepositAgreement" WHERE "partnerId" = ${input.partnerId} AND "status" = 'ACTIVE' LIMIT 1`);
-  const a = rows[0];
-  const terms = a ? { id: a.id, currency: a.currency, pricingBasisIs: a.pricingBasisIs, pricingFactor: a.pricingFactor === null ? null : Number(a.pricingFactor), commissionRate: a.commissionRate === null ? null : Number(a.commissionRate), fixedFee: a.fixedFee === null ? null : Number(a.fixedFee) } : null;
-  return { lines: (await planPartnerPricing(conn, input, terms)).lines };
+  return { lines: (await planPartnerPricing(conn, input, await depositorTermsTx(conn, input.partnerId))).lines };
 }
 
 const isAuto = (mode: string) => mode === "UNDERCUT_CHF" || mode === "UNDERCUT_PCT";
@@ -878,7 +893,9 @@ export async function applyPartnerPricing(
   ctx: ActorContext
 ): Promise<OperationResult<{ updated: number; units: number; lines: PartnerPricingLine[] }>> {
   return runOperation(db, { opKey: input.opKey, kind: "PRICE_PARTNER_SET", request: input, ctx }, async (tx) => {
-    const terms = await agreementTermsTx(tx, input.partnerId);
+    // A depositor left without any agreement gets the default one here: otherwise his priced pairs would never go on sale.
+    if (input.partnerId !== OWN_PRICING_SCOPE) await openDefaultAgreementTx(tx, input.partnerId);
+    const terms = await depositorTermsTx(tx, input.partnerId);
     const plan = await planPartnerPricing(tx, input, terms);
     const ownedIds = plan.lines.map((l) => l.itemId);
     if (ownedIds.length) {
@@ -930,7 +947,7 @@ export async function refreshAutoPrices(db: WarehouseDb, partnerId: string, opts
   for (const rule of rules) {
     const input: PartnerPricingInput = { partnerId, itemIds: [rule.itemId], mode: rule.mode, value: rule.amount, floor: rule.floor };
     await withTx(db, async (tx) => {
-      const terms = await agreementTermsTx(tx, partnerId);
+      const terms = await depositorTermsTx(tx, partnerId);
       const plan = await planPartnerPricing(tx, input, terms);
       const line = plan.lines[0];
       if (!line || line.newPublicPrice === null || (line.currentPublicPrice !== null && Number(line.currentPublicPrice) === Number(line.newPublicPrice))) return;
