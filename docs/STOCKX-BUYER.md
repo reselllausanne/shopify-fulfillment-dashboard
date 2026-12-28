@@ -25,6 +25,7 @@ MCP: `scripts/stockx-buyer-mcp.ts`.
 | Prebuy: Gmail receipts (StockX **and GOAT**) + StockX buying list + unlinked match | `prebuyDedupe.ts` |
 | In-flight marker: `attempt` with no result on restart → buying list check, then `needs_review` | `supervisor.ts` |
 | Paid without order number → halt, never retry blind | `policy.ts`, night buyer |
+| Claim of the GOAT buyer, read right after our own `attempt` | `lib/goat/claims.ts` |
 | Single instance lock (`night-buyer.lock`), one Chrome per profile | `galaxusNightBuyer.ts` |
 | Rebuy of a cancelled buy: prebuy check still runs, minus the cancelled order's own receipt / history row (`rebuyOf`); a purchase made after the cancellation blocks; nothing is auto-linked over the cancelled match | `prebuyDedupe.ts` `filterRebuyHits`, `stockxCheckout.ts` |
 
@@ -63,7 +64,10 @@ product, cached 4 min in-process): one all-in per lane, the same numbers the lan
 `STOCKX_BUYER_LIVE_GATE=0` disables it. Counters `liveGatePass` / `liveGateRefused` /
 `liveGateUnavailable` are in `status.json`.
 
-## GOAT before StockX is paid (nothing is ever bought on GOAT)
+## GOAT before StockX is paid
+
+This buyer never buys on GOAT; the GOAT buyer does when it is on (`docs/GOAT-BUYER.md`), and this one lets go of any pair the
+other has claimed (`takenByGoat`).
 
 Before each buy the pair is looked up on GOAT: product by style id (pckt catalogue), then GOAT itself for a delivery to
 Switzerland. All-in = `(ask + GOAT_SHIP_USD) * GOAT_USD_CHF * (1 + GOAT_IMPORT_VAT) + GOAT_IMPORT_FEE_CHF` (50 USD, rate
@@ -201,6 +205,5 @@ spend cap). Default `0`: warehouse lines are bought only through `line-overrides
 
 ## Not covered yet
 
-- GOAT checkout worker (alert only).
 - Shopify margin fallback to the other lane after Review Order (margin gate fails closed).
 - Alerting channel needs `STOCKX_ALERT_SLACK_WEBHOOK_URL` (or `SLACK_WEBHOOK_URL`).

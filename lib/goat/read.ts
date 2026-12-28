@@ -5,7 +5,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { chromium } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import { nextStockxPlaywrightProxy } from "@/lib/stockxPlaywrightProxy";
 
 export const GOAT_SESSION_FILE = path.join(process.cwd(), ".data", "goat-session.json");
@@ -27,13 +27,23 @@ export function goatSessionExpiry(file = GOAT_SESSION_FILE): Date | null {
   }
 }
 
-async function readOnce(): Promise<Record<string, unknown>[]> {
+/** A browser on our GOAT account, through one of our proxies. The caller closes it. */
+export async function openGoatBrowser(): Promise<{ browser: Browser; page: Page }> {
   const proxy = nextStockxPlaywrightProxy();
   const browser = await chromium.launch({ headless: true, channel: "chromium", args: ["--disable-blink-features=AutomationControlled"], ...(proxy ? { proxy: { server: proxy.server, username: proxy.username, password: proxy.password } } : {}) });
   try {
     const major = browser.version().split(".")[0];
-    const context = await browser.newContext({ storageState: GOAT_SESSION_FILE, locale: "fr-CH", userAgent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36` });
-    const page = await context.newPage();
+    const context = await browser.newContext({ storageState: GOAT_SESSION_FILE, serviceWorkers: "block", locale: "fr-CH", viewport: { width: 1280, height: 1000 }, userAgent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36` });
+    return { browser, page: await context.newPage() };
+  } catch (err) {
+    await browser.close();
+    throw err;
+  }
+}
+
+async function readOnce(): Promise<Record<string, unknown>[]> {
+  const { browser, page } = await openGoatBrowser();
+  try {
     // Proxy traffic is paid: nothing but the page and its scripts.
     await page.route("**/*", (r) => (["image", "media", "font", "stylesheet"].includes(r.request().resourceType()) ? r.abort() : r.continue()));
     await page.goto("https://www.goat.com/account/orders", { waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => null);

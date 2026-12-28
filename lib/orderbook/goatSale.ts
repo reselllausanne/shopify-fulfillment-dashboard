@@ -7,7 +7,7 @@ import { gtinKey } from "./buyElsewhere";
  * A customer pair whose size is on sale at a GOAT price (pckt/goatLane.ts): it is to be bought on GOAT, by hand.
  * Known from the GOAT link itself, so the row and the phone say it whether the automatic buyer runs or not.
  */
-export type GoatSale = { usd: number; /** All in: shipping, VAT, import. */ chf: number; /** "12", "6.5", "s": GOAT's own size. */ sizeUs: string; url: string };
+export type GoatSale = { usd: number; /** All in: shipping, VAT, import. */ chf: number; /** "12", "6.5", "s": GOAT's own size. */ sizeUs: string; url: string; goatId: number; slug: string | null };
 
 type SaleUnit = { id: string; gtin: string | null; sku: string | null; sizeLabel: string | null };
 type RawDb = { $queryRawUnsafe?: <T>(query: string, ...values: unknown[]) => Promise<T> };
@@ -57,7 +57,7 @@ export async function goatSalesOf(db: unknown, units: SaleUnit[]): Promise<Map<s
   const uses = await goatUsesFor([...idsByUnit.values()].flat(), raw as Parameters<typeof goatUsesFor>[1]);
   for (const [unitId, ids] of idsByUnit) {
     const use = ids.map((id) => uses.get(id)).find(Boolean);
-    if (use) out.set(unitId, { usd: use.usd, chf: use.chf, sizeUs: use.size, url: goatUrl(use.slug, use.name ?? "") });
+    if (use) out.set(unitId, { usd: use.usd, chf: use.chf, sizeUs: use.size, url: goatUrl(use.slug, use.name ?? ""), goatId: use.goatId, slug: use.slug });
   }
   return out;
 }

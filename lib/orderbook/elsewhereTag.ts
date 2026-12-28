@@ -35,12 +35,14 @@ export type ElsewhereTag = {
 /** Pure: the tag of a pair sold at a GOAT price: that is where it is to be bought. */
 export function goatSaleTag(s: GoatSale, saleChf: number | null, at: Date): ElsewhereTag {
   const cap = saleChf != null && saleChf > 0 ? saleChf * (1 + MAX_LOSS_PCT) : null;
+  const fits = cap == null ? null : s.chf <= cap + 0.005;
   return {
     source: "goat",
-    label: `À acheter sur GOAT ≈ ${Math.round(s.chf)} CHF · ${goatSizeWords(s.sizeUs)}`,
+    // An old order, sold before GOAT got dearer: GOAT has the pair, it is not the place to buy it.
+    label: `${fits === false ? "GOAT" : "À acheter sur GOAT"} ≈ ${Math.round(s.chf)} CHF · ${goatSizeWords(s.sizeUs)}`,
     url: s.url,
     totalChf: s.chf,
-    fits: cap == null ? null : s.chf <= cap + 0.005,
+    fits,
     title: `En vente au prix GOAT : ${Math.round(s.usd)} USD, soit environ ${Math.round(s.chf)} CHF avec port, TVA et import`,
     at: at.toISOString(),
   };

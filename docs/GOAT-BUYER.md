@@ -1,0 +1,50 @@
+# GOAT buyer
+
+Buys on goat.com, in our own account, the customer pairs that were sold at a GOAT price (`lib/orderbook/goatSale.ts`).
+Off by default. Code: `lib/goat/` (`buyer.ts` the logic, `buyRules.ts` the rules, `checkout.ts` the page, `claims.ts` the
+marks, `buyerDeps.ts` our database), CLI: `scripts/goat-buyer.ts`, run in the ops container (it holds the GOAT session).
+
+## What it buys
+
+A pair on « À acheter » (nobody bought it, our shelves do not hold it), sold at a GOAT price, ordered less than 72 h ago,
+not express, not a purchase already cancelled once, not delivered abroad, one pair on the shop line. Every 10 minutes from
+08:00 to 22:00 in Zurich, 3 pairs at most per pass.
+
+## What GOAT's order must say before it is paid (`draftProblem`)
+
+Same product, same size, new, good box, delivered to the warehouse (`GOAT_ADDRESS_ID`), at most **500 CHF** for the pair and
+**1,000 CHF** in the day (Théo, 2026-12-28), and no loss once the channel's fees are out. Cost = GOAT's own total × the
+dollar of the day × 1.081 + 20 CHF.
+
+## Never twice
+
+1. The claim file (`.data/goat-buyer/claims/`) is written, **then** the StockX buyer's attempts are read. The StockX buyer
+   writes its attempt, **then** reads the claim (`takenByGoat`). The two can never both go on.
+2. Everything that says « already bought » is read: ledger, order book, StockX links, purchase mails. Read again just
+   before the click. The mail check blocks when the mailbox does not answer.
+3. « paying » is on disk before the click. After a crash it becomes « unknown ».
+4. Every request that writes to GOAT is stopped unless listed (`mayWrite`). The payment has its own door (`payGate`): this
+   order, this total, once; a second time only with the bank's proof.
+5. No clear answer → « unknown »: the pair stays blocked, `goat.halt` stops the buyer, the phone rings.
+
+## GOAT's answer
+
+| Answer | What happens |
+| --- | --- |
+| accepted | written in the order book (GOAT + order number), StockX line held, phone |
+| bank confirmation asked (3-D Secure) | phone; 5 minutes to confirm in the card's app |
+| refused, or nothing left the page (robot check) | nothing paid; StockX may have the pair; phone with the link; again after 12 h |
+| anything else | « unknown », see 5 |
+
+A robot check is never worked around: a person buys the pair. A purchase cancelled by GOAT frees the pair for StockX at the
+daily reading of the history (`follow.ts` `freeCancelled`).
+
+## Commands
+
+```bash
+docker exec resell-worker-ops-background-1 npx tsx scripts/goat-buyer.ts status
+… list [order] · quote <order> [--size=10] · buy <order> --max=<chf> · on · off · resume · free <key>
+```
+
+`quote` goes up to the payment page and pays nothing. After an « unknown »: look at the order on goat.com; bought → note it on
+« À acheter » and `resume`; not bought → `free <key>` and `resume`.
