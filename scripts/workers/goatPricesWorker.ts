@@ -128,10 +128,11 @@ async function repriceMoved(cp: Checkpoint): Promise<number> {
     const r = await ingestPcktPricesForProducts(ids);
     cp.stats.repriced += r.updated + r.fullFetched;
     if (r.errors.length) console.warn("[WORKER][GOAT] repricing errors", r.errors.length, r.errors[0]);
+    // After each part: a restart in the middle of the first tick (2026-12-28) left 800 sizes out of the Galaxus file.
+    flushStxRefreshMarketplaceFeedPush();
     cp.moved = cp.moved.slice(ids.length);
     save(cp);
   }
-  flushStxRefreshMarketplaceFeedPush();
   return cp.stats.repriced - before;
 }
 
