@@ -100,12 +100,20 @@ async function createPartner(key: string, ownerEmail: string) {
   const body = await json(res);
   return { res, body, token: body.ok && body.data?.invitation?.link ? tokenOf(body.data.invitation.link) : null };
 }
+/** An account opened by staff starts with an agreement: the portal stays closed until the OWNER accepts it. */
+async function acceptAgreement(cookie: string) {
+  const terms = await json(await termsGet(req("GET", "/api/partners/accounts/terms", { cookie })));
+  expect((await termsPost(req("POST", "/api/partners/accounts/terms", { cookie, body: { agreementId: terms.data.agreement.id } }))).status).toBe(200);
+  invalidateSessionCache();
+}
 async function activeOwner(key: string, email: string, password = GOOD) {
   const { res, body, token } = await createPartner(key, email);
   expect(res.status).toBe(201);
   expect((await setPassword(token as string, password)).status).toBe(200);
   const lr = await login(email, password);
   expect(lr.status).toBe(200);
+  const cookie = cookieOf(lr) as string;
+  await acceptAgreement(cookie);
   return { partnerId: body.data.partner.id as string, partnerKey: body.data.partner.key as string, cookie: cookieOf(lr) as string };
 }
 
@@ -219,6 +227,7 @@ describe.skipIf(!enabled)("partner accounts on a real Postgres", () => {
       const user = await prisma.partnerUser.findUnique({ where: { id: ownerId } });
       expect(user).toMatchObject({ status: "ACTIVE", sessionVersion: 1 });
       expect(user.passwordHash.startsWith("scrypt$")).toBe(true);
+      await acceptAgreement(cookieOf(await login(ownerEmail, GOOD)) as string);
     });
 
     it("an expired link is refused", async () => {
@@ -421,9 +430,12 @@ describe.skipIf(!enabled)("partner accounts on a real Postgres", () => {
       const inv = await json(await usersPost(req("POST", "/api/partners/accounts/users", { cookie: o.cookie, body: { email: email("membert") } })));
       expect((await setPassword(tokenOf(inv.data.link), GOOD)).status).toBe(200);
       const memberCookie = cookieOf(await login(inv.data.user.email, GOOD)) as string;
-      expect((await profileGet(req("GET", "/api/partners/accounts/profile", { cookie: o.cookie }))).status).toBe(200); // no agreement yet: no gate
 
-      const v1 = await prisma.warehouseDepositAgreement.create({ data: { partnerId: o.partnerId, version: 1, status: "ACTIVE", saleAllowed: true } });
+      // The account opened by staff already has version 1 (activeOwner accepted it): start again before any acceptance.
+      const v1 = await prisma.warehouseDepositAgreement.findFirst({ where: { partnerId: o.partnerId, status: "ACTIVE" } });
+      expect(v1).toMatchObject({ version: 1, saleAllowed: true });
+      expect((await profileGet(req("GET", "/api/partners/accounts/profile", { cookie: o.cookie }))).status).toBe(200);
+      await prisma.partnerAgreementAcceptance.deleteMany({ where: { partnerId: o.partnerId } });
       invalidateSessionCache();
       expect((await profileGet(req("GET", "/api/partners/accounts/profile", { cookie: o.cookie }))).status).toBe(401);
       expect((await profileGet(req("GET", "/api/partners/accounts/profile", { cookie: memberCookie }))).status).toBe(401);
