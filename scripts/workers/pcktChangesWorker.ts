@@ -27,6 +27,7 @@ import { PCKT_MARKET, stxDataSource } from "../../pckt/config";
 import { readChangesSince } from "../../pckt/changes";
 import { flushStxRefreshMarketplaceFeedPush } from "../../galaxus/ops/stxRefreshFeedPush";
 import { planPriceRefresh } from "../../pckt/backlog";
+import { notifyNtfy } from "../../lib/notify/ntfy";
 import {
   filterKnownKickdbProductIds,
   ingestPcktPricesForProducts,
@@ -55,9 +56,16 @@ const PRICE_BACKLOG_MAX = Math.max(0, Number(process.env.PCKT_PRICE_BACKLOG_MAX 
  * already selects only products older than the max age, so passes can follow each other.
  */
 const SWEEP_EVERY_HOURS = Math.max(0, Number(process.env.PCKT_SWEEP_EVERY_HOURS ?? 0.25));
-const SWEEP_MAX_AGE_HOURS = Math.max(1, Number(process.env.PCKT_SWEEP_MAX_AGE_HOURS ?? 6));
+/**
+ * 24 h, was 6 h: the change feed names every product whose asks moved and nothing of a wave
+ * is dropped any more, so the sweep is only a safety net. On 2026-12-28, 1 product out of
+ * 6,000 swept had changed, while the sweep had spent about half of the credits since 12-06.
+ */
+const SWEEP_MAX_AGE_HOURS = Math.max(1, Number(process.env.PCKT_SWEEP_MAX_AGE_HOURS ?? 24));
 const SWEEP_MAX_PRODUCTS = Math.max(0, Number(process.env.PCKT_SWEEP_MAX_PRODUCTS ?? 400_000));
 const SWEEP_PER_TICK = Math.max(20, Number(process.env.PCKT_SWEEP_PER_TICK ?? 2_000));
+/** Phone alert (at most once a day) under this balance: with no credits left every StockX price freezes. */
+const CREDITS_ALERT_BELOW = Math.max(0, Number(process.env.PCKT_CREDITS_ALERT_BELOW ?? 60_000));
 const CREDITS_PAUSE_MIN = Math.max(5, Number(process.env.PCKT_CREDITS_PAUSE_MIN ?? 30));
 /** Galaxus patch+push at least this often during a long ingest (debounce never fires while writing). */
 const FEED_FLUSH_SEC = Math.max(60, Number(process.env.PCKT_FEED_FLUSH_SEC ?? 600));
@@ -353,6 +361,18 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
   return next;
 }
 
+/** Once a day at most (dedupe key); notifyNtfy never throws, so it cannot stop the price updates. */
+async function warnLowCredits(credits: number | null): Promise<void> {
+  if (credits == null || credits >= CREDITS_ALERT_BELOW) return;
+  await notifyNtfy({
+    title: "Resell · crédits pckt bas",
+    message: `Il reste ${Math.round(credits)} crédits pckt. À zéro, les prix StockX ne se mettent plus à jour : recharger.`,
+    priority: "high",
+    tags: ["warning"],
+    dedupeKey: "pckt-credits-low",
+  });
+}
+
 async function main(): Promise<void> {
   console.info("[WORKER][PCKT] starting", {
     source: stxDataSource(),
@@ -374,6 +394,7 @@ async function main(): Promise<void> {
     const startedAt = Date.now();
     try {
       cp = await tick(cp);
+      await warnLowCredits(cp.creditsRemaining);
     } catch (err) {
       cp.lastError = err instanceof Error ? err.message : String(err);
       cp.stats.errors += 1;
@@ -381,6 +402,7 @@ async function main(): Promise<void> {
       if (err instanceof PcktCreditsExhaustedError) {
         console.error(`[WORKER][PCKT] credits exhausted — pausing ${CREDITS_PAUSE_MIN} min`);
         saveCheckpoint(cp);
+        await warnLowCredits(0);
         await sleep(CREDITS_PAUSE_MIN * 60_000);
         continue;
       }

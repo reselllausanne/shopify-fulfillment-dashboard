@@ -57,11 +57,12 @@ Single entry point for StockX market data. Every `PCKT_POLL_SEC` (120 s):
    and is taken on the next ticks (before 2026-12-10 it was dropped);
 2. every hour: product changes → full refetch of known products (cap 500);
 3. continuous sweep (a new pass `PCKT_SWEEP_EVERY_HOURS`, 0.25 h, after the last one): every
-   product we sell whose last fetch is older than `PCKT_SWEEP_MAX_AGE_HOURS` (6 h), oldest
+   product we sell whose last fetch is older than `PCKT_SWEEP_MAX_AGE_HOURS` (24 h), oldest
    first, `PCKT_SWEEP_PER_TICK` (2 000) per tick. **This is also the existence check**: the
    change feed only carries NEW/UPDATE, never a delisting; absent from `/prices` → full
    fetch → 404 → `notFound`, stock 0 on Shopify and Galaxus. A full pass over ~215k
-   products costs ≈ 4 300 credits.
+   products costs ≈ 4 300 credits (it was 6 h until 2026-12-28: up to 4 passes a day, about
+   half of all credits, for 1 changed product out of 6 000 measured).
 
 A product whose asks (per size: summary ask, ask count, each lane's ask and count) did not
 move is only stamped (`lastFetchedAt`, one bulk UPDATE per 20) instead of rewritten
@@ -84,6 +85,9 @@ DB; `pckt-worker` when it is silent) or credits fall under `PCKT_CREDITS_ALERT_B
 `watchdog-<check>` problem, the others still report. Shopify follows through
 `scripts/shopify-price-publish-cron.sh`, Galaxus through the feed push scheduled by
 the ingest. When `STX_DATA_SOURCE=pckt`, `worker-shopify-stx-price-sync` idles.
+
+The worker itself pushes to the phone (ntfy, once a day at most) when the balance is under
+`PCKT_CREDITS_ALERT_BELOW` (60 000 in the worker); the watchdog cron is paused since 2026-12-07.
 
 Budget: ≈ 6 000 credits/day (feed polls ≈ 800, price batches ≈ 1 600, sweep ≈ 1 200
 to 2 800, product refetches ≈ 400) ≈ 180 000/month on the 600 000 Scale allowance.
