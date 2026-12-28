@@ -109,7 +109,7 @@ async function taken(job: GoatJob): Promise<{ why: string; tell: boolean } | nul
   }
   // A person may have bought it by hand without noting it: the same mail check as before a StockX purchase. A failure blocks.
   const style = styleOfSku(u.sku, u.sizeLabel) ?? (await styleOfUnit(u.gtin));
-  const hits = await searchGmailPurchaseHits({ shopifyOrderName: u.orderRef, shopifyOrderId: u.orderKey, shopifyLineItemId: u.lineRef, shopifyCreatedAt: u.orderedAt.toISOString(), title: u.productName, sku: style, sizeEU: u.sizeLabel ?? /\(([^()]+)\)\s*$/.exec(u.productName)?.[1] ?? null, gtin: u.gtin });
+  const hits = await searchGmailPurchaseHits({ shopifyOrderName: u.orderRef, shopifyOrderId: u.orderKey, shopifyLineItemId: u.lineRef, shopifyCreatedAt: u.orderedAt.toISOString(), title: u.productName, sku: style, sizeEU: u.sizeLabel ?? /\(([^()]+)\)\s*$/.exec(u.productName)?.[1] ?? null, gtin: u.gtin }, { always: true });
   return hits.length ? no(`un mail d'achat ${hits[0].provider} existe déjà pour ce modèle et cette taille (${hits[0].date.slice(0, 10)})`, true) : null;
 }
 

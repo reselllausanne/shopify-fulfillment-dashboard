@@ -136,6 +136,29 @@ describe.skipIf(!HAS_DB)("the order book", () => {
   });
 });
 
+describe.skipIf(!HAS_DB)("a purchase the channel cannot know of", () => {
+  const run = randomUUID().slice(0, 8).toUpperCase();
+  const seen = (unitIndex: number): UnitObservation => ({ channel: "GALAXUS_WAREHOUSE", orderRef: `G${run}`, orderKey: `G${run}`, channelOrderId: null, lineRef: `G-${run}`, unitIndex, productName: "Modèle", sizeLabel: null, gtin: null, sku: null, imageUrl: null, customerName: null, countryCode: "CH", express: false, orderedAt: new Date("2026-12-01T00:00:00Z"), channelState: "OPEN", channelNote: null, outTracking: null, supply: NO_SUPPLY }) as UnitObservation;
+  const unit = async (i: number) => (await historyOf(db!, { channel: "GALAXUS_WAREHOUSE", lineRef: `G-${run}` }))[i];
+
+  // 2026-12-28: the first purchase of the GOAT buyer lost its supplier and its number 40 seconds later.
+  it("bought on GOAT: the next channel reading keeps the supplier and the number", async () => {
+    await applyObservations(db!, [seen(0), seen(1)]);
+    await setUnitSupply(db!, { unitId: (await unit(0)).id, source: "GOAT", actor: "acheteur GOAT", supplierName: "GOAT", supplierRef: `77${run}`, purchasedAt: new Date() });
+    await applyObservations(db!, [seen(0), seen(1)]);
+    expect(await unit(0)).toMatchObject({ state: "BOUGHT", supplySource: "GOAT", supplierName: "GOAT", supplierRef: `77${run}` });
+  });
+
+  // 2026-12-22: a StockX number typed by hand, forgotten once the StockX account had given its delivery date.
+  it("typed by hand, then dated by the account: still a person's purchase", async () => {
+    const { id } = await unit(1);
+    await setUnitSupply(db!, { unitId: id, source: "OPERATOR", actor: "admin", supplierName: "STOCKX", supplierRef: `03-${run}` });
+    await setUnitSupply(db!, { unitId: id, source: "STOCKX", actor: null, eta: new Date("2027-01-08T00:00:00Z") });
+    await applyObservations(db!, [seen(0), seen(1)]);
+    expect(await unit(1)).toMatchObject({ state: "BOUGHT", supplySource: "OPERATOR", supplierRef: `03-${run}` });
+  });
+});
+
 describe.skipIf(!HAS_DB)("a person corrects the purchase link of a unit", () => {
   const run = randomUUID().slice(0, 8).toUpperCase();
   const X = `03-X${run}`;

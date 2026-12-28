@@ -11,6 +11,12 @@ import { goatAllInChf, normGoatSize, type GoatCostModel } from "@/lib/stockxBuye
 export const PAIR_CAP_CHF = 500;
 export const DAY_CAP_CHF = 1000;
 
+/** GOAT charges the card in dollars: the bank's exchange fee. 2 % until the statement says better (GOAT_CARD_FX). */
+export const cardFxRate = (env: NodeJS.ProcessEnv = process.env): number => {
+  const v = Number(env.GOAT_CARD_FX);
+  return env.GOAT_CARD_FX && v >= 0 && v < 0.1 ? v : 0.02;
+};
+
 /** The order GOAT prepared, not paid yet (`/checkout-api/v1/orders/<n>`). */
 export type GoatDraft = { number: string; status: string; totalCents: number; itemCents: number; addressId: number; goatId: number; size: string; isNew: boolean; goodBox: boolean; name: string };
 
@@ -42,8 +48,11 @@ export function readDraft(raw: unknown): GoatDraft | null {
 export type Wanted = { goatId: number; sizeUs: string; saleChf: number | null; channel: SaleChannel };
 export type Limits = { addressId: number; spentTodayChf: number; model: GoatCostModel; /** A person's own limit for this pair. */ maxChf?: number | null };
 
-/** What the pair costs once here: GOAT's total (shipping in it), Swiss VAT, average import fee. */
-export const draftCostChf = (d: Pick<GoatDraft, "totalCents">, m: GoatCostModel): number => goatAllInChf(d.totalCents / 100, { ...m, shipUsd: 0 });
+/** What the pair costs once here: GOAT's total (shipping in it), the card's exchange fee, Swiss VAT, average import fee. */
+export function draftCostChf(d: Pick<GoatDraft, "totalCents">, m: GoatCostModel): number {
+  const usd = d.totalCents / 100;
+  return Math.round((goatAllInChf(usd, { ...m, shipUsd: 0 }) + usd * m.usdChf * cardFxRate()) * 100) / 100;
+}
 
 /** Why this order must not be paid, in the words of the phone; null when it may be. */
 export function draftProblem(d: GoatDraft, want: Wanted, l: Limits): string | null {

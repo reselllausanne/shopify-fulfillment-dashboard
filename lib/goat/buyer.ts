@@ -119,11 +119,15 @@ export async function settleCrashed(notify: BuyDeps["notify"], now: Date = new D
   }
 }
 
-/** Pure: the pairs of this pass, oldest order first; a refused one waits REFUSED_MS. */
+/**
+ * Pure: the pairs of this pass, oldest order first; a refused one waits REFUSED_MS. A shop order older than 72 h is a
+ * person's (its refund may have started); a Galaxus one is bought as long as Galaxus keeps it open: on 2026-12-28 one had
+ * waited since 24.11, refused 84 times by the StockX buyer at 408 CHF, while GOAT had it for 184.
+ */
 export function dueJobs(jobs: Array<GoatJob & { orderedAt: Date | string }>, claims: Claim[], now: Date): GoatJob[] {
   const by = new Map(claims.map((c) => [c.key, c]));
   return jobs
-    .filter((j) => now.getTime() - new Date(j.orderedAt).getTime() < ALERT_MAX_AGE_MS)
+    .filter((j) => j.channel === "GALAXUS" || now.getTime() - new Date(j.orderedAt).getTime() < ALERT_MAX_AGE_MS)
     .filter((j) => {
       const c = by.get(j.key);
       return !c || (c.status === "refused" && now.getTime() - c.at >= REFUSED_MS);
