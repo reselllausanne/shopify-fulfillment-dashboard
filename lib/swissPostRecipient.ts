@@ -266,6 +266,12 @@ function isSwissPostAccessNote(value: string): boolean {
 export function splitSwissPostStreetAccessNote(address1: unknown): { street: string; note: string | null } {
   const raw = normalizeSwissPostText(address1);
   if (!raw) return { street: "", note: null };
+  // "c/o Marie Exemple. rue du Lac 38bis": the host's name comes first, the street after it.
+  const careOf = /^(c\/o\s+[^.,;:\d]+?)\s*[.,;:]\s*(\S.*\d.*)$/iu.exec(raw);
+  if (careOf) {
+    const rest = splitSwissPostStreetAccessNote(careOf[2]);
+    return { street: rest.street, note: [normalizeSwissPostText(careOf[1]), rest.note].filter(Boolean).join(" ") };
+  }
   const keyword =
     "appt?\\.?|apt\\.?|app\\.?|appartement|apartment|wohnung|whg\\.?|étage|etage|floor|stock|og|eg|c\\/o|chez|digicode|interphone|buzzer|klingel|door\\s*code|code\\s*(?:porte|d'entrée|entree|bâtiment|batiment|acces|accès)?|bâtiment|batiment|bat\\.?|entrée|entree|escalier|esc\\.?|porte|door|niveau|lvl|level|boîte\\s*aux\\s*lettres|bal";
   // street … house number (21, 21bis, 21 bis, 12A) · separator · note (optionally "3. Stock" / "2e étage" / "Appt: 3.05" …)

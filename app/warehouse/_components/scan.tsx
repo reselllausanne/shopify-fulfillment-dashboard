@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { fixSwappedUpsCode } from "@/app/scan/swappedKeyboard";
 import { errorMessage, isWhError } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
 import { fmtTime } from "../_lib/format";
@@ -55,7 +56,7 @@ const DOUBLE_READ_MS = 500;
 /** Scanner transport noise only: control characters, surrounding spaces. The code itself is untouched. */
 export function cleanScan(raw: string): string {
   // eslint-disable-next-line no-control-regex
-  return String(raw ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  return fixSwappedUpsCode(String(raw ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim());
 }
 
 /**

@@ -312,6 +312,12 @@ describe("access note inside address1 (Galaxus 216575896: Rue de la Navigation 2
     expect(splitSwissPostStreetAccessNote("Rue des Maraîchers, 8")).toEqual({ street: "Rue des Maraîchers, 8", note: null });
   });
 
+  it("a c/o name written before the street goes to Name2, the street keeps its number", () => {
+    expect(splitSwissPostStreetAccessNote("c/o Marie Exemple. rue du Lac 38bis")).toEqual({ street: "rue du Lac 38bis", note: "c/o Marie Exemple" });
+    expect(splitSwissPostStreetAccessNote("C/O Famille Dupont, Bahnhofstrasse 4 3. Stock")).toEqual({ street: "Bahnhofstrasse 4", note: "C/O Famille Dupont 3. Stock" });
+    expect(splitSwissPostStreetAccessNote("Rue X 10 c/o Famille Dupont")).toEqual({ street: "Rue X 10", note: "c/o Famille Dupont" });
+  });
+
   it("drops punctuation left after the house number", () => {
     expect(sanitizeStreetForSwissPost("Rue des Finettes 10.")).toBe("Rue des Finettes 10");
     expect(sanitizeStreetForSwissPost("Rue de la Navigation 21bis. Appt: 3.05")).toBe("Rue de la Navigation 21bis");

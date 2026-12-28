@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { fixSwappedUpsCode } from "@/app/scan/swappedKeyboard";
 
 export type StockxInboundHomeRoute = {
   id: string;
@@ -37,7 +38,7 @@ function normalizeShopifyOrderName(value: string | null | undefined): string {
 }
 
 function normalizeAwb(value: string | null | undefined): string {
-  const trimmed = String(value ?? "").trim();
+  const trimmed = fixSwappedUpsCode(String(value ?? "")).trim();
   if (!trimmed) return "";
   // Scanners often inject spaces / AIM prefixes (e.g. "]C1") around UPS 1Z codes.
   const compact = trimmed.replace(/[^a-zA-Z0-9]/gi, "").toUpperCase();
@@ -60,7 +61,7 @@ function normalizeAwb(value: string | null | undefined): string {
 
 /** Extra lookup keys for scan matching (label barcode ≠ DB AWB). */
 export function awbLookupCandidates(value: string | null | undefined): string[] {
-  const trimmed = String(value ?? "").trim();
+  const trimmed = fixSwappedUpsCode(String(value ?? "")).trim();
   if (!trimmed) return [];
   const compact = trimmed.replace(/[^a-zA-Z0-9]/gi, "").toUpperCase();
   const primary = normalizeAwb(trimmed);
