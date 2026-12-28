@@ -1,9 +1,10 @@
 import type { MirrorMode } from "@/lib/warehouseChannelStock/config";
 import type { Query } from "@/lib/warehouseChannelStock/load";
 import type { Exec } from "@/lib/warehouseChannelStock/mirror";
+import { gtinKey } from "@/lib/warehouse/pairChoice";
 import type { DecathlonOfferApi, LiveOffer } from "./api";
 import { DECATHLON_STOCK_MAX_AGE_MS, decathlonMirrorMode } from "./config";
-import { DECATHLON_SKU_PREFIX, EXCLUSIONS, brandVerdict, decathlonSku, diffOffers, planDecathlonOffers, type Exclusion, type OfferState, type StockRow } from "./plan";
+import { DECATHLON_SKU_PREFIX, EXCLUSIONS, assignPages, brandVerdict, decathlonSku, diffOffers, pageOf, planDecathlonOffers, skuForms, type Exclusion, type OfferState, type StockRow } from "./plan";
 import { DECATHLON_COMMISSION } from "./pricing";
 
 /**
@@ -16,11 +17,13 @@ import { DECATHLON_COMMISSION } from "./pricing";
 export type DecathlonPassReport = {
   mode: MirrorMode;
   skipped?: string;
-  /** Pairs and offers that may sell now. */
+  /** Offers and pairs a customer can see and buy now (as of the last read-back). */
   offers: number;
   pairs: number;
   excluded: Partial<Record<Exclusion, { offers: number; pairs: number }>>;
   written: number;
+  /** Among them, offers that did not exist yet: whether Decathlon shows them is known at the next read-back. */
+  created: number;
   refused: { sku: string; name: string; why: string }[];
   foreignRemoved: number;
   /** Offers online that Decathlon does not show, with its reason. */
@@ -82,9 +85,9 @@ const UPSERT_STATE_SQL = `
 /** What Decathlon shows, remembered as it is (null = not online). */
 const READ_BACK_SQL = `
   INSERT INTO "DecathlonOfferSync" AS d ("id", "providerKey", "gtin", "productStatus", "productStatusCheckedAt", "lastStock", "lastPrice", "createdAt", "updatedAt")
-  SELECT gen_random_uuid()::text, r."sku", r."ean", 'KNOWN', ${UTC_NOW}, r."stock", r."price", ${UTC_NOW}, ${UTC_NOW}
-  FROM jsonb_to_recordset($1::jsonb) AS r("sku" text, "ean" text, "stock" int, "price" numeric)
-  ON CONFLICT ("providerKey") DO UPDATE SET "lastStock" = excluded."lastStock", "lastPrice" = excluded."lastPrice", "updatedAt" = excluded."updatedAt"`;
+  SELECT gen_random_uuid()::text, r."sku", r."ean", r."status", ${UTC_NOW}, r."stock", r."price", ${UTC_NOW}, ${UTC_NOW}
+  FROM jsonb_to_recordset($1::jsonb) AS r("sku" text, "ean" text, "status" text, "stock" int, "price" numeric)
+  ON CONFLICT ("providerKey") DO UPDATE SET "gtin" = excluded."gtin", "productStatus" = excluded."productStatus", "lastStock" = excluded."lastStock", "lastPrice" = excluded."lastPrice", "updatedAt" = excluded."updatedAt"`;
 
 const UPSERT_PRODUCT_SQL = `
   INSERT INTO "DecathlonOfferSync" AS d ("id", "providerKey", "gtin", "productStatus", "productStatusCheckedAt", "createdAt", "updatedAt")
@@ -107,7 +110,7 @@ const WRITE_CHUNK = 500;
 export async function runDecathlonStockPass(deps: DecathlonPassDeps): Promise<DecathlonPassReport> {
   const mode = decathlonMirrorMode(deps.env ?? process.env);
   const now = deps.now ?? new Date();
-  const report: DecathlonPassReport = { mode, offers: 0, pairs: 0, excluded: {}, written: 0, refused: [], foreignRemoved: 0, inactive: [], commissionRate: DECATHLON_COMMISSION, readBack: false, sample: [] };
+  const report: DecathlonPassReport = { mode, offers: 0, pairs: 0, excluded: {}, written: 0, created: 0, refused: [], foreignRemoved: 0, inactive: [], commissionRate: DECATHLON_COMMISSION, readBack: false, sample: [] };
   if (mode === "off") return { ...report, skipped: "switch off" };
   const live = mode === "live";
   const heartbeat = (error: string | null) => deps.exec(HEARTBEAT_SQL, [error, JSON.stringify({ ...report, refused: report.refused.slice(0, 50), inactive: report.inactive.slice(0, 50) })]);
@@ -126,28 +129,32 @@ export async function runDecathlonStockPass(deps: DecathlonPassDeps): Promise<De
     const states = new Map<string, OfferState>(stored.map((s) => [String(s.sku), { sku: String(s.sku), ean: s.ean ?? null, productStatus: s.productStatus ?? null, stock: s.stock == null ? null : Number(s.stock), price: s.price == null ? null : Number(s.price) }]));
     const checkedAt = new Map<string, number>(stored.map((s) => [String(s.sku), s.checkedAt ? Date.parse(`${String(s.checkedAt).replace(" ", "T")}Z`) : 0]));
 
-    // 1. Barcodes Decathlon's catalogue was never asked about (or did not know yesterday).
-    const ask = rows.filter((r) => {
-      if (brandVerdict(r) || r.priceChf == null) return false;
-      const sku = decathlonSku(r.gtinKey);
-      return states.get(sku)?.productStatus !== "KNOWN" && now.getTime() - (checkedAt.get(sku) ?? 0) > RECHECK_MS;
-    });
-    if (ask.length) {
-      const found = await deps.api.findProducts(ask.map((r) => r.gtinKey));
-      const learned = ask.map((r) => ({ sku: decathlonSku(r.gtinKey), ean: found.get(r.gtinKey) ?? null, status: found.has(r.gtinKey) ? "KNOWN" : "UNKNOWN" }));
-      for (const l of learned) states.set(l.sku, { sku: l.sku, stock: states.get(l.sku)?.stock ?? null, price: states.get(l.sku)?.price ?? null, ean: l.ean ?? states.get(l.sku)?.ean ?? null, productStatus: l.status });
-      await deps.exec(UPSERT_PRODUCT_SQL, [JSON.stringify(learned)]);
-    }
-
-    // 2. What Decathlon really shows replaces what we remember.
+    // 1. What Decathlon really shows replaces what we remember.
     let foreign: string[] = [];
+    const justHidden = new Set<string>();
     if (deps.readBack) {
       const online = await deps.api.listOffers();
+      const before = new Map([...states].map(([sku, s]) => [sku, s.productStatus]));
       foreign = applyReadBack(states, online);
+      for (const s of states.values()) if (s.productStatus === "HIDDEN" && before.get(s.sku) !== "HIDDEN") justHidden.add(gtinKey(s.sku.slice(DECATHLON_SKU_PREFIX.length)));
       report.inactive = online.filter((o) => o.sku.startsWith(DECATHLON_SKU_PREFIX) && !o.active && o.qty > 0).map((o) => ({ sku: o.sku, why: o.inactivity.join(", ") || "inconnue" }));
       report.readBack = true;
-      const memory = [...states.values()].filter((s) => s.ean && s.productStatus === "KNOWN");
-      if (memory.length) await deps.exec(READ_BACK_SQL, [JSON.stringify(memory.map((s) => ({ sku: s.sku, ean: s.ean, stock: s.stock, price: s.price })))]);
+      const memory = [...states.values()].filter((s) => s.ean && s.productStatus !== "UNKNOWN");
+      if (memory.length) await deps.exec(READ_BACK_SQL, [JSON.stringify(memory.map((s) => ({ sku: s.sku, ean: s.ean, status: s.productStatus, stock: s.stock, price: s.price })))]);
+    }
+
+    // 2. Barcodes whose product page is not known, or is hidden: is there one, or another one? Asked once a day.
+    const askedAt = (key: string) => Math.max(...skuForms(key).map((sku) => checkedAt.get(sku) ?? 0));
+    const ask = rows.filter((r) => !brandVerdict(r) && r.priceChf != null && pageOf(states, r.gtinKey)?.productStatus !== "KNOWN" && (justHidden.has(r.gtinKey) || now.getTime() - askedAt(r.gtinKey) > RECHECK_MS));
+    if (ask.length) {
+      const found = await deps.api.findProducts(ask.map((r) => r.gtinKey));
+      const learned = ask.flatMap((r) => {
+        const added = assignPages(states, r.gtinKey, found.get(r.gtinKey) ?? []).map((s) => ({ sku: s.sku, ean: s.ean, status: "KNOWN" }));
+        // Nothing new: remembered as asked, on the barcode's first code.
+        const first = states.get(decathlonSku(r.gtinKey));
+        return added.length ? added : [{ sku: decathlonSku(r.gtinKey), ean: first?.ean ?? null, status: first?.productStatus ?? "UNKNOWN" }];
+      });
+      await deps.exec(UPSERT_PRODUCT_SQL, [JSON.stringify(learned)]);
     }
 
     // 3. The plan.
@@ -160,9 +167,10 @@ export async function runDecathlonStockPass(deps: DecathlonPassDeps): Promise<De
       b.offers += 1;
       b.pairs += e.qty;
     }
-    report.offers = targets.filter((t) => t.qty > 0).length;
-    report.pairs = targets.reduce((n, t) => n + t.qty, 0);
-    report.sample = targets.slice(0, 20).map((t) => ({ name: t.name, size: t.sizeLabel, qty: t.qty, warehouse: t.warehousePriceChf, price: t.priceChf, payout: t.payoutChf }));
+    const visible = targets.filter((t) => t.visible && t.qty > 0);
+    report.offers = visible.length;
+    report.pairs = visible.reduce((n, t) => n + t.qty, 0);
+    report.sample = visible.slice(0, 20).map((t) => ({ name: t.name, size: t.sizeLabel, qty: t.qty, warehouse: t.warehousePriceChf, price: t.priceChf, payout: t.payoutChf }));
 
     // 4. Written in « live » only.
     const writes = diffOffers(targets, states);
@@ -181,6 +189,7 @@ export async function runDecathlonStockPass(deps: DecathlonPassDeps): Promise<De
         const gone = chunk.filter((w) => /does not exist|n'existe pas/i.test(res.errors.get(w.sku) ?? ""));
         if (gone.length) await deps.exec(UPSERT_PRODUCT_SQL, [JSON.stringify(gone.map((w) => ({ sku: w.sku, ean: w.ean, status: "UNKNOWN" })))]);
         report.written += accepted.length;
+        report.created += accepted.filter((w) => states.get(w.sku)?.stock == null).length;
       }
       report.foreignRemoved = foreign.length;
     }
@@ -200,6 +209,9 @@ export function commissionSeen(rate: number | null | undefined): number {
   return r > DECATHLON_COMMISSION + 0.001 && r < 0.35 ? r : 0;
 }
 
+/** Decathlon does not show the page itself (not validated, refused): nothing in the offer can change that. */
+const pageHidden = (o: LiveOffer) => !o.active && o.inactivity.some((r) => r.startsWith("PRODUCT_STATUS"));
+
 /** Live offers → our memory of them. Returns the offers that are not ours to keep online. */
 export function applyReadBack(states: Map<string, OfferState>, online: LiveOffer[]): string[] {
   const seen = new Set<string>();
@@ -211,7 +223,9 @@ export function applyReadBack(states: Map<string, OfferState>, online: LiveOffer
     }
     seen.add(o.sku);
     const s = states.get(o.sku);
-    states.set(o.sku, { sku: o.sku, ean: o.ean ?? s?.ean ?? null, productStatus: s?.productStatus ?? "KNOWN", stock: o.qty, price: o.price });
+    // An offer at zero says nothing of its page: what was known stays.
+    const productStatus = pageHidden(o) ? "HIDDEN" : o.active || o.qty > 0 ? "KNOWN" : (s?.productStatus ?? "KNOWN");
+    states.set(o.sku, { sku: o.sku, ean: s?.ean ?? o.ean ?? null, productStatus, stock: o.qty, price: o.price });
   }
   // Not online any more: to be created again if there is something to sell.
   for (const s of states.values()) if (!seen.has(s.sku) && s.stock != null) states.set(s.sku, { ...s, stock: null, price: null });

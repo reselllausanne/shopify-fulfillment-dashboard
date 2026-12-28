@@ -10,8 +10,8 @@ export type LiveOffer = { sku: string; ean: string | null; qty: number; price: n
 export type ImportResult = { done: boolean; errors: Map<string, string>; importId: string; failed: boolean };
 export interface DecathlonOfferApi {
   listOffers(): Promise<LiveOffer[]>;
-  /** Barcode key → the EAN under which Decathlon's catalogue holds it. Absent = unknown there. */
-  findProducts(keys: string[]): Promise<Map<string, string>>;
+  /** Barcode key → the EANs of its product pages at Decathlon, best first (two pages at most). Absent = unknown there. */
+  findProducts(keys: string[]): Promise<Map<string, string[]>>;
   writeOffers(rows: OfferWrite[], removeSkus: string[]): Promise<ImportResult>;
 }
 
@@ -29,9 +29,10 @@ async function call(path: string, init?: RequestInit): Promise<Response> {
 /** Families Decathlon retired still sell, but a live one is preferred when the same barcode has two product pages. */
 const RETIRED = /do not use/i;
 
-/** Two product pages for one barcode (12 and 13 digits): a live family first, then the 13-digit EAN. */
-export function pickEan(found: { ean: string; category: string }[]): string | null {
-  return [...found].sort((a, b) => Number(RETIRED.test(a.category)) - Number(RETIRED.test(b.category)) || b.ean.length - a.ean.length)[0]?.ean ?? null;
+/** The pages of one barcode: a live family first, then the 13-digit EAN; two spellings of the same page count once. */
+export function orderPages(found: { ean: string; category: string; page: string }[]): string[] {
+  const sorted = [...found].sort((a, b) => Number(RETIRED.test(a.category)) - Number(RETIRED.test(b.category)) || b.ean.length - a.ean.length);
+  return sorted.filter((f, i) => sorted.findIndex((x) => x.page === f.page) === i).map((f) => f.ean);
 }
 
 /** Offer code → reason, from Mirakl's error file. */
@@ -75,7 +76,7 @@ export function realDecathlonOfferApi(): DecathlonOfferApi {
 
     async findProducts(keys) {
       const refs = keys.flatMap((k) => eanForms(k));
-      const found = new Map<string, { ean: string; category: string }[]>();
+      const found = new Map<string, { ean: string; category: string; page: string }[]>();
       for (let i = 0; i < refs.length; i += 90) {
         const list = refs.slice(i, i + 90).map((f) => `EAN%7C${f}`).join(",");
         const j = (await (await call(`/api/products?product_references=${list}`)).json()) as { products?: any[] };
@@ -83,10 +84,10 @@ export function realDecathlonOfferApi(): DecathlonOfferApi {
           const ean = String(p.product_id ?? "");
           const key = gtinKey(ean);
           if (!key) continue;
-          found.set(key, [...(found.get(key) ?? []), { ean, category: String(p.category_label ?? "") }]);
+          found.set(key, [...(found.get(key) ?? []), { ean, category: String(p.category_label ?? ""), page: String(p.product_sku ?? ean) }]);
         }
       }
-      return new Map([...found].flatMap(([k, v]) => (pickEan(v) ? [[k, pickEan(v)!] as const] : [])));
+      return new Map([...found].map(([k, v]) => [k, orderPages(v)] as const));
     },
 
     async writeOffers(rows, removeSkus) {

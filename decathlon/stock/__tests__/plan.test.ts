@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { importErrors, pickEan } from "../api";
-import { brandVerdict, decathlonSku, diffOffers, eanForms, planDecathlonOffers, type OfferState, type StockRow } from "../plan";
+import { importErrors, orderPages } from "../api";
+import { assignPages, brandVerdict, decathlonSku, diffOffers, eanForms, pageOf, planDecathlonOffers, skuForms, type OfferState, type StockRow } from "../plan";
 
 const row = (over: Partial<StockRow> = {}): StockRow => ({ gtinKey: "194955123456", gtin: "0194955123456", name: "Nike Air Force 1 White", brand: "Nike", sizeLabel: "42", qty: 2, priceChf: 97, nextOwner: null, ...over });
 const known = (key: string, over: Partial<OfferState> = {}): [string, OfferState] => [decathlonSku(key), { sku: decathlonSku(key), ean: "0194955123456", productStatus: "KNOWN", stock: null, price: null, ...over }];
@@ -39,7 +39,7 @@ describe("what may be sold on Decathlon", () => {
 });
 
 describe("what is written", () => {
-  const target = (key: string, qty: number, priceChf = 143) => ({ sku: decathlonSku(key), gtinKey: key, ean: "0194955123456", name: "x", sizeLabel: null, owner: null, qty, priceChf, payoutChf: 108, warehousePriceChf: 97 });
+  const target = (key: string, qty: number, priceChf = 143) => ({ sku: decathlonSku(key), gtinKey: key, ean: "0194955123456", visible: true, name: "x", sizeLabel: null, owner: null, qty, priceChf, payoutChf: 108, warehousePriceChf: 97 });
 
   it("only what changed, fewer pairs first", () => {
     const states = new Map([known("1", { stock: 2, price: 143 }), known("2", { stock: 3, price: 143 }), known("3", { stock: 1, price: 150 }), known("4")]);
@@ -58,12 +58,58 @@ describe("Mirakl's formats", () => {
   it("asks for both spellings of a 12-digit barcode and prefers a live family, then 13 digits", () => {
     expect(eanForms("194955123456")).toEqual(["0194955123456", "194955123456"]);
     expect(eanForms("4550456789012")).toEqual(["4550456789012"]);
-    expect(pickEan([{ ean: "194955123456", category: "Sneakers" }, { ean: "0194955123456", category: "DO NOT USE Shoes" }])).toBe("194955123456");
-    expect(pickEan([{ ean: "194955123456", category: "Sneakers" }, { ean: "0194955123456", category: "Sneakers" }])).toBe("0194955123456");
-    expect(pickEan([])).toBeNull();
+    const p12 = { ean: "194955123456", category: "Sneakers", page: "a" };
+    const p13 = { ean: "0194955123456", category: "Sneakers", page: "b" };
+    expect(orderPages([p12, { ...p13, category: "DO NOT USE Shoes" }])).toEqual(["194955123456", "0194955123456"]);
+    expect(orderPages([p12, p13])).toEqual(["0194955123456", "194955123456"]);
+    // The same page under both spellings is one page.
+    expect(orderPages([p12, { ...p13, page: "a" }])).toEqual(["0194955123456"]);
+    expect(orderPages([])).toEqual([]);
   });
 
   it("reads the refused lines", () => {
     expect([...importErrors('sku;product-id;error-line;error-message\nWHS_1;1;2;"The product does not exist"\n')]).toEqual([["WHS_1", "The product does not exist"]]);
+  });
+});
+
+describe("two product pages for one barcode", () => {
+  const A = "WHS_194955123456";
+  const B = "WHS_0194955123456";
+  const state = (sku: string, ean: string, productStatus: string, stock: number | null = null): [string, OfferState] => [sku, { sku, ean, productStatus, stock, price: 143 }];
+
+  it("each page has its own offer code, a 13-digit barcode has one", () => {
+    expect(skuForms("194955123456")).toEqual([A, B]);
+    expect(skuForms("4550456789012")).toEqual(["WHS_4550456789012"]);
+  });
+
+  it("goes to the other page when the first is hidden, and stays on the one that sells", () => {
+    const states = new Map([state(A, "0194955123456", "HIDDEN", 2)]);
+    expect(pageOf(states, "194955123456")?.sku).toBe(A);
+    expect(assignPages(states, "194955123456", ["0194955123456", "194955123456"])).toMatchObject([{ sku: B, ean: "194955123456" }]);
+    const { targets, excluded } = planDecathlonOffers({ rows: [row()], states });
+    expect(targets).toMatchObject([{ sku: B, ean: "194955123456", visible: true, qty: 2 }]);
+    expect(excluded).toEqual([]);
+    // One offer sells at a time: the hidden one goes to zero in the same import.
+    expect(diffOffers(targets, states).map((w) => [w.sku, w.qty])).toEqual([[A, 0], [B, 2]]);
+    states.set(...state(B, "194955123456", "KNOWN", 2));
+    states.set(...state(A, "0194955123456", "KNOWN", 0));
+    expect(pageOf(states, "194955123456")?.sku).toBe(B);
+  });
+
+  it("both hidden: the offer waits on the first, said as not on sale", () => {
+    const states = new Map([state(A, "0194955123456", "HIDDEN", 0), state(B, "194955123456", "HIDDEN", 2)]);
+    const { targets, excluded } = planDecathlonOffers({ rows: [row()], states });
+    expect(targets).toMatchObject([{ sku: A, visible: false, qty: 2 }]);
+    expect(excluded.map((e) => e.reason)).toEqual(["HIDDEN"]);
+  });
+
+  it("a code tied to a page keeps it whatever order the pages come in", () => {
+    const states = new Map([state(A, "0194955123456", "KNOWN", 1)]);
+    expect(assignPages(states, "194955123456", ["194955123456", "0194955123456"])).toMatchObject([{ sku: B, ean: "194955123456" }]);
+    expect(states.get(A)?.ean).toBe("0194955123456");
+    expect(assignPages(states, "194955123456", ["194955123456", "0194955123456"])).toEqual([]);
+    // Refused once as unknown, found again later.
+    states.set(...state(A, "0194955123456", "UNKNOWN"));
+    expect(assignPages(states, "194955123456", ["0194955123456"])).toMatchObject([{ sku: A, productStatus: "KNOWN" }]);
   });
 });
