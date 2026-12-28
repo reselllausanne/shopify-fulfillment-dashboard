@@ -20,7 +20,8 @@ function order(over: Partial<RefundOrder> = {}): RefundOrder {
     orderId: "14008069423490",
     createdAt: new Date("2026-12-10T10:00:00Z"),
     cancelledAt: null,
-    total: 250,
+    originalTotal: 250,
+    received: 250,
     refunded: 0,
     lastRefundAt: null,
     currency: "CHF",
@@ -76,6 +77,45 @@ describe("decideRefundAdjustment", () => {
     }
   });
 
+  it("ignores items added after the sale: an exchanged order is restated to the money received (order of 2026-11-30)", () => {
+    // Paid 172.80, exchanged for a 215 pair never charged on this order (Shopify total 387.80), 20 refunded.
+    const d = decideRefundAdjustment(
+      order({ originalTotal: 172.8, received: 172.8, refunded: 20, lastRefundAt: new Date("2026-12-18T09:00:00Z") }),
+      CUSTOMER,
+      NOW,
+    );
+    expect(d.kind === "adjust" && d.body.restatementValue?.adjustedValue).toBe(152.8);
+    expect(d.kind === "adjust" && d.removedValue).toBe(20);
+  });
+
+  it("retracts an edited order whose payment was fully given back", () => {
+    const d = decideRefundAdjustment(
+      order({ originalTotal: 247, received: 247, refunded: 247, lastRefundAt: new Date("2026-12-18T09:00:00Z") }),
+      CUSTOMER,
+      NOW,
+    );
+    expect(d.kind === "adjust" && d.body.adjustmentType).toBe("RETRACTION");
+  });
+
+  it("never raises a value: an exchange paid extra that leaves at least the sale amount is left alone", () => {
+    const d = decideRefundAdjustment(
+      order({ originalTotal: 200, received: 260, refunded: 20, lastRefundAt: new Date("2026-12-18T09:00:00Z") }),
+      CUSTOMER,
+      NOW,
+    );
+    expect(d).toEqual({ kind: "skip", reason: "nothing_lost" });
+  });
+
+  it("dates a replacement now, so that Google takes it over the value sent before", () => {
+    const d = decideRefundAdjustment(
+      order({ refunded: 20, lastRefundAt: new Date("2026-12-18T09:00:00Z") }),
+      CUSTOMER,
+      NOW,
+      { supersede: true },
+    );
+    expect(d.kind === "adjust" && d.body.adjustmentDateTime).toBe("2026-12-26 13:00:00+01:00");
+  });
+
   it("never raises a value: a refund above the total is a retraction, not a negative restatement", () => {
     const d = decideRefundAdjustment(
       order({ refunded: 260, lastRefundAt: new Date("2026-12-18T09:00:00Z") }),
@@ -129,7 +169,7 @@ describe("decideRefundAdjustment", () => {
 
   it("skips test orders, zero-value orders and partial refunds without a date", () => {
     expect(decideRefundAdjustment(order({ test: true, refunded: 250 }), CUSTOMER, NOW)).toEqual({ kind: "skip", reason: "test_order" });
-    expect(decideRefundAdjustment(order({ total: 0, cancelledAt: NOW }), CUSTOMER, NOW)).toEqual({ kind: "skip", reason: "zero_value" });
+    expect(decideRefundAdjustment(order({ originalTotal: 0, cancelledAt: NOW }), CUSTOMER, NOW)).toEqual({ kind: "skip", reason: "zero_value" });
     expect(decideRefundAdjustment(order({ refunded: 20 }), CUSTOMER, NOW)).toEqual({ kind: "skip", reason: "no_refund_date" });
   });
 
