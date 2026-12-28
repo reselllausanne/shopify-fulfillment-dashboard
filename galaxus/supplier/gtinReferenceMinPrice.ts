@@ -21,7 +21,11 @@ export function excludePartnerKeyFromVariantId(supplierVariantId: string): strin
 export async function loadGtinReferenceMinPrices(
   prisma: PrismaClient,
   gtins: string[],
-  excludePartnerKeyRaw: string
+  excludePartnerKeyRaw: string,
+  opts: {
+    /** What a partner is shown: only offers a customer can buy (in stock, StockX or another partner), no wholesaler. */
+    customerOffersOnly?: boolean;
+  } = {}
 ): Promise<Map<string, GtinReferenceMin>> {
   const out = new Map<string, GtinReferenceMin>();
   const excludeKey = String(excludePartnerKeyRaw ?? "").trim().toLowerCase();
@@ -32,6 +36,10 @@ export async function loadGtinReferenceMinPrices(
 
   const idPrefixPattern = `${excludeKey}:%`;
   const idUnderscoreRe = `^${excludeKey}_`;
+  const customerOnly = opts.customerOffersOnly
+    ? Prisma.sql`AND sv."stock" > 0 AND sv."price" > 0
+        AND split_part(replace(lower(sv."supplierVariantId"), ':', '_'), '_', 1) IN (SELECT 'stx' UNION SELECT lower(p."key") FROM "public"."Partner" p)`
+    : Prisma.empty;
   const rows = await prisma.$queryRaw<Array<{ gtin: string; min_price: unknown; cnt: bigint }>>(
     Prisma.sql`
       SELECT sv."gtin", MIN(sv."price") AS min_price, COUNT(*)::bigint AS cnt
@@ -39,6 +47,7 @@ export async function loadGtinReferenceMinPrices(
       WHERE sv."gtin" IN (${Prisma.join(uniqueGtins)})
         AND NOT (sv."supplierVariantId" ILIKE ${idPrefixPattern})
         AND sv."supplierVariantId" !~* ${idUnderscoreRe}
+        ${customerOnly}
       GROUP BY sv."gtin"
     `
   );
