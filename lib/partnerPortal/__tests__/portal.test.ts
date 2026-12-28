@@ -22,6 +22,15 @@ describe("partnerChannelStatus", () => {
   });
 });
 
+describe("what a depositor reads of each channel", () => {
+  const active = (env: Record<string, string>) => partnerChannelStatus(env as unknown as NodeJS.ProcessEnv).channels.filter((c) => c.active).map((c) => c.id);
+  it("follows the real switches: the shop is no longer « en préparation » once its mirror is live", () => {
+    expect(active({})).toEqual([]);
+    expect(active({ WAREHOUSE_SHIP_LIVE: "1", WAREHOUSE_GALAXUS_MIRROR: "live", WAREHOUSE_SHOPIFY_MIRROR: "live", WAREHOUSE_DECATHLON_MIRROR: "live" })).toEqual(["galaxus", "shop", "decathlon"]);
+    expect(active({ WAREHOUSE_SHIP_LIVE: "1", WAREHOUSE_SHOPIFY_MIRROR: "shadow" })).toEqual([]);
+  });
+});
+
 describe("auto prices loop", () => {
   it("is off unless PARTNER_AUTO_PRICES=1, interval 30 min by default and never under 5 min", () => {
     expect(isPartnerAutoPricesEnabled({} as NodeJS.ProcessEnv)).toBe(false);

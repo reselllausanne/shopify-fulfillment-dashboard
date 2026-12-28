@@ -11,9 +11,11 @@ const LIVE = { WAREHOUSE_DECATHLON_MIRROR: "live", WAREHOUSE_SHIP_LIVE: "1" };
 const SKU = "WHS_194955123456";
 const nike = { gtinKey: "194955123456", gtin: "0194955123456", name: "Nike Air Force 1", brand: "Nike", sizeLabel: "42", qty: 2, priceChf: 97, nextOwner: null };
 
-function world(over: { rows?: any[]; states?: any[]; at?: string | null; online?: LiveOffer[]; found?: [string, string[]][]; sold?: any[]; refuse?: [string, string][]; write?: any } = {}) {
+function world(over: { rows?: any[]; states?: any[]; at?: string | null; online?: LiveOffer[]; found?: [string, string[]][]; sold?: any[]; blocked?: string[]; refuse?: [string, string][]; write?: any } = {}) {
   const saved: { sql: string; params: any[] }[] = [];
   const q: any = async (sql: string) => {
+    if (sql.includes("to_regclass")) return [{ ok: "ProductChannelBlock" }];
+    if (sql.includes(`"ProductChannelBlock"`)) return (over.blocked ?? []).map((key) => ({ key }));
     if (sql.includes(`"WarehouseChannelStockMeta" WHERE "id" = 'default'`) && sql.startsWith("SELECT to_char")) return [{ at: over.at === undefined ? "2026-12-28T19:58:00Z" : over.at }];
     if (sql.includes(`FROM "WarehouseChannelStock" s`)) return over.rows ?? [nike];
     if (sql.includes(`"DecathlonOfferSync" WHERE`)) return over.states ?? [];
@@ -101,6 +103,12 @@ describe("one pass", () => {
     const a = await alone.run(LIVE, true);
     expect(a).toMatchObject({ offers: 0, pairs: 0, excluded: { HIDDEN: { offers: 1, pairs: 2 } }, inactive: [{ sku: SKU, why: "PRODUCT_STATUS_NEW" }] });
     expect(alone.api.findProducts).not.toHaveBeenCalled();
+  });
+
+  it("a product taken off by hand goes to zero at the next pass, and its reason is said", async () => {
+    const w = world({ blocked: ["194955123456"], states: [{ sku: SKU, ean: "0194955123456", productStatus: "KNOWN", stock: 2, price: 143, checkedAt: null }] });
+    expect(await w.run()).toMatchObject({ offers: 0, excluded: { REMOVED: { offers: 1, pairs: 2 } }, written: 1 });
+    expect((w.api.writeOffers as any).mock.calls[0][0]).toEqual([{ sku: SKU, ean: "0194955123456", qty: 0, priceChf: 143 }]);
   });
 
   it("an offer at zero does not make its hidden page look open", () => {

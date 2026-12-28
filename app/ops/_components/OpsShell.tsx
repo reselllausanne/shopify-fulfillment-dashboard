@@ -25,7 +25,7 @@ const GO_SHORTCUTS: Record<string, string> = OPS_PROTOTYPE
   : { t: "/ops/a-traiter", r: "/ops/retours" };
 
 /** Pages backed by real data; mock pages only with NEXT_PUBLIC_OPS_PROTOTYPE=1. */
-const LIVE_PREFIXES = ["/ops/retours", "/ops/a-traiter"];
+const LIVE_PREFIXES = ["/ops/retours", "/ops/a-traiter", "/ops/regles"];
 
 function isTyping(target: EventTarget | null) {
   const el = target as HTMLElement | null;

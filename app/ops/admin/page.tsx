@@ -64,7 +64,7 @@ export default function AdminPage() {
           <Section title="Outils techniques">
             <LinkGrid
               tiles={[
-                { label: "Achat automatique", description: "Réglages de l'acheteur", href: "/admin/stockx-checkout", icon: Bot, legacy: true },
+                { label: "Achat automatique", description: "Achat StockX à la main", href: "/admin/stockx-checkout", icon: Bot, legacy: true },
                 { label: "Session fournisseur", description: "État de la connexion", href: "/admin/stockx-login", icon: KeyRound, legacy: true },
                 { label: "Rattrapage des suivis", description: "Backfill des n° de suivi", href: "/admin/awb-backfill", icon: Route, legacy: true },
                 { label: "Ancien accueil", description: "Playground et matching", href: "/", icon: FileText, legacy: true },

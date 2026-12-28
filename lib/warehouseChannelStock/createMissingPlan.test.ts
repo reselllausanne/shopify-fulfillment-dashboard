@@ -38,6 +38,7 @@ describe("sizes", () => {
     expect(euSizeOf({ sizeEu: null, sizeLabel: "36 2/3" })).toBe("36 2/3");
     expect(euSizeOf({ sizeEu: null, sizeLabel: "EU 42" })).toBe("42");
     expect(euSizeOf({ sizeEu: null, sizeLabel: "39,5" })).toBe("39.5");
+    expect(euSizeOf({ sizeEu: null, sizeLabel: "Shoe Size 45" })).toBe("45");
     expect(euSizeOf({ sizeEu: null, sizeLabel: "US 7" })).toBeNull();
     expect(euSizeOf({ sizeEu: null, sizeLabel: "Unique" })).toBeNull();
     expect(parseUsSize("US US W 6.5")).toEqual({ us: "6.5", women: true });

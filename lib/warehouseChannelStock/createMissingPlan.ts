@@ -43,9 +43,9 @@ function cleanSize(value: string | null | undefined): string {
   return String(value ?? "").replace(/\s+/g, " ").trim();
 }
 
-/** An EU shoe size: "42", "42.5", "42,5", "36 2/3", optionally prefixed "EU". */
+/** An EU shoe size: "42", "42.5", "42,5", "36 2/3", optionally prefixed "EU" or "Shoe Size". */
 export function parseEuSize(value: string | null | undefined): string | null {
-  const s = cleanSize(value).replace(/^EU\s*/i, "");
+  const s = cleanSize(value).replace(/^(?:EU|shoe size)\s*/i, "");
   const m = /^(\d{2})(?:([.,])(\d))?(?:\s+([12])\/3)?$/.exec(s);
   if (!m) return null;
   const n = Number(m[1]);

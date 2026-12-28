@@ -31,7 +31,7 @@ export default function ForgotPasswordPage() {
   return (
     <PublicShell title="Mot de passe oublié" footer={<PublicLink href="/partners/login">Retour à la connexion</PublicLink>}>
       {sent ? (
-        <Notice tone="success">Si un compte existe pour cette adresse, un e-mail vient d'être envoyé. Le lien est valable 1 heure.</Notice>
+        <Notice tone="success">Si un compte existe pour cette adresse, un e-mail part dans la minute. Le lien est valable 1 heure. Rien reçu ? Écrivez-nous.</Notice>
       ) : (
         <form className="space-y-4" onSubmit={submit}>
           <div className="space-y-1.5">

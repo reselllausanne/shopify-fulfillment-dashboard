@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { CANCEL_REQUESTS, RETURNS } from "../_lib/mock";
-import type { AutoEvent, BuyerStatus, CancelRequest, ReturnCase, Role, Task, TaskStatus } from "../_lib/types";
+import type { AutoEvent, BuyerStatus, CancelRequest, ReturnCase, Role, Task } from "../_lib/types";
 
 export type Density = "compact" | "comfortable";
 
@@ -28,8 +28,6 @@ type OpsStore = {
   paletteOpen: boolean;
   setPaletteOpen: (v: boolean) => void;
   tasks: Task[];
-  updateTask: (id: string, patch: Partial<Task>) => void;
-  updateTasks: (ids: string[], patch: Partial<Task>) => void;
   live: LiveState;
   returns: ReturnCase[];
   addReturn: (r: ReturnCase) => void;
@@ -54,36 +52,8 @@ function usePersisted<T extends string>(key: string, initial: T): [T, (v: T) => 
   return [value, set];
 }
 
-/* ------------------------------------------------------------------ Human overlay
- * The server recomputes every task from the database on each load. What a human did to a
- * task (assign, snooze, resolve by hand, hand to SAV) is kept here per task id until the line
- * closes by itself. A snooze ends at `until`; a manual resolve is forgotten after 7 days so a
- * line still open then comes back. Lot 2 moves this to an OpsTask table.
- */
-type Overlay = { status?: TaskStatus; assignee?: string | null; ownerRole?: Role; severity?: Task["severity"]; until?: string; at: string };
-const OVERLAY_KEY = "ops.taskOverlay.v1";
-const RESOLVED_TTL_MS = 7 * 24 * 3_600_000;
-
-function readOverlay(): Record<string, Overlay> {
-  try {
-    const raw = localStorage.getItem(OVERLAY_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, Overlay>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function applyOverlay(task: Task, o: Overlay | undefined, now: number): Task {
-  if (!o) return task;
-  const out: Task = { ...task };
-  if (o.assignee !== undefined) out.assignee = o.assignee;
-  if (o.ownerRole) out.ownerRole = o.ownerRole;
-  if (o.severity) out.severity = o.severity;
-  if (o.status === "snoozed" && o.until && Date.parse(o.until) > now) out.status = "snoozed";
-  else if (o.status === "resolved" && now - Date.parse(o.at) < RESOLVED_TTL_MS) out.status = "resolved";
-  else if (o.status === "in_progress") out.status = "in_progress";
-  return out;
-}
+/** Earlier versions kept « résolue », « reportée » and « assignée » in this browser only, which hid real tasks. */
+const OLD_OVERLAY_KEY = "ops.taskOverlay.v1";
 
 type ApiTask = Omit<Task, "status" | "orderId" | "alternatives" | "assignee" | "salePrice" | "bestBuyPrice" | "sourcesChecked"> & {
   numbers: NonNullable<Task["numbers"]>;
@@ -110,8 +80,7 @@ export function OpsStoreProvider({ children }: { children: React.ReactNode }) {
   const [collapsed, setCollapsed] = usePersisted<"0" | "1">("ops.sidebar", "0");
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [paletteOpen, setPaletteOpen] = React.useState(false);
-  const [rawTasks, setRawTasks] = React.useState<Task[]>([]);
-  const [overlay, setOverlay] = React.useState<Record<string, Overlay>>(() => readOverlay());
+  const [tasks, setTasks] = React.useState<Task[]>([]);
   const [live, setLive] = React.useState<Omit<LiveState, "refresh">>({ loading: true, error: null, generatedAt: null, auto: [], buyer: null, warnings: [] });
   const [returns, setReturns] = React.useState<ReturnCase[]>(RETURNS);
   const [cancels, setCancels] = React.useState<CancelRequest[]>(CANCEL_REQUESTS);
@@ -130,7 +99,7 @@ export function OpsStoreProvider({ children }: { children: React.ReactNode }) {
         warnings?: string[];
       };
       if (!res.ok || !json.ok) throw new Error(json.error || `HTTP ${res.status}`);
-      setRawTasks((json.tasks ?? []).map(fromApi));
+      setTasks((json.tasks ?? []).map(fromApi));
       setLive({
         loading: false,
         error: null,
@@ -145,6 +114,7 @@ export function OpsStoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   React.useEffect(() => {
+    localStorage.removeItem(OLD_OVERLAY_KEY);
     void refresh();
     const id = window.setInterval(() => void refresh(), 60_000);
     const onFocus = () => void refresh();
@@ -154,36 +124,6 @@ export function OpsStoreProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener("focus", onFocus);
     };
   }, [refresh]);
-
-  const updateTasks = React.useCallback((ids: string[], patch: Partial<Task>) => {
-    setOverlay((prev) => {
-      const next = { ...prev };
-      const at = new Date().toISOString();
-      for (const id of ids) {
-        const cur = next[id] ?? { at };
-        const o: Overlay = { ...cur, at };
-        if ("status" in patch) {
-          o.status = patch.status;
-          if (patch.status === "snoozed") o.until = (patch as { snoozedUntil?: string }).snoozedUntil ?? new Date(Date.now() + 3 * 3_600_000).toISOString();
-          else delete o.until;
-        }
-        if ("assignee" in patch) o.assignee = patch.assignee ?? null;
-        if (patch.ownerRole) o.ownerRole = patch.ownerRole;
-        if (patch.severity) o.severity = patch.severity;
-        next[id] = o;
-      }
-      // Forget stale entries so the file never grows for ever.
-      const now = Date.now();
-      for (const [k, v] of Object.entries(next)) {
-        if (now - Date.parse(v.at) > 30 * 24 * 3_600_000) delete next[k];
-      }
-      localStorage.setItem(OVERLAY_KEY, JSON.stringify(next));
-      return next;
-    });
-  }, []);
-
-  const now = Date.now();
-  const tasks = React.useMemo(() => rawTasks.map((t) => applyOverlay(t, overlay[t.id], now)), [rawTasks, overlay, now]);
 
   const value: OpsStore = {
     role,
@@ -197,8 +137,6 @@ export function OpsStoreProvider({ children }: { children: React.ReactNode }) {
     paletteOpen,
     setPaletteOpen,
     tasks,
-    updateTask: (id, patch) => updateTasks([id], patch),
-    updateTasks,
     live: { ...live, refresh },
     returns,
     addReturn: (r) => setReturns((prev) => [r, ...prev]),
@@ -240,19 +178,4 @@ export function isActionable(t: Task) {
 export function orderHref(t: Task): string {
   if (t.live) return t.links?.shopifyAdmin ?? t.links?.dashboard ?? "/";
   return `/ops/commandes/${t.orderId}`;
-}
-
-/** Snooze preset → absolute end time. */
-export function snoozeUntil(preset: string, now = new Date()): string {
-  const d = new Date(now);
-  if (preset.startsWith("Dans 3")) d.setHours(d.getHours() + 3);
-  else if (preset.startsWith("Demain")) {
-    d.setDate(d.getDate() + 1);
-    d.setHours(9, 0, 0, 0);
-  } else if (preset.startsWith("Lundi")) {
-    const add = ((8 - d.getDay()) % 7) || 7;
-    d.setDate(d.getDate() + add);
-    d.setHours(9, 0, 0, 0);
-  } else d.setHours(d.getHours() + 24);
-  return d.toISOString();
 }

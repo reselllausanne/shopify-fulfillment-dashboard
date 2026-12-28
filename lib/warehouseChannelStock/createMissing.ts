@@ -19,6 +19,7 @@ import {
   type ShopifyVariantChoice,
 } from "@/shopify/restock/shopifyExistingProduct";
 import { findShopifyVariantByGtin } from "@/shopify/restock/shopifyRestockInventory";
+import { loadBlockedKeys } from "@/lib/channelSwitch/blocks";
 import { tableExists, type Query } from "./load";
 import type { Exec } from "./mirror";
 import {
@@ -488,8 +489,12 @@ export async function runCreateMissing(deps: {
   const offSite: Array<{ gtinKey: string; gtin: string; name: string; why: string }> = [];
   const only = deps.onlyGtins?.length ? new Set(deps.onlyGtins.map((g) => g.replace(/\D/g, "").replace(/^0+/, ""))) : null;
 
+  // Taken off the site by hand before it ever had a page: none is made for it.
+  const removed = await loadBlockedKeys(deps.q, "SHOPIFY");
+
   const articles: MissingArticle[] = [];
   for (const r of rows) {
+    if (removed.has(String(r.gtinKey))) continue;
     report.missing += 1;
     if (only && !only.has(String(r.gtinKey))) continue;
     const state = r.createStatus ? { status: String(r.createStatus), attempts: Number(r.createAttempts ?? 0), lastTriedAt: r.createLastTriedAt ?? null } : null;

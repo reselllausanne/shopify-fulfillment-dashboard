@@ -93,6 +93,10 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
   const setScalar = (key: string, value: string) => {
     setV((prev) => (prev ? { ...prev, [key]: value } : prev));
   };
+  /** A manual price or stock is only read on a locked row: typing one locks it. */
+  const setManual = (key: "manualPrice" | "manualStock", value: string) => {
+    setV((prev) => (prev ? { ...prev, [key]: value, ...(value.trim() ? { manualLock: true } : {}) } : prev));
+  };
 
   const save = async () => {
     if (!v?.supplierVariantId) return;
@@ -443,7 +447,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                     <input
                       className="w-full rounded border border-slate-200 px-2 py-1.5 text-right"
                       value={field(v, "manualPrice")}
-                      onChange={(e) => setScalar("manualPrice", e.target.value)}
+                      onChange={(e) => setManual("manualPrice", e.target.value)}
                     />
                   </label>
                   <label className="space-y-1">
@@ -451,7 +455,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                     <input
                       className="w-full rounded border border-slate-200 px-2 py-1.5 text-right"
                       value={field(v, "manualStock")}
-                      onChange={(e) => setScalar("manualStock", e.target.value)}
+                      onChange={(e) => setManual("manualStock", e.target.value)}
                     />
                   </label>
                   <label className="flex items-center gap-2 sm:col-span-2">
@@ -460,7 +464,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                       checked={Boolean(v.manualLock)}
                       onChange={(e) => setV((prev) => (prev ? { ...prev, manualLock: e.target.checked } : prev))}
                     />
-                    <span className="text-[11px] font-medium text-slate-600">Verrou manuel</span>
+                    <span className="text-[11px] font-medium text-slate-600">Verrou manuel (sans lui, le prix et le stock manuels ne sont pas utilisés)</span>
                   </label>
                 </>
               ) : null}

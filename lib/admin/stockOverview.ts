@@ -6,6 +6,7 @@ import { prisma } from "@/app/lib/prisma";
  * Counts only, indexed tables, every read soft: a missing table gives null, never an error page.
  */
 
+import { loadBlockedKeys } from "@/lib/channelSwitch/blocks";
 import type { StockOverview } from "./stockShape";
 export { galaxusSplit, type GalaxusStateCount, type StockOverview } from "./stockShape";
 
@@ -31,8 +32,11 @@ export async function readStockOverview(q: Query = defaultQuery, now = new Date(
       return { own, partner };
     }),
     soft("galaxus", null as StockOverview["galaxus"], async () => {
+      // Taken off Galaxus by hand (« Où c'est en vente »): its record is live, the product is not on sale.
+      const removed = [...(await loadBlockedKeys(q, "GALAXUS"))];
       const rows = await q<{ state: string; barcodes: number; pairs: number; checkedAt: Date | null }>(
-        `SELECT "state", count(*)::int AS barcodes, coalesce(sum("pairs"), 0)::int AS pairs, max("checkedAt") AS "checkedAt" FROM "WarehouseGalaxusStatus" GROUP BY 1`
+        `SELECT CASE WHEN "gtinKey" = ANY($1::text[]) THEN 'REMOVED' ELSE "state" END AS "state", count(*)::int AS barcodes, coalesce(sum("pairs"), 0)::int AS pairs, max("checkedAt") AS "checkedAt" FROM "WarehouseGalaxusStatus" GROUP BY 1`,
+        [removed]
       );
       if (!rows.length) return null;
       const reasons = await q<{ reason: string | null; pairs: number }>(

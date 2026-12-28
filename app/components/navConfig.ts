@@ -122,6 +122,7 @@ const ADMIN: NavGroup = {
     {
       title: "Ventes",
       links: [
+        { label: "Où c'est en vente", href: "/admin/canaux" },
         { label: "Ventes du stock", href: "/admin/prix-stock?vue=ventes" },
         { label: "Publicités", href: "/admin/ads-analytics" },
       ],
@@ -195,7 +196,7 @@ const LEGACY: NavGroup = {
     {
       title: "Achats",
       links: [
-        { label: "Réglages de l'acheteur", href: "/admin/stockx-checkout" },
+        { label: "Achat StockX à la main", href: "/admin/stockx-checkout" },
         { label: "Revue du stock fournisseurs", href: "/supplier-stock" },
       ],
     },

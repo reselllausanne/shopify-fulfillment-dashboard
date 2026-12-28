@@ -215,8 +215,6 @@ export default function GalaxusCatalogPage() {
       supplierColorway: item.supplierColorway ?? "",
       sizeRaw: item.sizeRaw ?? "",
       sizeNormalized: item.sizeNormalized ?? "",
-      price: normalizeNumber(item.price ?? ""),
-      stock: normalizeNumber(item.stock ?? ""),
       weightGrams: normalizeNumber(item.weightGrams ?? ""),
       images: item.images ? JSON.stringify(item.images) : "",
       sourceImageUrl: item.sourceImageUrl ?? "",
@@ -256,8 +254,8 @@ export default function GalaxusCatalogPage() {
     }
   };
 
-  const saveRelatedEdit = async () => {
-    if (!relatedRowId) return;
+  const saveRelatedEdit = async (): Promise<boolean> => {
+    if (!relatedRowId) return true;
     setRelatedError(null);
     setRelatedLoading(true);
     try {
@@ -281,8 +279,10 @@ export default function GalaxusCatalogPage() {
       setRelatedKickdbProduct(JSON.stringify(data.kickdbProduct ?? {}, null, 2));
       setRelatedSupplierVariant(JSON.stringify(data.supplierVariant ?? {}, null, 2));
       setLog("Related data updated.");
+      return true;
     } catch (err: any) {
       setRelatedError(err.message ?? "Failed to save related data");
+      return false;
     } finally {
       setRelatedLoading(false);
     }
@@ -306,25 +306,18 @@ export default function GalaxusCatalogPage() {
   };
 
   const saveFullEdit = async () => {
-    await saveAdvancedEdit();
-    if (relatedRowId) {
-      await saveRelatedEdit();
-    }
+    // The panel closes only once everything is saved: an error stays under the reader's eyes.
+    if (!(await saveAdvancedEdit())) return;
+    if (!(await saveRelatedEdit())) return;
+    closeFullEdit();
+    setLog("Full row saved.");
   };
 
-  const saveAdvancedEdit = async () => {
-    if (!advancedRow) return;
+  const saveAdvancedEdit = async (): Promise<boolean> => {
+    if (!advancedRow) return true;
     setLoading(true);
     setAdvancedError(null);
     try {
-      const price = parseNumberOrNull(advancedEdit.price ?? "");
-      const stock = parseIntOrNull(advancedEdit.stock ?? "");
-      if (price === null) {
-        throw new Error("Price is required and must be a number.");
-      }
-      if (stock === null) {
-        throw new Error("Stock is required and must be a number.");
-      }
       let images: any = undefined;
       if ((advancedEdit.images ?? "").trim()) {
         try {
@@ -346,8 +339,6 @@ export default function GalaxusCatalogPage() {
         supplierColorway: advancedEdit.supplierColorway?.trim() || null,
         sizeRaw: advancedEdit.sizeRaw?.trim() || null,
         sizeNormalized: advancedEdit.sizeNormalized?.trim() || null,
-        price,
-        stock,
         weightGrams: parseIntOrNull(advancedEdit.weightGrams ?? ""),
         images,
         sourceImageUrl: advancedEdit.sourceImageUrl?.trim() || null,
@@ -374,11 +365,10 @@ export default function GalaxusCatalogPage() {
           prev.map((item) => (item.supplierVariantId === updated.supplierVariantId ? updated : item))
         );
       }
-      setAdvancedRow(null);
-      setAdvancedEdit({});
-      setLog("Advanced update saved.");
+      return true;
     } catch (err: any) {
       setAdvancedError(err.message ?? "Advanced update failed");
+      return false;
     } finally {
       setLoading(false);
     }
@@ -392,6 +382,8 @@ export default function GalaxusCatalogPage() {
         const existing = { ...(next[id] ?? {}) };
         if (bulkPrice.trim()) existing.manualPrice = bulkPrice;
         if (bulkStock.trim()) existing.manualStock = bulkStock;
+        // The feeds only read a manual price or stock on a locked row.
+        if (bulkPrice.trim() || bulkStock.trim()) existing.manualLock = true;
         if (bulkLock !== "nochange") existing.manualLock = bulkLock === "lock";
         if (bulkNote.trim()) existing.manualNote = bulkNote;
         if (bulkMoq.trim()) existing.moq = bulkMoq;
@@ -596,9 +588,12 @@ export default function GalaxusCatalogPage() {
 
           <div className="rounded border bg-white p-4 space-y-3">
             <div className="text-sm font-medium">Bulk edit selected</div>
+            <p className="text-xs text-gray-500">
+              A manual price or stock is only sent to the channels on a locked row, so typing one ticks Lock. A locked StockX row without a manual stock goes to 0.
+            </p>
             <div className="grid gap-3 md:grid-cols-5">
               <div className="space-y-1">
-                <div className="text-xs text-gray-500">Manual price (inc VAT)</div>
+                <div className="text-xs text-gray-500">Manual price (ex VAT)</div>
                 <input
                   className="w-full border rounded px-2 py-1 text-sm"
                   value={bulkPrice}
@@ -802,14 +797,14 @@ export default function GalaxusCatalogPage() {
                         <input
                           className="w-24 border rounded px-1 py-0.5 text-right"
                           value={manualPriceValue}
-                          onChange={(e) => updateEdit(item.supplierVariantId, { manualPrice: e.target.value })}
+                          onChange={(e) => updateEdit(item.supplierVariantId, { manualPrice: e.target.value, ...(e.target.value.trim() ? { manualLock: true } : {}) })}
                         />
                       </td>
                       <td className="px-2 py-1 text-right">
                         <input
                           className="w-16 border rounded px-1 py-0.5 text-right"
                           value={manualStockValue}
-                          onChange={(e) => updateEdit(item.supplierVariantId, { manualStock: e.target.value })}
+                          onChange={(e) => updateEdit(item.supplierVariantId, { manualStock: e.target.value, ...(e.target.value.trim() ? { manualLock: true } : {}) })}
                         />
                       </td>
                       <td className="px-2 py-1 text-center">
@@ -818,6 +813,9 @@ export default function GalaxusCatalogPage() {
                           checked={manualLockValue}
                           onChange={(e) => updateEdit(item.supplierVariantId, { manualLock: e.target.checked })}
                         />
+                        {!manualLockValue && (String(manualPriceValue).trim() || String(manualStockValue).trim()) ? (
+                          <div className="text-[10px] text-amber-700">not applied</div>
+                        ) : null}
                       </td>
                       <td className="px-2 py-1">
                         <input
@@ -869,7 +867,10 @@ export default function GalaxusCatalogPage() {
           {fullEditOpen && (
             <div className="rounded border bg-white p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <div className="text-sm font-medium">Edit full product data</div>
+                <div>
+                  <div className="text-sm font-medium">Edit full product data</div>
+                  <div className="text-xs text-gray-500">Price and stock come from the supplier: set them with Manual price, Manual stock and Lock in the table.</div>
+                </div>
                 <button className="text-xs text-gray-500" onClick={closeFullEdit}>
                   Close
                 </button>
@@ -951,22 +952,6 @@ export default function GalaxusCatalogPage() {
                     className="w-full border rounded px-2 py-1 text-xs"
                     value={advancedEdit.sizeNormalized ?? ""}
                     onChange={(e) => setAdvancedEdit((prev) => ({ ...prev, sizeNormalized: e.target.value }))}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <div className="text-xs text-gray-500">Price</div>
-                  <input
-                    className="w-full border rounded px-2 py-1 text-xs"
-                    value={advancedEdit.price ?? ""}
-                    onChange={(e) => setAdvancedEdit((prev) => ({ ...prev, price: e.target.value }))}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <div className="text-xs text-gray-500">Stock</div>
-                  <input
-                    className="w-full border rounded px-2 py-1 text-xs"
-                    value={advancedEdit.stock ?? ""}
-                    onChange={(e) => setAdvancedEdit((prev) => ({ ...prev, stock: e.target.value }))}
                   />
                 </div>
                 <div className="space-y-1">

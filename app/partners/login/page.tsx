@@ -17,7 +17,7 @@ const STEPS: { title: string; text: string }[] = [
   },
   {
     title: "Vous fixez vos prix, nous vendons",
-    text: "Vous choisissez le prix de chaque modèle et taille, seul ou par règle automatique. Nous publions sur Galaxus (livraison en 2 jours ouvrés), bientôt sur notre boutique en ligne ; nous emballons et expédions.",
+    text: "Vous choisissez le prix de chaque modèle et taille, seul ou par règle automatique. Nous publions sur Galaxus (livraison en 2 jours ouvrés), sur notre boutique en ligne et sur Decathlon ; nous emballons et expédions.",
   },
   {
     title: "Vous êtes versé toutes les deux semaines",

@@ -215,9 +215,9 @@ export function useTodo(opts: { intervalMs?: number; onLoaded?: (d: TodoResult) 
 /**
  * What needs a person, with the actions to fix it. `only` narrows it to one order, inside « Commandes ouvertes ».
  */
-export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { channel: string; orderRef: string }; onChanged?: () => void }) {
+export function Todo({ isAdmin, only, onChanged, initialSearch }: { initialSearch?: string; isAdmin: boolean; only?: { channel: string; orderRef: string }; onChanged?: () => void }) {
   const todo = useTodo();
-  return <TodoBody isAdmin only={only} onChanged={onChanged} todo={todo} />;
+  return <TodoBody isAdmin only={only} onChanged={onChanged} todo={todo} initialSearch={initialSearch} />;
 }
 
 /**
@@ -228,7 +228,7 @@ export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { 
 /** Tabs next to the issue kinds that show something else than order lines (the owner's dashboard: La Poste parcels). */
 export type ExtraTabs = { tabs: { id: string; label: string; count: number; tone: "red" | "amber" | "slate" }[]; render: (id: string) => React.ReactNode };
 
-export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extra }: { search?: string; isAdmin: boolean; only?: { channel: string; orderRef: string }; section?: TodoSection; onChanged?: () => void; todo: TodoSource; extra?: ExtraTabs }) {
+export function TodoBody({ isAdmin, only, section, onChanged, todo, search, initialSearch, extra }: { search?: string; /** What the own search box starts with (a link to one order). */ initialSearch?: string; isAdmin: boolean; only?: { channel: string; orderRef: string }; section?: TodoSection; onChanged?: () => void; todo: TodoSource; extra?: ExtraTabs }) {
   const [kind, setKind] = useState<string | null>(null);
   const extraTabs = (extra?.tabs ?? []).filter((t) => t.count > 0);
   const extraOpen = extraTabs.some((t) => t.id === kind);
@@ -245,7 +245,7 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extr
   const bestSources = useBestSources();
   const [shown, setShown] = useState(50);
   /** The screen's own search box, unless the page already has one. */
-  const [ownSearch, setOwnSearch] = useState("");
+  const [ownSearch, setOwnSearch] = useState(initialSearch ?? "");
   const q = (search ?? ownSearch).trim().toLowerCase().replace(/^#/, "");
 
   const d = todo.data;

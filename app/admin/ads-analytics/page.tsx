@@ -53,12 +53,9 @@ type ReportPayload = {
 
 const TABS = [
   "Overview",
-  "Inventory Funnel",
-  "Performance Funnel",
+  "Funnel",
   "ROAS Diagnosis",
-  "Campaigns",
-  "Models",
-  "Data Quality",
+  "Details",
 ] as const;
 
 function fmtNumber(value: number | null | undefined): string {
@@ -145,7 +142,7 @@ export default function AdsAnalyticsAdminPage() {
           <div className="mt-3 text-xs text-slate-500">
             Last inventory sync: {data?.inventoryMeta.lastInventorySyncAt ? new Date(data.inventoryMeta.lastInventorySyncAt).toLocaleString("fr-CH") : "—"}
             {" · "}
-            Status: {data?.inventoryMeta.stale ? <span className="font-semibold text-amber-700">STALE</span> : <span className="font-semibold text-emerald-700">FRESH</span>}
+            Status: {!data?.inventoryMeta.lastInventorySyncAt ? "—" : data.inventoryMeta.stale ? <span className="font-semibold text-amber-700">STALE</span> : <span className="font-semibold text-emerald-700">FRESH</span>}
           </div>
         </header>
 
@@ -166,7 +163,7 @@ export default function AdsAnalyticsAdminPage() {
         {error && <section className="rounded-xl border border-red-200 bg-red-50 p-6 text-red-800">{error}</section>}
         {!loading && !error && data && (
           <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-            {(tab === "Overview" || tab === "Data Quality") && (
+            {tab === "Overview" && (
               <div className="grid gap-3 md:grid-cols-3">
                 <Card label="Entities" value={fmtNumber(data.funnel.current.totals.entities)} />
                 <Card label="Targeted" value={fmtNumber(data.funnel.current.totals.targeted)} />
@@ -180,7 +177,7 @@ export default function AdsAnalyticsAdminPage() {
               </div>
             )}
 
-            {(tab === "Inventory Funnel" || tab === "Performance Funnel") && (
+            {tab === "Funnel" && (
               <div className="overflow-x-auto">
                 <table className="min-w-full text-sm">
                   <thead className="border-b bg-slate-100 text-left text-slate-700">
@@ -222,7 +219,7 @@ export default function AdsAnalyticsAdminPage() {
               </div>
             )}
 
-            {(tab === "Campaigns" || tab === "Models") && (
+            {tab === "Details" && (
               <pre className="overflow-x-auto rounded bg-slate-100 p-3 text-xs">
                 {JSON.stringify(
                   {

@@ -3,6 +3,7 @@ import { gtinKey } from "./plan";
 import type { Exec } from "./mirror";
 import { shopifyMirrorBatch, warehouseShopifyMirrorMode, type MirrorMode } from "./config";
 import { resolveInStockFixedPrice } from "@/shopify/inventory/inStockFixedPrice";
+import { isAdminOnlyShopifyVariant } from "@/shopify/protection/adminOnlyProducts";
 
 /**
  * Warehouse stock → Shopify, the second leg of the mirror. It reads what the first leg wrote (WarehouseChannelStock:
@@ -20,7 +21,8 @@ import { resolveInStockFixedPrice } from "@/shopify/inventory/inStockFixedPrice"
  *
  * It keeps its own state (WarehouseShopifyListing: which variant carries which barcode, what Shopify was last told),
  * so each pass is a full reconciliation of the table against that state; only the differences reach Shopify, at most
- * `batch` variants per pass. A Bussigny quantity Shopify shows for a barcode the warehouse does not know is an
+ * `batch` variants per pass. Once an hour it also reads back what Shopify really shows of the sizes on the shelf and
+ * tells again whatever something else undid. A Bussigny quantity Shopify shows for a barcode the warehouse does not know is an
  * orphan: it is set to zero (the warehouse is the only source of that location, owner 2026-12-19).
  *
  * Nothing here talks to Shopify directly: `ShopifyWriter` is given by the caller (loop.ts), tests give a fake.
@@ -71,6 +73,21 @@ export type ShopifyWriter = {
    * barcode the warehouse publishes on another one — set to 0 (mirror row included). Throws on failure.
    */
   zeroBussigny?(v: { variantId: string; inventoryItemId: string }): Promise<void>;
+  /** What Shopify really shows of these variants (absent = the variant is gone). */
+  readVariants?(variantIds: string[]): Promise<Map<string, ShownVariant>>;
+  /** A count below zero at another place hides our pair from the site (the shop adds every place up): back to 0. */
+  clearNegative?(inventoryItemId: string, locationIds: string[]): Promise<void>;
+};
+
+export type ShownVariant = {
+  price: number | null;
+  priceLocked: boolean;
+  delivery48h: boolean;
+  owner: string | null;
+  /** Quantity still offered from the dropship pool (Chemin): 0 while a pair of ours is here. */
+  dropship: number;
+  /** Other places counted below zero. */
+  negativeAt: string[];
 };
 
 export type ShopifyChange = {
@@ -96,6 +113,10 @@ export type ShopifyLegReport = {
   strays?: number;
   /** Barcodes the warehouse knows whose Bussigny count on Shopify was above the warehouse's: pushed again. */
   excess?: number;
+  /** Read-back passes only: variants whose price, lock, 48 h flag or owner on Shopify were not ours any more: told again. */
+  drifted?: number;
+  /** Read-back passes only: variants hidden by a count below zero at another place, corrected. */
+  unhidden?: number;
   resolvedNow: number;
   notOnShopify: number;
   ambiguous: number;
@@ -154,6 +175,11 @@ const RECORD_FAILURE_SQL = `
   UPDATE "WarehouseShopifyListing" SET "lastError" = $2::text, "attempts" = "attempts" + 1, "updatedAt" = ${UTC_NOW}
   WHERE "gtinKey" = $1`;
 
+/** Shopify no longer shows what it was told: everything about these barcodes is told again. */
+const FORGET_SQL = `
+  UPDATE "WarehouseShopifyListing" SET "qty" = NULL, "priceChf" = NULL, "updatedAt" = ${UTC_NOW}
+  WHERE "gtinKey" = ANY($1::text[])`;
+
 const HEARTBEAT_SQL = `
   INSERT INTO "WarehouseChannelStockMeta" ("id", "lastRunAt", "lastOkAt", "lastError", "report", "updatedAt")
   VALUES ('shopify', ${UTC_NOW}, CASE WHEN $1::text IS NULL THEN ${UTC_NOW} ELSE NULL END, $1::text, $2::jsonb, ${UTC_NOW})
@@ -183,11 +209,30 @@ export function needsPush(t: ShopifyTarget, s: Pick<ListingState, "qty" | "price
   return (s.owner ?? null) !== (t.qty > 0 ? t.owner : null);
 }
 
+/**
+ * What Shopify shows of a size we hold, against what it must show. « Told once » is not « still true »: on 2026-12-28
+ * 16 sizes, NER pairs mostly, had been back at the StockX price for a week (a Samba at 196 instead of 88.89) after
+ * another job undid the push of 12-21.
+ */
+export function shownDrift(t: Pick<ShopifyTarget, "name" | "gtin" | "priceChf" | "owner">, productId: string | null, variantId: string, shown: ShownVariant): string[] {
+  const out: string[] = [];
+  if (!shown.delivery48h) out.push("48 h");
+  if ((shown.owner ?? null) !== (t.owner ?? null)) out.push("propriétaire");
+  if (shown.priceLocked !== (t.priceChf != null)) out.push("verrou du prix");
+  if (shown.dropship > 0) out.push("stock StockX ouvert");
+  if (t.priceChf != null && !sameMoney(shown.price, t.priceChf) && !siteKeepsOwnPrice(t, productId) && !isAdminOnlyShopifyVariant(variantId, productId)) out.push("prix");
+  return out;
+}
+
 /** Pairs leaving first (a sold pair must stop showing before a new one starts), then by barcode: the order never depends on the read. */
 export function orderChanges(changes: ShopifyChange[]): ShopifyChange[] {
   const drop = (c: ShopifyChange) => (c.before?.qty ?? 0) > c.target.qty;
   return [...changes].sort((a, b) => Number(drop(b)) - Number(drop(a)) || a.target.gtinKey.localeCompare(b.target.gtinKey));
 }
+
+/** The barcode that speaks for a variant several of ours land on: the one with pairs, then the one with a price. */
+const leadOf = (members: ShopifyTarget[]): ShopifyTarget =>
+  [...members].sort((a, b) => b.qty - a.qty || Number(b.priceChf != null) - Number(a.priceChf != null) || a.gtinKey.localeCompare(b.gtinKey))[0];
 
 /** A failed barcode is retried at once twice, then once an hour: a broken variant must not eat every pass. */
 export function retryDue(s: ListingState, now: number): boolean {
@@ -199,7 +244,8 @@ export function retryDue(s: ListingState, now: number): boolean {
 /** A barcode Shopify did not know is asked again once a day: a product may have been created meanwhile. */
 export function resolveDue(s: ListingState | undefined, now: number): boolean {
   if (!s) return true;
-  if (s.variantId && s.inventoryItemId) return false;
+  // Without its page a price cannot be written: asked again, like an unknown barcode.
+  if (s.variantId && s.inventoryItemId && s.productId) return false;
   if (!s.resolvedAt) return true;
   const at = Date.parse(s.resolvedAt.replace(" ", "T") + (s.resolvedAt.endsWith("Z") ? "" : "Z"));
   return !Number.isFinite(at) || now - at > 24 * 60 * 60_000;
@@ -210,6 +256,8 @@ export async function runWarehouseShopifyLeg(deps: {
   exec: Exec;
   shop: ShopifyWriter;
   bussignyLocationId: string;
+  /** Also compare with what Shopify really shows (an hourly pass). */
+  readBack?: boolean;
   env?: Record<string, string | undefined>;
   now?: () => number;
 }): Promise<ShopifyLegReport> {
@@ -297,7 +345,8 @@ export async function runWarehouseShopifyLeg(deps: {
         const prev = states.get(r.gtinKey);
         states.set(r.gtinKey, {
           gtinKey: r.gtinKey, gtin: r.gtin, variantId: r.variantId, productId: r.productId, inventoryItemId: r.inventoryItemId, resolveError: r.resolveError,
-          resolvedAt: new Date(now()).toISOString(), qty: prev?.qty ?? null, priceChf: prev?.priceChf ?? null, owner: prev?.owner ?? null,
+          // The page was not known until now: the price was recorded as told but could not be written.
+          resolvedAt: new Date(now()).toISOString(), qty: prev?.qty ?? null, priceChf: prev?.productId || !r.productId ? (prev?.priceChf ?? null) : null, owner: prev?.owner ?? null,
           delivery48h: prev?.delivery48h ?? false, pushedAt: prev?.pushedAt ?? null, lastError: prev?.lastError ?? null, attempts: prev?.attempts ?? 0,
         });
       }
@@ -323,6 +372,33 @@ export async function runWarehouseShopifyLeg(deps: {
       if (!g.variant.productId && s.productId) g.variant.productId = s.productId;
       g.members.push(t);
       groups.set(s.variantId, g);
+    }
+
+    if (deps.readBack && deps.shop.readVariants && groups.size) {
+      const held = [...groups.values()].filter((g) => g.members.some((m) => m.qty > 0));
+      const shown = await deps.shop.readVariants(held.map((g) => g.variant.variantId));
+      const forget: string[] = [];
+      report.drifted = 0;
+      report.unhidden = 0;
+      for (const { variant, members } of held) {
+        const real = shown.get(variant.variantId);
+        if (!real) continue;
+        const why = shownDrift(leadOf(members), variant.productId || null, variant.variantId, real);
+        if (why.length) {
+          report.drifted += 1;
+          forget.push(...members.map((m) => m.gtinKey));
+        }
+        if (real.negativeAt.length && mode === "live" && deps.shop.clearNegative) {
+          await deps.shop.clearNegative(variant.inventoryItemId, real.negativeAt).then(
+            () => (report.unhidden = (report.unhidden ?? 0) + 1),
+            (err) => report.errors.push(`${leadOf(members).gtin}: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`)
+          );
+        }
+      }
+      if (forget.length) {
+        if (mode === "live") await deps.exec(FORGET_SQL, [forget]);
+        for (const k of forget) states.set(k, { ...states.get(k)!, qty: null, priceChf: null });
+      }
     }
 
     // Orphans and strays: a Bussigny quantity on a variant no warehouse barcode lands on. With a barcode the warehouse
@@ -352,7 +428,7 @@ export async function runWarehouseShopifyLeg(deps: {
     // The differences, one per variant.
     const changes: ShopifyChange[] = [];
     for (const { variant, members } of groups.values()) {
-      const lead = [...members].sort((a, b) => b.qty - a.qty || Number(b.priceChf != null) - Number(a.priceChf != null) || a.gtinKey.localeCompare(b.gtinKey))[0];
+      const lead = leadOf(members);
       const total = members.reduce((n, m) => n + Math.max(0, m.qty), 0);
       const target: ShopifyTarget = { ...lead, qty: total, owner: total > 0 ? lead.owner : null };
       const beforeOf = (m: ShopifyTarget) => {

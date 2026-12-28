@@ -41,8 +41,8 @@ export const QC: Record<string, Labelled> = {
   QUARANTINE: { label: "Quarantaine", tone: "red" },
 };
 export const SALE: Record<string, Labelled> = {
-  STORAGE_ONLY: { label: "Stockage seul", tone: "slate" },
-  SALE_AUTHORIZED: { label: "Vente autorisée", tone: "green" },
+  STORAGE_ONLY: { label: "Vente non bloquée", tone: "slate" },
+  SALE_AUTHORIZED: { label: "Vente non bloquée", tone: "slate" },
   BLOCKED: { label: "Vente bloquée", tone: "red" },
 };
 export const CONDITION_LABELS: Record<string, string> = { NEW: "Neuf", USED: "Utilisé", DAMAGED: "Abîmé", UNKNOWN: "Non précisé" };
@@ -110,7 +110,7 @@ export const MOVEMENT_LABELS: Record<string, string> = {
   MARK_MISSING: "Déclarée introuvable",
   FOUND: "Retrouvée",
   QC: "Contrôle",
-  SALE_STATE: "Droit de vente",
+  SALE_STATE: "Vente bloquée ou débloquée",
   OWNER_CHANGE: "Changement de propriétaire",
   ITEM_CORRECTION: "Correction de variante",
   CONDITION: "État",

@@ -60,6 +60,7 @@ import {
 import { shouldForceDeadStockZero } from "@/galaxus/exports/deadSupplierKill";
 import { findUnsafeStxOfferKeys } from "@/galaxus/exports/stxUnsafeOfferKeys";
 import { shouldForceBaeStockZero } from "@/galaxus/exports/baeKill";
+import { loadGalaxusBlockedKeys, zeroBlockedRows } from "@/galaxus/exports/channelBlock";
 import {
   loadGalaxusDelistZeroEligibleKeys,
   shouldEmitGalaxusDelistZero,
@@ -928,6 +929,23 @@ export async function GET(request: Request) {
       } catch (err: any) {
         console.error("[GALAXUS][EXPORT][STOCK] unsafe offer check failed", err?.message ?? err);
       }
+    }
+
+    // Last word, whatever offer won: a product taken off Galaxus by hand goes out at 0.
+    const blockedKeys = await loadGalaxusBlockedKeys();
+    if (blockedKeys.size > 0) {
+      const gtinByKey = new Map<string, string>();
+      for (const c of exportCandidates) {
+        if (c.providerKey) gtinByKey.set(c.providerKey, String((c as any)?.mapping?.gtin ?? (c as any)?.gtin ?? "").trim());
+      }
+      const res = zeroBlockedRows({
+        rows: finalRows,
+        blocked: blockedKeys,
+        gtinOfKey: (key) => gtinByKey.get(key),
+        zero: (key) => buildForceZeroStockRow(key, null, null),
+      });
+      finalRows = res.rows;
+      if (res.zeroed.length > 0) console.info("[GALAXUS][EXPORT][STOCK] taken off by hand", { count: res.zeroed.length, sampleKeys: res.zeroed.slice(0, 10) });
     }
 
     mark("rowsAndAlternatives", tRows);

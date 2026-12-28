@@ -2,6 +2,7 @@ import type { MirrorMode } from "@/lib/warehouseChannelStock/config";
 import type { Query } from "@/lib/warehouseChannelStock/load";
 import type { Exec } from "@/lib/warehouseChannelStock/mirror";
 import { gtinKey } from "@/lib/warehouse/pairChoice";
+import { loadBlockedKeys } from "@/lib/channelSwitch/blocks";
 import type { DecathlonOfferApi, LiveOffer } from "./api";
 import { DECATHLON_STOCK_MAX_AGE_MS, decathlonMirrorMode } from "./config";
 import { DECATHLON_SKU_PREFIX, EXCLUSIONS, assignPages, brandVerdict, decathlonSku, diffOffers, pageOf, planDecathlonOffers, skuForms, type Exclusion, type OfferState, type StockRow } from "./plan";
@@ -107,6 +108,18 @@ const HEARTBEAT_SQL = `
 const RECHECK_MS = 24 * 3_600_000;
 const WRITE_CHUNK = 500;
 
+export async function loadStockRows(q: Query): Promise<StockRow[]> {
+  return (await q<any>(ROWS_SQL)).map((r) => ({ gtinKey: String(r.gtinKey), gtin: String(r.gtin), name: String(r.name ?? ""), brand: r.brand ?? null, sizeLabel: r.sizeLabel ?? null, qty: Number(r.qty), priceChf: r.priceChf == null ? null : Number(r.priceChf), nextOwner: r.nextOwner ?? null }));
+}
+
+export async function loadOfferStates(q: Query): Promise<{ states: Map<string, OfferState>; checkedAt: Map<string, number> }> {
+  const stored = await q<any>(STATES_SQL);
+  return {
+    states: new Map(stored.map((s) => [String(s.sku), { sku: String(s.sku), ean: s.ean ?? null, productStatus: s.productStatus ?? null, stock: s.stock == null ? null : Number(s.stock), price: s.price == null ? null : Number(s.price) }])),
+    checkedAt: new Map(stored.map((s) => [String(s.sku), s.checkedAt ? Date.parse(`${String(s.checkedAt).replace(" ", "T")}Z`) : 0])),
+  };
+}
+
 export async function runDecathlonStockPass(deps: DecathlonPassDeps): Promise<DecathlonPassReport> {
   const mode = decathlonMirrorMode(deps.env ?? process.env);
   const now = deps.now ?? new Date();
@@ -124,10 +137,9 @@ export async function runDecathlonStockPass(deps: DecathlonPassDeps): Promise<De
       return report;
     }
 
-    const rows = (await deps.q<any>(ROWS_SQL)).map((r): StockRow => ({ gtinKey: String(r.gtinKey), gtin: String(r.gtin), name: String(r.name ?? ""), brand: r.brand ?? null, sizeLabel: r.sizeLabel ?? null, qty: Number(r.qty), priceChf: r.priceChf == null ? null : Number(r.priceChf), nextOwner: r.nextOwner ?? null }));
-    const stored = await deps.q<any>(STATES_SQL);
-    const states = new Map<string, OfferState>(stored.map((s) => [String(s.sku), { sku: String(s.sku), ean: s.ean ?? null, productStatus: s.productStatus ?? null, stock: s.stock == null ? null : Number(s.stock), price: s.price == null ? null : Number(s.price) }]));
-    const checkedAt = new Map<string, number>(stored.map((s) => [String(s.sku), s.checkedAt ? Date.parse(`${String(s.checkedAt).replace(" ", "T")}Z`) : 0]));
+    const rows = await loadStockRows(deps.q);
+    const { states, checkedAt } = await loadOfferStates(deps.q);
+    const blocked = await loadBlockedKeys(deps.q, "DECATHLON");
 
     // 1. What Decathlon really shows replaces what we remember.
     let foreign: string[] = [];
@@ -161,7 +173,7 @@ export async function runDecathlonStockPass(deps: DecathlonPassDeps): Promise<De
     const [c] = await deps.q<{ rate: number | null }>(COMMISSION_SQL);
     report.commissionRate = Math.max(DECATHLON_COMMISSION, commissionSeen(c?.rate));
     const notCounted = new Map((await deps.q<{ gtinKey: string; units: number }>(NOT_COUNTED_SQL)).map((r) => [String(r.gtinKey), Number(r.units)]));
-    const { targets, excluded } = planDecathlonOffers({ rows, states, soldNotCounted: notCounted, commissionRate: report.commissionRate });
+    const { targets, excluded } = planDecathlonOffers({ rows, states, soldNotCounted: notCounted, blocked, commissionRate: report.commissionRate });
     for (const e of excluded) {
       const b = (report.excluded[e.reason] ??= { offers: 0, pairs: 0 });
       b.offers += 1;

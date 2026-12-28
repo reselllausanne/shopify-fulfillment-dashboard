@@ -17,9 +17,8 @@ export type UnitActionId =
   | "qc-pass"
   | "qc-quarantine"
   | "qc-pending"
-  | "sale-authorize"
   | "sale-block"
-  | "sale-storage"
+  | "sale-unblock"
   | "condition"
   | "owner"
   | "item"
@@ -38,11 +37,10 @@ const META: Record<UnitActionId, Meta> = {
   "qc-pass": { title: "Valider le contrôle", confirm: "Valider le contrôle", reason: "optional", intro: "La paire a été contrôlée et elle est conforme." },
   "qc-quarantine": { title: "Mettre en quarantaine", confirm: "Mettre en quarantaine", reason: "required", danger: true, intro: "La paire est exclue de la vente tant que la quarantaine n'est pas levée." },
   "qc-pending": { title: "Remettre à contrôler", confirm: "Remettre à contrôler", reason: "optional" },
-  "sale-authorize": { title: "Autoriser la vente", confirm: "Autoriser la vente", reason: "optional", intro: "Possible seulement si la paire est présente, contrôlée, et que l'accord du déposant autorise la vente." },
-  "sale-block": { title: "Bloquer la vente", confirm: "Bloquer la vente", reason: "required", danger: true },
-  "sale-storage": { title: "Repasser en stockage seul", confirm: "Stockage seul", reason: "optional" },
+  "sale-block": { title: "Bloquer la vente", confirm: "Bloquer la vente", reason: "required", danger: true, intro: "Cette paire n'est plus proposée nulle part tant que le blocage n'est pas levé." },
+  "sale-unblock": { title: "Débloquer la vente", confirm: "Débloquer la vente", reason: "optional", intro: "La paire peut de nouveau être vendue, comme les autres." },
   condition: { title: "État de la paire et de la boîte", confirm: "Enregistrer l'état", reason: "optional" },
-  owner: { title: "Changer de propriétaire", confirm: "Changer le propriétaire", reason: "required", danger: true, intro: "Les prix en cours sont annulés et la vente repasse en stockage seul." },
+  owner: { title: "Changer de propriétaire", confirm: "Changer le propriétaire", reason: "required", danger: true, intro: "Les prix en cours sont annulés." },
   item: { title: "Corriger la variante", confirm: "Corriger la variante", reason: "required", intro: "La paire garde son identifiant et son étiquette. Les prix en cours sont annulés." },
   missing: { title: "Déclarer introuvable", confirm: "Déclarer introuvable", reason: "required", danger: true, intro: "La paire quitte son emplacement et un écart est ouvert. Elle se retrouve avec « Paire retrouvée »." },
   out: { title: "Sortie de stock", confirm: "Sortir du stock", reason: "required", danger: true, intro: "La paire reste dans l'historique ; elle ne compte plus dans le stock." },
@@ -177,11 +175,9 @@ export default function UnitActionModal({ action, detail, onClose, onDone }: { a
         return { path: "qc", body: { ...base, qcState: "QUARANTINE" } };
       case "qc-pending":
         return { path: "qc", body: { ...base, qcState: "PENDING" } };
-      case "sale-authorize":
-        return { path: "sale", body: { ...base, saleState: "SALE_AUTHORIZED" } };
       case "sale-block":
         return { path: "sale", body: { ...base, saleState: "BLOCKED" } };
-      case "sale-storage":
+      case "sale-unblock":
         return { path: "sale", body: { ...base, saleState: "STORAGE_ONLY" } };
       case "condition":
         return { path: "condition", body: { ...base, condition, boxCondition, boxProfile, conditionNote: conditionNote.trim() || null } };
@@ -534,7 +530,7 @@ export default function UnitActionModal({ action, detail, onClose, onDone }: { a
                 <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} className={inputCls + " py-2"} />
               </Field>
             ) : null}
-            {action !== "reprint" ? (
+            {action !== "reprint" && action !== "duplicate-label" && action !== "confirm-item" ? (
               <Field label="Note interne (facultatif)">
                 <input value={note} onChange={(e) => setNote(e.target.value)} className={inputCls} />
               </Field>

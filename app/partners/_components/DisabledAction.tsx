@@ -39,31 +39,3 @@ export function DisabledAction({ label, reason, icon, className, layout = "stack
     </div>
   );
 }
-
-type DisabledSwitchProps = {
-  /** Accessible name, e.g. "Publication sur Galaxus". */
-  label: string;
-  reasonId: string;
-};
-
-/** A switch that is off and cannot be turned on (the row carries the reason). */
-export function DisabledSwitch({ label, reasonId, on = false }: DisabledSwitchProps & { on?: boolean }) {
-  // `on`: the channel is active for everyone; the switch shows it, the depositor still cannot flip it.
-  return (
-    <span
-      role="switch"
-      aria-checked={on ? "true" : "false"}
-      aria-disabled="true"
-      aria-label={label}
-      aria-describedby={reasonId}
-      tabIndex={0}
-      className={
-        on
-          ? "relative inline-flex h-5 w-9 shrink-0 cursor-default items-center justify-end rounded-full border border-[#02C73A] bg-[#02C73A] focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B766E]"
-          : "relative inline-flex h-5 w-9 shrink-0 cursor-not-allowed items-center rounded-full border border-dashed border-[#C9CFCA] bg-[#EEF0EE] focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B766E] dark:border-slate-600 dark:bg-slate-800"
-      }
-    >
-      <span className={on ? "mr-0.5 h-3.5 w-3.5 rounded-full bg-white" : "ml-0.5 h-3.5 w-3.5 rounded-full bg-[#B4BBB6] dark:bg-slate-600"} />
-    </span>
-  );
-}

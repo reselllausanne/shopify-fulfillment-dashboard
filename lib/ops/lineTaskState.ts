@@ -84,7 +84,7 @@ export type TaskNumbers = {
   checkedAt: number | null;
 };
 
-export type OpsAction = "release" | "accept_cap" | "hold" | "to_sav" | "link_manual" | "delay_mail";
+export type OpsAction = "release" | "accept_cap" | "hold" | "open_sav" | "link_manual";
 
 export type OpsTaskDraft = {
   type: OpsTaskType;
@@ -262,8 +262,8 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
           ageHours: hours(lateMs),
           cause: `Promis le ${new Date(link.etaEnd).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit" })}, toujours pas arrivé`,
           explanation: `Achat StockX ${link.stockxOrderNumber ?? ""} en retard de ${ageText(lateMs)} sur la date promise. Prévenir le client avec le modèle retard, ou proposer l'annulation si l'échéance client est dépassée.`,
-          suggestedAction: "Mail client (modèle retard)",
-          actions: ["delay_mail", "to_sav"],
+          suggestedAction: "Prévenir le client du retard",
+          actions: ["open_sav"],
           numbers: numbersFrom(v, f.sellChf),
           rank: rankFor(f, "delayed"),
         },
@@ -283,8 +283,8 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
             ageHours: hours(now - purchasedAt),
             cause: `Express promis dans ${bd} jours ouvrés`,
             explanation: `Le client a payé l'express mais StockX promet ${bd} jours ouvrés. Prévenir le client ou annuler et racheter sur une lane plus rapide.`,
-            suggestedAction: "Mail client (modèle retard)",
-            actions: ["delay_mail", "to_sav"],
+            suggestedAction: "Prévenir le client du retard",
+            actions: ["open_sav"],
             numbers: numbersFrom(v, f.sellChf),
             rank: rankFor(f, "delayed"),
           },
@@ -338,8 +338,8 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
         ageHours: hours(age),
         cause: `Fournisseur a annulé ${f.link.stockxOrderNumber ?? "l'achat"}`,
         explanation: `${text} Client prévenu par mail automatique ; sans achat lié 5 jours après ce mail, remboursement + mail + code 10 % automatiques.`,
-        suggestedAction: reason === "pending" ? "Attendre le rachat automatique" : reason === "window" || reason === "no_slug" ? "Passer à la SAV" : "Forcer le rachat",
-        actions: reason === "pending" ? ["hold"] : ["release", "accept_cap", "to_sav", "link_manual"],
+        suggestedAction: reason === "pending" ? "Attendre le rachat automatique" : reason === "window" || reason === "no_slug" ? "Voir avec le client" : "Forcer le rachat",
+        actions: reason === "pending" ? ["hold"] : ["release", "accept_cap", "open_sav", "link_manual"],
         numbers,
         rank: rankFor(f, "buy_cancelled"),
       },
@@ -420,8 +420,8 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
           explanation: underwater
             ? `Le prix d'achat live dépasse le prix de vente : la ligne est sous l'eau. Le buyer re-teste toutes les 90 min. Annuler et rembourser (≤ 1 000 CHF), proposer une alternative, ou attendre une baisse.`
             : `${reasonText(v.reason)}. Le buyer re-teste toutes les 90 min avec les prix live. Pour acheter quand même, accepter un plafond${loss != null && loss > THRESHOLDS.ownerLossPct ? " (perte > 10 % : décision admin)" : ""}.`,
-          suggestedAction: underwater ? "Passer à la SAV" : "Accepter le plafond",
-          actions: underwater ? ["to_sav", "accept_cap", "hold"] : ["accept_cap", "to_sav", "hold"],
+          suggestedAction: underwater ? "Voir avec le client" : "Accepter le plafond",
+          actions: underwater ? ["open_sav", "accept_cap", "hold"] : ["accept_cap", "open_sav", "hold"],
           rank: rankFor(f, "buyer_refused"),
           ...common,
         },
@@ -441,8 +441,8 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
           explanation: old
             ? "Aucune offre StockX à cette taille depuis plus de 48 h. Chercher ailleurs (GOAT, Amazon, boutique) ou proposer une alternative / annulation au client."
             : "Aucune offre StockX à cette taille pour l'instant. Le buyer re-teste toutes les 90 min ; si rien ne revient sous 48 h, la ligne passe à la SAV.",
-          suggestedAction: old ? "Passer à la SAV" : "Attendre le re-test automatique",
-          actions: old ? ["to_sav", "link_manual", "hold"] : ["hold", "link_manual"],
+          suggestedAction: old ? "Voir avec le client" : "Attendre le re-test automatique",
+          actions: old ? ["open_sav", "link_manual", "hold"] : ["hold", "link_manual"],
           rank: rankFor(f, "buyer_refused"),
           ...common,
         },
@@ -460,7 +460,7 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
           cause: `Pas sur StockX${v.detail ? ` : ${v.detail}` : ""}`,
           explanation: "Article hors catalogue StockX ou en liste « jamais acheter ». À acheter ailleurs puis lier à la main, ou à traiter avec le client.",
           suggestedAction: "Lier un achat manuel",
-          actions: ["link_manual", "to_sav"],
+          actions: ["link_manual", "open_sav"],
           rank: rankFor(f, "buyer_refused"),
           ...common,
         },

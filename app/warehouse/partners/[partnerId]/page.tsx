@@ -72,15 +72,11 @@ function PricePair({ publicPrice, sellerNet, fees, currency, muted }: { publicPr
 function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: string; agreements: AgreementRow[]; canEdit: boolean; onSaved: () => void }) {
   const active = agreements.find((a) => a.status === "ACTIVE") ?? null;
   const [f, setF] = useState({
-    saleAllowed: false,
-    pricingMode: "MANUAL",
     pricingFactor: "0.7",
     pricingBasisIs: "UNCONFIRMED",
     commissionPct: "",
     fixedFee: "",
-    currency: "CHF",
     notes: "",
-    channels: "",
     // Payout terms (defaults of 2026-12-10: 14 days, CHF 50, every two weeks, no fees).
     commissionMin: "",
     handlingFee: "",
@@ -88,7 +84,6 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
     minPayout: "50",
     payoutFrequency: "BIWEEKLY",
     refundFeesOnReturn: false,
-    priceBasis: "INC_VAT",
     commissionVatPct: "",
   });
   const [busy, setBusy] = useState(false);
@@ -98,22 +93,17 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
   useEffect(() => {
     if (!active) return;
     setF({
-      saleAllowed: active.saleAllowed,
-      pricingMode: active.pricingMode,
       pricingFactor: active.pricingFactor === null ? "0.7" : fmtFactor(active.pricingFactor),
       pricingBasisIs: active.pricingBasisIs,
       commissionPct: active.commissionRate === null ? "" : String(round2(Number(active.commissionRate) * 100)),
       fixedFee: active.fixedFee === null ? "" : String(Number(active.fixedFee)),
-      currency: active.currency,
       notes: active.notes ?? "",
-      channels: (active.channels ?? []).join(", "),
       commissionMin: active.commissionMinRappen > 0 ? String(active.commissionMinRappen / 100) : "",
       handlingFee: active.handlingFeeRappen > 0 ? String(active.handlingFeeRappen / 100) : "",
       returnWindowDays: String(active.returnWindowDays),
       minPayout: String(active.minPayoutRappen / 100),
       payoutFrequency: active.payoutFrequency,
       refundFeesOnReturn: active.refundFeesOnReturn,
-      priceBasis: active.priceBasis,
       commissionVatPct: active.commissionVatRateBp > 0 ? String(active.commissionVatRateBp / 100) : "",
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -127,15 +117,17 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
     try {
       const pct = num(f.commissionPct);
       await whPost(`partners/${partnerId}/agreements`, {
-        saleAllowed: f.saleAllowed,
-        pricingMode: f.pricingMode,
-        pricingFactor: f.pricingMode === "STOCKX_BUYNOW_FACTOR" ? num(f.pricingFactor) : null,
+        // Kept as they are: nothing on this form decides where a pair sells (lib/channelSwitch does).
+        saleAllowed: active?.saleAllowed ?? true,
+        pricingMode: active?.pricingMode ?? "MANUAL",
+        pricingFactor: num(f.pricingFactor),
         pricingBasisIs: f.pricingBasisIs,
         commissionRate: pct === null ? null : round2(pct) / 100,
         fixedFee: num(f.fixedFee),
-        currency: f.currency.trim().toUpperCase() || "CHF",
+        // Settlement only knows CHF (lib/partnerPayouts/engine.ts).
+        currency: "CHF",
         notes: f.notes.trim() || null,
-        channels: f.channels.split(",").map((c) => c.trim().toUpperCase()).filter(Boolean),
+        channels: active?.channels ?? [],
         // Amounts in CHF here, rappen on the server (× 100).
         commissionMinRappen: num(f.commissionMin) === null ? 0 : Math.round((num(f.commissionMin) as number) * 100),
         handlingFeeRappen: num(f.handlingFee) === null ? 0 : Math.round((num(f.handlingFee) as number) * 100),
@@ -143,7 +135,6 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
         minPayoutRappen: num(f.minPayout) === null ? 5000 : Math.round((num(f.minPayout) as number) * 100),
         payoutFrequency: f.payoutFrequency,
         refundFeesOnReturn: f.refundFeesOnReturn,
-        priceBasis: f.priceBasis,
         commissionVatRateBp: num(f.commissionVatPct) === null ? 0 : Math.round((num(f.commissionVatPct) as number) * 100),
       });
       setSaved(true);
@@ -155,7 +146,10 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
     }
   };
 
-  const example = estimate(100, { commissionRate: num(f.commissionPct) === null ? null : (num(f.commissionPct) as number) / 100, fixedFee: num(f.fixedFee) });
+  // The same sum as the settlement (lib/partnerPayouts/engine.ts): commission with its floor, handling fee, VAT on both.
+  const exampleCommission = Math.min(100, Math.max(num(f.commissionPct) === null ? 100 * DEFAULT_COMMISSION_RATE : (num(f.commissionPct) as number), num(f.commissionMin) ?? 0) + (num(f.fixedFee) ?? 0));
+  const exampleFees = round2((exampleCommission + (num(f.handlingFee) ?? 0)) * (1 + (num(f.commissionVatPct) ?? 0) / 100));
+  const example = { publicPrice: 100, fees: exampleFees, sellerNet: round2(100 - exampleFees) };
 
   return (
     <div className="grid gap-4 p-4 xl:grid-cols-[minmax(0,1fr)_380px]">
@@ -165,35 +159,14 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
             <strong>Base de prix à confirmer.</strong> Tant que le partenaire n'a pas dit si « StockX × coefficient » désigne le prix public ou son net, chaque proposition est lue comme un prix public et marquée « base à confirmer ».
           </Notice>
         ) : null}
-        {!active ? <Notice tone="amber">Aucun accord de dépôt actif : la vente ne peut pas être autorisée et les frais ne sont pas calculés.</Notice> : null}
+        {!active ? <Notice tone="amber">Aucun accord de dépôt actif : ses paires ne sont en vente nulle part et les frais ne sont pas calculés.</Notice> : null}
 
         <fieldset disabled={!canEdit || busy} className="space-y-4">
-          <div>
-            <div className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-300">Vente des paires en dépôt</div>
-            <Segmented<"yes" | "no">
-              value={f.saleAllowed ? "yes" : "no"}
-              onChange={(v) => setF({ ...f, saleAllowed: v === "yes" })}
-              options={[
-                { value: "no", label: "Stockage seul" },
-                { value: "yes", label: "Vente autorisée" },
-              ]}
-            />
-          </div>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Mode de prix">
-              <select value={f.pricingMode} onChange={(e) => setF({ ...f, pricingMode: e.target.value })} className={inputCls}>
-                <option value="MANUAL">Prix saisis à la main</option>
-                <option value="STOCKX_BUYNOW_FACTOR">StockX (achat immédiat) × coefficient</option>
-              </select>
+            <Field label="Coefficient proposé" hint="Pré-rempli dans « Proposer depuis StockX » (0.7 : un relevé de CHF 200 donne CHF 140). Il ne change aucun prix tout seul.">
+              <input inputMode="decimal" value={f.pricingFactor} onChange={(e) => setF({ ...f, pricingFactor: e.target.value })} className={inputCls + " tabular-nums"} />
             </Field>
-            {f.pricingMode === "STOCKX_BUYNOW_FACTOR" ? (
-              <Field label="Coefficient" hint="0.7 : un relevé de CHF 200 donne CHF 140.">
-                <input inputMode="decimal" value={f.pricingFactor} onChange={(e) => setF({ ...f, pricingFactor: e.target.value })} className={inputCls + " tabular-nums"} />
-              </Field>
-            ) : (
-              <div />
-            )}
-            <Field label="Ce que désigne le prix calculé" className="sm:col-span-2">
+            <Field label="Ce que désigne ce prix proposé">
               <select value={f.pricingBasisIs} onChange={(e) => setF({ ...f, pricingBasisIs: e.target.value })} className={inputCls}>
                 {Object.entries(BASIS_LABELS).map(([k, v]) => (
                   <option key={k} value={k}>
@@ -207,12 +180,6 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
             </Field>
             <Field label="Frais fixes par paire">
               <input inputMode="decimal" value={f.fixedFee} onChange={(e) => setF({ ...f, fixedFee: e.target.value })} className={inputCls + " tabular-nums"} placeholder="ex. 5.00" />
-            </Field>
-            <Field label="Devise">
-              <input value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value.toUpperCase() })} maxLength={3} className={inputCls + " font-mono"} />
-            </Field>
-            <Field label="Canaux de vente" hint="Séparés par des virgules (ex. GALAXUS, SHOP). Vide = tous." className="sm:col-span-2">
-              <input value={f.channels} onChange={(e) => setF({ ...f, channels: e.target.value })} className={inputCls + " font-mono"} placeholder="GALAXUS, SHOP" />
             </Field>
             <Field label="Notes" className="sm:col-span-2">
               <textarea value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} rows={2} className={inputCls + " py-2"} />
@@ -249,12 +216,6 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
                   <option value="yes">Oui : les frais sont rendus au partenaire</option>
                 </select>
               </Field>
-              <Field label="Le prix du partenaire s'entend">
-                <select value={f.priceBasis} onChange={(e) => setF({ ...f, priceBasis: e.target.value })} className={inputCls}>
-                  <option value="INC_VAT">TVA comprise</option>
-                  <option value="EX_VAT">Hors TVA</option>
-                </select>
-              </Field>
               <Field label="TVA sur commission et frais (%)" hint="Vide = pas de TVA.">
                 <input inputMode="decimal" value={f.commissionVatPct} onChange={(e) => setF({ ...f, commissionVatPct: e.target.value })} className={inputCls + " tabular-nums"} placeholder="ex. 8.1" />
               </Field>
@@ -263,8 +224,8 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
         </fieldset>
 
         <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-          <div className="mb-2 text-xs font-medium text-slate-500 dark:text-slate-400">Exemple pour un prix public de {f.currency || "CHF"} 100.00</div>
-          <PricePair publicPrice={example.publicPrice} sellerNet={example.sellerNet} fees={example.fees} currency={f.currency || "CHF"} />
+          <div className="mb-2 text-xs font-medium text-slate-500 dark:text-slate-400">Exemple pour un prix public de CHF 100.00, tous frais compris</div>
+          <PricePair publicPrice={example.publicPrice} sellerNet={example.sellerNet} fees={example.fees} currency="CHF" />
         </div>
 
         {error ? <Notice tone="red">{error}</Notice> : null}
@@ -314,7 +275,6 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
 
 function SetPriceModal({ row, terms, currency, onClose, onDone }: { row: PartnerPriceRow | null; terms: Terms | null; currency: string; onClose: () => void; onDone: () => void }) {
   const [publicPrice, setPublicPrice] = useState("");
-  const [explicitNet, setExplicitNet] = useState("");
   const [note, setNote] = useState("");
   const [opKey, setOpKey] = useState("");
   const [busy, setBusy] = useState(false);
@@ -323,7 +283,6 @@ function SetPriceModal({ row, terms, currency, onClose, onDone }: { row: Partner
   useEffect(() => {
     if (!row) return;
     setPublicPrice(row.publicPrice ? String(Number(row.publicPrice)) : row.proposalPublicPrice ? String(Number(row.proposalPublicPrice)) : "");
-    setExplicitNet("");
     setNote("");
     setError(null);
     setOpKey(newOpKey("prc"));
@@ -331,14 +290,13 @@ function SetPriceModal({ row, terms, currency, onClose, onDone }: { row: Partner
 
   if (!row) return null;
   const pub = num(publicPrice);
-  const net = num(explicitNet);
-  const preview = net !== null && pub !== null ? { publicPrice: pub, sellerNet: net, fees: round2(pub - net), margin: round2(pub - net) } : estimate(pub, terms);
+  const preview = estimate(pub, terms);
 
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      await whPost("prices/unit", { opKey, unitId: row.unitId, publicPrice: String(pub), sellerNet: net === null ? null : String(net), currency, note: note.trim() || null });
+      await whPost("prices/unit", { opKey, unitId: row.unitId, publicPrice: String(pub), sellerNet: null, currency, note: note.trim() || null });
       onDone();
       onClose();
     } catch (err) {
@@ -370,9 +328,6 @@ function SetPriceModal({ row, terms, currency, onClose, onDone }: { row: Partner
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={`Prix public (${currency})`}>
             <input autoFocus inputMode="decimal" value={publicPrice} onChange={(e) => setPublicPrice(e.target.value)} className={inputCls + " text-lg tabular-nums"} />
-          </Field>
-          <Field label={`Net pour vous imposé (${currency}, facultatif)`} hint="Vide = calculé d'après l'accord.">
-            <input inputMode="decimal" value={explicitNet} onChange={(e) => setExplicitNet(e.target.value)} className={inputCls + " text-lg tabular-nums"} />
           </Field>
         </div>
         <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
@@ -900,12 +855,19 @@ export default function PartnerPage() {
         </div>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
           {agreementSummary(partner)}
+          {isAdmin ? (
+            <>
+              {" · "}
+              <Link href={`/admin/canaux?owner=${encodeURIComponent(partner.key)}`} className="underline">
+                Où ses paires sont en vente
+              </Link>
+            </>
+          ) : null}
         </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <KpiTile label="Paires détenues" value={partner.unitsHeld} href={`/warehouse/stock?ownerKind=PARTNER&ownerPartnerId=${partner.id}&tab=all`} />
-        <KpiTile label="Vente autorisée" value={partner.unitsSaleAuthorized} tone="green" />
         <KpiTile label="Avec prix" value={partner.unitsPriced} sub={`sur ${partner.unitsHeld}`} />
         <KpiTile label="Prix à valider" value={partner.pricesToValidate} tone={partner.pricesToValidate > 0 ? "amber" : undefined} />
         <KpiTile label="Demandes ouvertes" value={partner.openRequests} tone={partner.openRequests > 0 ? "amber" : undefined} />

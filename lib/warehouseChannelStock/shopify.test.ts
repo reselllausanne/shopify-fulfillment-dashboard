@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Query } from "./load";
-import { needsPush, orderChanges, resolveDue, retryDue, runWarehouseShopifyLeg, siteKeepsOwnPrice, type ShopifyChange, type ShopifyWriter } from "./shopify";
+import { needsPush, orderChanges, resolveDue, retryDue, runWarehouseShopifyLeg, shownDrift, siteKeepsOwnPrice, type ShopifyChange, type ShopifyWriter, type ShownVariant } from "./shopify";
 
 const BUSSIGNY = "gid://shopify/Location/1";
 
@@ -107,7 +107,9 @@ describe("warehouse → Shopify: what must be told", () => {
     expect(resolveDue(undefined, now)).toBe(true);
     expect(resolveDue({ ...base, resolveError: "NOT_ON_SHOPIFY", resolvedAt: "2026-12-19 02:00:00" }, now)).toBe(false);
     expect(resolveDue({ ...base, resolveError: "NOT_ON_SHOPIFY", resolvedAt: "2026-12-18 02:00:00" }, now)).toBe(true);
-    expect(resolveDue({ ...base, variantId: "v", inventoryItemId: "i", resolvedAt: "2026-12-01 02:00:00" }, now)).toBe(false);
+    expect(resolveDue({ ...base, variantId: "v", productId: "p", inventoryItemId: "i", resolvedAt: "2026-12-01 02:00:00" }, now)).toBe(false);
+    // Known variant, unknown page: the price could not be written, so it is asked again.
+    expect(resolveDue({ ...base, variantId: "v", inventoryItemId: "i", resolvedAt: "2026-12-01 02:00:00" }, now)).toBe(true);
   });
 });
 
@@ -310,5 +312,56 @@ describe("warehouse → Shopify: one pass", () => {
     const r = await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live });
     expect(r.skipped).toMatch(/WarehouseShopifyListing absent/);
     expect(w.exec).not.toHaveBeenCalled();
+  });
+});
+
+describe("warehouse → Shopify: what the shop really shows (hourly read-back)", () => {
+  const right: ShownVariant = { price: 88.89, priceLocked: true, delivery48h: true, owner: "NER", dropship: 0, negativeAt: [] };
+  const told = { ...V, gtinKey: "196149312345", gtin: "196149312345", qty: 1, priceChf: 88.89, owner: "NER", delivery48h: true, resolvedAt: "2026-12-21 15:00:00", pushedAt: "2026-12-21 15:16:00" };
+  const table = [row({ name: "adidas Samba", priceChf: 88.89, nextOwner: "NER" })];
+
+  it("names what is not ours any more, and leaves alone the prices the site keeps", () => {
+    const t = { name: "adidas Samba", gtin: "196149312345", priceChf: 88.89, owner: "NER" };
+    expect(shownDrift(t, V.productId, V.variantId, right)).toEqual([]);
+    expect(shownDrift(t, V.productId, V.variantId, { ...right, price: 196, priceLocked: false, owner: null, dropship: 1 })).toEqual(["propriétaire", "verrou du prix", "stock StockX ouvert", "prix"]);
+    // No price of ours: the StockX price stands, without a lock.
+    expect(shownDrift({ ...t, priceChf: null }, V.productId, V.variantId, { ...right, price: 196, priceLocked: false })).toEqual([]);
+    expect(shownDrift({ ...t, name: "Fear of God Essentials Hoodie", priceChf: 69 }, V.productId, V.variantId, { ...right, price: 129 })).toEqual([]);
+  });
+
+  it("a size told once and undone since is told again, price included; without read-back nobody sees it", async () => {
+    const w = world({ table, states: [told] });
+    const shown = vi.fn(async () => new Map([[V.variantId, { ...right, price: 196, priceLocked: false, owner: null }]]));
+    const exec: any = async (sql: string, params: any[]) => {
+      if (sql.includes('SET "qty" = NULL')) {
+        for (const k of params[0]) Object.assign(w.states.get(k), { qty: null, priceChf: null });
+        return 1;
+      }
+      return w.exec(sql, params);
+    };
+    const run = (readBack: boolean) => runWarehouseShopifyLeg({ q: w.q, exec, shop: { ...w.shop, readVariants: shown }, bussignyLocationId: BUSSIGNY, env: live, readBack });
+    expect((await run(false)).applied).toBe(0);
+    expect(shown).not.toHaveBeenCalled();
+    const r = await run(true);
+    expect(r).toMatchObject({ drifted: 1, applied: 1 });
+    expect(w.applied[0]).toMatchObject({ setPrice: true, target: { priceChf: 88.89, owner: "NER" } });
+    expect(w.states.get("196149312345")).toMatchObject({ qty: 1, priceChf: 88.89, owner: "NER" });
+  });
+
+  it("a count below zero elsewhere, which hides our pair, goes back to zero", async () => {
+    const w = world({ table, states: [told] });
+    const cleared: unknown[] = [];
+    const shop: ShopifyWriter = { ...w.shop, readVariants: async () => new Map([[V.variantId, { ...right, negativeAt: ["loc-antica"] }]]), clearNegative: async (item, places) => void cleared.push([item, places]) };
+    expect(await runWarehouseShopifyLeg({ ...w, shop, bussignyLocationId: BUSSIGNY, env: live, readBack: true })).toMatchObject({ drifted: 0, unhidden: 1, applied: 0 });
+    expect(cleared).toEqual([[V.inventoryItemId, ["loc-antica"]]]);
+    // « shadow » never writes to the shop.
+    await runWarehouseShopifyLeg({ ...w, shop, bussignyLocationId: BUSSIGNY, env: { ...live, WAREHOUSE_SHOPIFY_MIRROR: "shadow" }, readBack: true });
+    expect(cleared).toHaveLength(1);
+  });
+
+  it("a price recorded as told while the page was unknown is written once the page is known", async () => {
+    const w = world({ table, states: [{ ...told, productId: null }], shopify: { "196149312345": V } });
+    expect((await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live })).applied).toBe(1);
+    expect(w.applied[0]).toMatchObject({ setPrice: true, variant: { productId: V.productId } });
   });
 });
