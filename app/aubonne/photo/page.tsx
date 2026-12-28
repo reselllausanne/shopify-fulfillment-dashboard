@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PhotoItem, PhotoSize } from "@/lib/aubonne/photoVerdict";
+import type { ScanEntry } from "@/lib/aubonne/scanLog";
 
-type Shot = { id: number; thumb: string; items: PhotoItem[] | null; error: string | null };
+/** `items` null: being read. `blob` kept while the server has not received it. */
+type Shot = { id: string; thumb: string; items: PhotoItem[] | null; error: string | null; blob?: Blob };
 
 /** Small print on the tags needs pixels: keep the photo this wide. */
 const UPLOAD_WIDTH = 2400;
@@ -32,7 +34,7 @@ export default function AubonnePhotoPage() {
   const [cameraError, setCameraError] = useState("");
   const [onlyBuy, setOnlyBuy] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const nextId = useRef(1);
+  const sending = useRef(new Set<string>());
 
   useEffect(() => {
     let stream: MediaStream | null = null;
@@ -53,34 +55,69 @@ export default function AubonnePhotoPage() {
     };
   }, []);
 
-  const send = useCallback(async (blob: Blob) => {
-    const id = nextId.current++;
+  // What was already scanned stays on the server: show it again after a reload.
+  useEffect(() => {
+    fetch("/api/aubonne/photo", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((data) => {
+        if (!data.ok) return;
+        const kept: Shot[] = (data.entries as ScanEntry[]).map((e) => ({ id: e.id, thumb: `/api/aubonne/photo?photo=${e.id}`, items: e.items, error: e.error }));
+        setShots((prev) => [...prev, ...kept.filter((k) => !prev.some((p) => p.id === k.id))]);
+      })
+      .catch(() => {});
+  }, []);
+
+  const upload = useCallback(async (id: string, blob: Blob) => {
+    if (sending.current.has(id)) return;
+    sending.current.add(id);
     const patch = (p: Partial<Shot>) => setShots((prev) => prev.map((s) => (s.id === id ? { ...s, ...p } : s)));
-    setShots((prev) => [{ id, thumb: URL.createObjectURL(blob), items: null, error: null }, ...prev]);
+    patch({ items: null, error: null });
     try {
       const body = new FormData();
       body.append("photo", blob, "photo.jpg");
-      const res = await fetch("/api/aubonne/photo", { method: "POST", body });
+      const res = await fetch("/api/aubonne/photo", { method: "POST", body, signal: AbortSignal.timeout(60_000) });
       const data = await res.json();
-      if (!data.ok) return patch({ error: data.error, items: [] });
-      patch({ items: data.items });
-      if ((data.items as PhotoItem[]).some((i) => i.code === "ACHETER")) navigator.vibrate?.([80, 60, 80]);
-    } catch (err) {
-      patch({ error: err instanceof Error ? err.message : "Erreur réseau", items: [] });
+      if (!data.ok) throw new Error(data.error);
+      const entry = data.entry as ScanEntry;
+      patch({ items: entry.items, error: entry.error, blob: undefined });
+      if (entry.items.some((i) => i.code === "ACHETER")) navigator.vibrate?.([80, 60, 80]);
+    } catch {
+      patch({ items: [], error: "Pas envoyée : nouvel essai tout seul, garde la page ouverte." });
+    } finally {
+      sending.current.delete(id);
     }
   }, []);
+
+  const send = useCallback(
+    (blob: Blob) => {
+      const id = `local-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      setShots((prev) => [{ id, thumb: URL.createObjectURL(blob), items: null, error: null, blob }, ...prev]);
+      void upload(id, blob);
+    },
+    [upload]
+  );
+
+  // Photos the network refused are sent again every 15 s.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      for (const s of shots) if (s.blob && s.error) void upload(s.id, s.blob);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [shots, upload]);
+
+  const unsent = shots.filter((s) => s.blob).length;
 
   const shoot = async () => {
     const v = videoRef.current;
     if (!v?.videoWidth) return;
     navigator.vibrate?.(30);
-    void send(await toJpeg(v, v.videoWidth, v.videoHeight));
+    send(await toJpeg(v, v.videoWidth, v.videoHeight));
   };
 
   const pick = async (files: FileList | null) => {
     for (const file of Array.from(files ?? [])) {
       const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-      void send(await toJpeg(bitmap, bitmap.width, bitmap.height));
+      send(await toJpeg(bitmap, bitmap.width, bitmap.height));
     }
   };
 
@@ -107,6 +144,11 @@ export default function AubonnePhotoPage() {
           <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => void pick(e.target.files)} />
         </label>
 
+        <div className="flex justify-between text-sm text-zinc-400">
+          <span>{unsent ? `${unsent} pas encore envoyée(s)` : "Tout est gardé sur le serveur"}</span>
+          <a href="/api/aubonne/photo?csv=1" className="underline">Télécharger la liste</a>
+        </div>
+
         {shown.map((shot) => (
           <section key={shot.id} className="space-y-1">
             {shot.items === null ? (
@@ -123,7 +165,7 @@ export default function AubonnePhotoPage() {
               </div>
             ) : (
               shot.items.map((i) => (
-                <a key={i.styleColor} href={`/aubonne/scanner?code=${i.styleColor}`} className={`block rounded-lg p-3 ${BOX[i.code]}`}>
+                <a key={i.styleColor} href={`/aubonne/scanner?code=${i.styleColor}`} target="_blank" rel="noreferrer" className={`block rounded-lg p-3 ${BOX[i.code]}`}>
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="text-xl font-bold">{i.code === "PRIX" ? `≤ ${i.maxBuyChf} CHF` : i.code === "POTENTIEL" ? "PEUT-ÊTRE" : i.code === "INCONNU" ? "PAS DE DONNÉES" : i.code}</span>
                     <span className="text-lg">{i.priceChf != null ? `${i.priceChf} CHF` : "prix non lu"}</span>
@@ -136,6 +178,7 @@ export default function AubonnePhotoPage() {
                     </div>
                   ) : null}
                   {i.maybe.length ? <div className="text-sm">Peut-être EU {sizes(i.maybe)}</div> : null}
+                  {i.inStore?.length ? <div className="text-xs">En rayon : EU {sizes(i.inStore)}</div> : null}
                   {i.note ? <div className="text-xs">{i.note}</div> : null}
                   {!i.shelfKnown && (i.buy.length || i.maybe.length) ? <div className="text-xs">Tailles en rayon à vérifier.</div> : null}
                 </a>
