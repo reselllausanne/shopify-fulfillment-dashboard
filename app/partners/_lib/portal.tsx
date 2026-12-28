@@ -31,8 +31,6 @@ export type PartnerPortalValue = {
   partner: PartnerInfo | null;
   /** Null for a quick-access session. */
   user: PartnerUserInfo | null;
-  /** The deposit agreement has to be accepted before anything else opens. */
-  termsPending: boolean;
   partnerLoading: boolean;
   moduleState: StockModuleState;
   summary: PartnerStockSummary | null;

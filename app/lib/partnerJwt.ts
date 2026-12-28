@@ -19,7 +19,7 @@ export type PartnerSession = {
   userId?: string;
   userRole?: "OWNER" | "MEMBER";
   sessionVersion?: number;
-  /** Set by getPartnerSession for account sessions: the active deposit agreement still has to be accepted. */
+  /** Set by getPartnerSession for account sessions: the active deposit agreement was not accepted yet (closes nothing). */
   termsPending?: boolean;
 };
 

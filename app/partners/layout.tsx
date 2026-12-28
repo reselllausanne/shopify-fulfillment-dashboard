@@ -13,7 +13,6 @@ const NAV_HINT_KEY = "rl-partner-stock-nav";
 
 /** Pages visited before signing in: no portal shell, no session check. */
 const PUBLIC_PREFIXES = ["/partners/login", "/partners/apply", "/partners/inscription", "/partners/forgot-password", "/partners/set-password"];
-const TERMS_PATH = "/partners/account/terms";
 
 function readNavHint(): boolean {
   try {
@@ -37,9 +36,7 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
   const router = useRouter();
   const [partner, setPartner] = useState<PartnerInfo | null>(null);
   const [user, setUser] = useState<PartnerUserInfo | null>(null);
-  const [termsPending, setTermsPending] = useState(false);
-  // Nothing of the page is shown (so nothing is requested) until the first identity answer is in: a session whose
-  // terms are pending must be sent to the agreement, not bounced to the login by a page's own request.
+  // Nothing of the page is shown (so nothing is requested) until the first identity answer is in.
   const [gateReady, setGateReady] = useState(false);
   const [loading, setLoading] = useState(false);
   const [moduleState, setModuleState] = useState<StockModuleState>("loading");
@@ -64,7 +61,6 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
     if (showShell) return;
     setPartner(null);
     setUser(null);
-    setTermsPending(false);
     setGateReady(false);
     setSummary(null);
     setSummaryError(null);
@@ -91,13 +87,7 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
         if (active && data?.ok) {
           setPartner(data.partner ?? null);
           setUser(data.user ?? null);
-          const pending = Boolean(data.termsPending);
-          setTermsPending(pending);
-          if (pending) {
-            if (pathname !== TERMS_PATH) router.replace(TERMS_PATH);
-          } else {
-            authenticated = true;
-          }
+          authenticated = true;
         }
       } catch {
         // ignore
@@ -146,7 +136,6 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
     writeNavHint(null);
     setPartner(null);
     setUser(null);
-    setTermsPending(false);
     setGateReady(false);
     setSummary(null);
     setSummaryError(null);
@@ -159,23 +148,12 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
   const refreshSummary = useCallback(() => setRefreshTick((t) => t + 1), []);
 
   const portal = useMemo<PartnerPortalValue>(
-    () => ({ partner, user, termsPending, partnerLoading: loading, moduleState, summary, summaryError, refreshSummary }),
-    [partner, user, termsPending, loading, moduleState, summary, summaryError, refreshSummary]
+    () => ({ partner, user, partnerLoading: loading, moduleState, summary, summaryError, refreshSummary }),
+    [partner, user, loading, moduleState, summary, summaryError, refreshSummary]
   );
 
   if (!showShell) {
     return <>{children}</>;
-  }
-
-  // Agreement not accepted yet: only the agreement page, without the menu.
-  if (termsPending) {
-    return (
-      <PartnerPortalProvider value={portal}>
-        <div lang="fr" className="min-h-screen bg-[#F7F8F7] px-4 py-8 text-[#141A16] dark:bg-slate-950 dark:text-slate-100">
-          <div className="mx-auto max-w-2xl">{pathname === TERMS_PATH ? children : <PageSkeleton />}</div>
-        </div>
-      </PartnerPortalProvider>
-    );
   }
 
   const showStock = moduleState === "enabled" || (moduleState === "loading" && navHint);

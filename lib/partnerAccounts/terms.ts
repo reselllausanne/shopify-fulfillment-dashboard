@@ -4,9 +4,8 @@ import type { AccountsDb, RequestMeta, SessionUser } from "./types";
 
 /**
  * Deposit agreement acceptance. The agreement itself belongs to the warehouse module (WarehouseDepositAgreement,
- * read only here: nothing in it is changed or required to change). The OWNER of a partner must accept the ACTIVE
- * version before the portal opens; a new ACTIVE version asks again. A partner with no ACTIVE agreement has
- * nothing to accept.
+ * read only here: nothing in it is changed or required to change). The OWNER of a partner can accept the ACTIVE
+ * version from the account page; the portal and the prices are open without it (Théo, 2026-12-28).
  */
 
 export type AgreementSummary = {

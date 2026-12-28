@@ -64,22 +64,13 @@ export function errorMessage(err: unknown): string {
   return "Une erreur inattendue est survenue. Réessayez dans un instant.";
 }
 
-/**
- * Same behaviour as the portal layout: an expired session goes back to the partner login. A session that is only
- * waiting for the deposit agreement to be accepted goes to the agreement instead (the identity call tells).
- */
+/** Same behaviour as the portal layout: an expired session goes back to the partner login. */
 export function redirectToPartnerLogin(): void {
   if (typeof window === "undefined") return;
   const { pathname, search } = window.location;
   if (pathname.startsWith("/partners/login")) return;
   const callbackUrl = encodeURIComponent(`${pathname}${search}`);
-  const login = `/partners/login?callbackUrl=${callbackUrl}`;
-  fetch("/api/partners/me", { cache: "no-store", credentials: "same-origin" })
-    .then((res) => (res.ok ? res.json() : null))
-    .then((data: { termsPending?: boolean } | null) => {
-      window.location.assign(data?.termsPending ? "/partners/account/terms" : login);
-    })
-    .catch(() => window.location.assign(login));
+  window.location.assign(`/partners/login?callbackUrl=${callbackUrl}`);
 }
 
 async function send(path: string, init?: RequestInit): Promise<Response> {

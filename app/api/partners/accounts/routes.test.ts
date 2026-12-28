@@ -217,14 +217,14 @@ describe("password change", () => {
   });
 });
 
-describe("terms gate", () => {
+describe("deposit agreement: accepting it is never required", () => {
   const withAgreement = () => db.addAgreement(A.id, 1, { saleAllowed: true, commissionRate: "0.1500", channels: ["GALAXUS"] });
 
-  it("blocks the portal API until the OWNER accepts, but lets /me and the terms screen through", async () => {
+  it("the portal API is open before the OWNER accepts, and the acceptance is recorded when it comes", async () => {
     const agreement = withAgreement();
     const owner = await sessionCookie(ownerA, A);
     expect(await json(await meGet(req("GET", "/api/partners/me", owner)))).toMatchObject({ ok: true, termsPending: true });
-    expect((await profileGet(req("GET", "/api/partners/accounts/profile", owner))).status).toBe(401);
+    expect((await profileGet(req("GET", "/api/partners/accounts/profile", owner))).status).toBe(200);
     const terms = await json(await termsGet(req("GET", "/api/partners/accounts/terms", owner)));
     expect(terms.data).toMatchObject({ pending: true, canAccept: true, agreement: { id: agreement.id, version: 1, commissionRate: "0.1500", saleAllowed: true } });
 
@@ -235,23 +235,23 @@ describe("terms gate", () => {
     expect((await profileGet(req("GET", "/api/partners/accounts/profile", owner))).status).toBe(200);
   });
 
-  it("a MEMBER cannot accept and stays blocked; the other partner is not gated by A's agreement", async () => {
+  it("a MEMBER cannot accept, and works in the portal all the same", async () => {
     withAgreement();
     const member = await sessionCookie(memberA, A);
     expect((await termsPost(req("POST", "/api/partners/accounts/terms", member, {}))).status).toBe(403);
-    expect((await profileGet(req("GET", "/api/partners/accounts/profile", member))).status).toBe(401);
+    expect((await profileGet(req("GET", "/api/partners/accounts/profile", member))).status).toBe(200);
     expect(await json(await termsGet(req("GET", "/api/partners/accounts/terms", member)))).toMatchObject({ data: { pending: true, canAccept: false } });
     expect((await profileGet(req("GET", "/api/partners/accounts/profile", await sessionCookie(ownerB, B)))).status).toBe(200);
   });
 
-  it("a new ACTIVE version asks again; accepting a stale version is refused", async () => {
+  it("a new ACTIVE version closes nothing; accepting a stale version is refused", async () => {
     const v1 = withAgreement();
     const owner = await sessionCookie(ownerA, A);
     await termsPost(req("POST", "/api/partners/accounts/terms", owner, { agreementId: v1.id }));
     invalidateSessionCache();
     v1.status = "ENDED";
     const v2 = db.addAgreement(A.id, 2, { commissionRate: "0.1000" });
-    expect((await profileGet(req("GET", "/api/partners/accounts/profile", owner))).status).toBe(401);
+    expect((await profileGet(req("GET", "/api/partners/accounts/profile", owner))).status).toBe(200);
     const stale = await termsPost(req("POST", "/api/partners/accounts/terms", owner, { agreementId: v1.id }));
     expect(stale.status).toBe(409);
     expect((await json(stale)).error.code).toBe("TERMS_CHANGED");
@@ -259,7 +259,7 @@ describe("terms gate", () => {
     expect(db.tables.partnerAgreementAcceptance).toHaveLength(2);
   });
 
-  it("a partner without an ACTIVE agreement, or a database without warehouse tables, is not gated", async () => {
+  it("a partner without an ACTIVE agreement, or a database without warehouse tables, is open too", async () => {
     expect((await profileGet(req("GET", "/api/partners/accounts/profile", await sessionCookie(ownerA, A)))).status).toBe(200);
     invalidateSessionCache();
     db.failTables.add("warehouseDepositAgreement");
