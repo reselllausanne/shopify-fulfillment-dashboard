@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getStaffRoleFromRequest } from "@/app/lib/staffAuth";
+import { readSimEvents, readSimState, simReport } from "@/lib/aubonne/listingSim";
 import { completeScan, isKnownStyle, quickItem } from "@/lib/aubonne/photoScan";
 import { readShopTags } from "@/lib/aubonne/readTags";
 import { appendScan, readPhoto, readScans, savePhoto, scansCsv, type ScanEntry } from "@/lib/aubonne/scanLog";
@@ -46,6 +47,10 @@ export async function GET(req: NextRequest) {
     const photo = await readPhoto(id);
     if (!photo) return new NextResponse(null, { status: 404 });
     return new NextResponse(new Uint8Array(photo), { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400" } });
+  }
+  if (url.searchParams.get("sim")) {
+    const report = simReport(await readSimState(), await readSimEvents());
+    return new NextResponse(report, { headers: { "Content-Type": "text/plain; charset=utf-8", ...noStore } });
   }
   const scans = await readScans();
   if (url.searchParams.get("csv")) {
