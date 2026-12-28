@@ -3,7 +3,7 @@ import type { WarehouseConn, WarehouseDb } from "./db";
 import { invalid, notFound } from "./errors";
 import { runOperation, type OperationResult } from "./operations";
 import { OWN_PRICING_SCOPE, applyPartnerPricing, listPricingRules, marketForItems, refreshAutoPrices, requireAdmin, setUnitPrice, type PartnerPricingLine } from "./pricing";
-import type { ActorContext } from "./types";
+import { SYSTEM_ACTOR, type ActorContext } from "./types";
 import { readCatalogPrices } from "./sales";
 
 /**
@@ -70,6 +70,24 @@ const RETURNED_AT_SQL = Prisma.sql`
     CASE WHEN u."originType" = 'CUSTOMER_RETURN' THEN u."receivedAt" END
   ) AS "returnedAt"`;
 
+const ACCENTED = "àáâãäåçèéêëìíîïñòóôõöùúûüýÿ";
+const PLAIN = "aaaaaaceeeeiiiinooooouuuuyy";
+
+/**
+ * Pure. The words of a search as they are compared: small letters, no accents, LIKE signs escaped. Théo 28.12 typed
+ * "pokemon" and found almost nothing: the cards are named "Pokémon".
+ */
+export function searchWords(raw: string | null | undefined): string[] {
+  return String(raw ?? "")
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/[àáâãäåçèéêëìíîïñòóôõöùúûüýÿ]/g, (c) => PLAIN[ACCENTED.indexOf(c)]!)
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 8)
+    .map((w) => w.replace(/[\\%_]/g, (c) => `\\${c}`));
+}
+
 export async function listOwnPrices(
   conn: WarehouseConn,
   input: { search?: string | null; only?: "PRICED" | "UNPRICED" | "RETURNED" | null; limit?: number; offset?: number } = {}
@@ -77,10 +95,10 @@ export async function listOwnPrices(
   const limit = Math.min(300, Math.max(1, input.limit ?? 100));
   const offset = Math.max(0, input.offset ?? 0);
   const where: Prisma.Sql[] = [];
-  const term = input.search?.trim();
-  if (term) {
-    const like = `%${term}%`;
-    where.push(Prisma.sql`(i."name" ILIKE ${like} OR i."brand" ILIKE ${like} OR i."styleCode" ILIKE ${like} OR i."gtin" LIKE ${`%${term.replace(/\D/g, "") || "§"}%`})`);
+  const words = searchWords(input.search);
+  if (words.length) {
+    const text = Prisma.sql`translate(lower(concat_ws(' ', i."name", i."brand", i."styleCode", i."sizeLabel", i."gtin")), ${ACCENTED}, ${PLAIN})`;
+    for (const w of words) where.push(Prisma.sql`${text} LIKE ${`%${w}%`}`);
   }
   if (input.only === "PRICED") where.push(Prisma.sql`g."ourPrice" IS NOT NULL`);
   if (input.only === "UNPRICED") where.push(Prisma.sql`g."ourPrice" IS NULL`);
@@ -173,6 +191,39 @@ export async function setOwnItemPrice(
     return { itemId: input.itemId, units: units.length, publicPrice: null };
   });
 }
+
+/**
+ * A price belongs to a pair, so a pair put in stock after its model was priced had none (28.12: 8 Therma-FIT hoods
+ * entered two minutes after the 40 CHF): it sold at the model's price as long as an older one was there, then at the
+ * catalogue price. It takes the price of the other own pairs of its model, when they all have the same one. A pair back
+ * from a customer keeps waiting for a look (« à repricer »).
+ */
+export async function priceNewOwnPairs(db: WarehouseDb): Promise<{ priced: number }> {
+  const rows = await db.$queryRaw<{ unitId: string; price: string; priceId: string }[]>(NEW_OWN_PAIRS_SQL);
+  let priced = 0;
+  for (const r of rows) {
+    const done = await setUnitPrice(
+      db,
+      { opKey: `own-price-arrival:${r.unitId}:${r.priceId}`, unitId: r.unitId, publicPrice: r.price, sellerNet: null, currency: "CHF", note: "Prix du modèle, paire arrivée après" },
+      SYSTEM_ACTOR
+    ).catch(() => null);
+    if (done) priced += 1;
+  }
+  return { priced };
+}
+
+export const NEW_OWN_PAIRS_SQL = Prisma.sql`
+  WITH m AS (
+    SELECT u."itemId", min(v."publicPrice")::text AS "price", min(v."id") AS "priceId"
+    FROM "WarehouseUnit" u JOIN "WarehouseUnitPrice" v ON v."unitId" = u."id" AND v."status" = 'VALIDATED' AND v."currency" = 'CHF' AND v."publicPrice" > 0
+    WHERE u."ownerKind" = 'OWN' AND u."presence" = 'PRESENT'
+    GROUP BY u."itemId" HAVING count(DISTINCT v."publicPrice") = 1)
+  SELECT u."id" AS "unitId", m."price", m."priceId"
+  FROM "WarehouseUnit" u JOIN m ON m."itemId" = u."itemId"
+  WHERE u."ownerKind" = 'OWN' AND u."presence" = 'PRESENT' AND u."originType" IS DISTINCT FROM 'CUSTOMER_RETURN'
+    AND NOT EXISTS (SELECT 1 FROM "WarehouseUnitPrice" v WHERE v."unitId" = u."id" AND v."status" = 'VALIDATED')
+    AND NOT EXISTS (SELECT 1 FROM "WarehouseMovement" x WHERE x."unitId" = u."id" AND x."type" = 'CUSTOMER_RETURN')
+  ORDER BY u."id" LIMIT 500`;
 
 /**
  * The same gestures as a depositor's « Mes prix » for our own pairs: a fixed price, or an automatic rule (stay X CHF
