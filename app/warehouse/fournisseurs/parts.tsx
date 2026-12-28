@@ -8,6 +8,7 @@ import { CURRENCIES, PO_STATUS_LABEL, SUPPLIER_CHANNELS, SUPPLIER_CHANNEL_LABEL,
 import { fmtAge, type Tone } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { Btn, Chip, EmptyState, ErrorNote, Field, Loading, Modal, Notice, Segmented, Tabs, Thumb, Toggle, cx, inputCls } from "../_components/ui";
+import { gtinKey } from "@/lib/supplierOrders/restockSizes";
 import { soFetch } from "./client";
 import { RestockTab, type RestockPick } from "./RestockTab";
 
@@ -289,6 +290,16 @@ export function ToBuyPicker({
   }, [data.data, query, show]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const unitsById = useMemo(() => new Map((data.data?.groups ?? []).flatMap((g) => g.units.map((u) => [u.id, u] as const))), [data.data]);
+  /** Customer pairs picked, by barcode: the restock tab shows them under the same size. */
+  const customers = useMemo(() => {
+    const out = new Map<string, number>();
+    for (const g of data.data?.groups ?? []) {
+      const n = g.units.filter((u) => picked.has(u.id)).length;
+      const key = gtinKey(g.gtin);
+      if (n && key) out.set(key, (out.get(key) ?? 0) + n);
+    }
+    return out;
+  }, [data.data, picked]);
   const restockPicked = useMemo(() => Object.values(picks).filter((p) => p.n > 0), [picks]);
   const restockPieces = restockPicked.reduce((s, x) => s + x.n, 0);
   const asRestock = [...picked].filter((id) => unitsById.get(id) && !unitsById.get(id)?.links).length;
@@ -470,7 +481,7 @@ export function ToBuyPicker({
             </div>
           </>
         ) : (
-          <RestockTab stock={stock} query={query} onlyMany={onlyMany} picks={picks} onPick={setPick} />
+          <RestockTab stock={stock} query={query} onlyMany={onlyMany} picks={picks} customers={customers} onPick={setPick} />
         )}
       </div>
     </Modal>

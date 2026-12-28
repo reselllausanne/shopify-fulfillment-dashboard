@@ -1,5 +1,7 @@
 import { sizeValue } from "./message";
 
+export { modelCode } from "./message";
+
 /**
  * Sizes of a model to restock, from the site and the StockX catalogue (see restockCatalog.ts). Pure and client-safe:
  * the order page merges them with the warehouse stock the same way.
@@ -92,18 +94,4 @@ export function addStockxSizes(sizes: CatalogSize[], rows: StockxRow[]): Catalog
     labels.add(catalogSizeKey(label));
   }
   return out.sort((a, b) => sizeValue(a.sizeLabel) - sizeValue(b.sizeLabel) || a.sizeLabel.localeCompare(b.sizeLabel));
-}
-
-/**
- * Pure: the model's code without the size some warehouse articles carry in it ("ID2064-36-2-3" for EU 36 2/3,
- * "BQ5453-001-23.5" for 23.5), so every size of one model lands in one card.
- */
-export function modelCode(styleCode: string | null | undefined, sizeLabel: string | null | undefined): string | null {
-  const s = squash(styleCode).toUpperCase();
-  if (!s) return null;
-  const size = squash(sizeLabel).toUpperCase().replace(/^(EU|US)\s+/, "");
-  if (!size) return s;
-  const forms = new Set([size, size.replace(/\s+/g, "-").replace(/\//g, "-"), size.replace(/\s+/g, ""), size.replace(/[.,]/g, "-")]);
-  for (const f of forms) if (f && s.length > f.length + 1 && s.endsWith(`-${f}`)) return s.slice(0, -(f.length + 1));
-  return s;
 }
