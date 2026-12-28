@@ -379,7 +379,7 @@ export async function checkQz(): Promise<QzCheck> {
 }
 
 /** Names of label (thermal) printers: Zebra, Brother QL, Dymo, Rollo, Inateck, Xprinter, Munbyn, TSC, … */
-const LABEL_PRINTER_RE = /label|[ée]tiquet|zebra|zdesigner|\bzd\d|\bgk\d|\bgx\d|brother.?ql|\bql[-_ ]?\d|dymo|rollo|inateck|\bpr40\b|xprinter|munbyn|\btsc\b|godex|phomemo|hprt|thermal|4x6|idprt|polono|jadens|nelko|itari/i;
+const LABEL_PRINTER_RE = /label|[ée]tiquet|bixolon|zebra|zdesigner|\bzd\d|\bgk\d|\bgx\d|brother.?ql|\bql[-_ ]?\d|dymo|rollo|inateck|\bpr40\b|xprinter|munbyn|\btsc\b|godex|phomemo|hprt|thermal|4x6|idprt|polono|jadens|nelko|itari/i;
 
 export function looksLikeLabelPrinter(name: string): boolean {
   return LABEL_PRINTER_RE.test(name);
@@ -389,8 +389,24 @@ export function looksLikeLabelPrinter(name: string): boolean {
 export function guessPrinters(printers: string[], defaultPrinter?: string | null): { label: string | null; a4: string | null } {
   const label = printers.find(looksLikeLabelPrinter) ?? null;
   const others = printers.filter((p) => !looksLikeLabelPrinter(p) && !/pdf|fax|onenote|xps|cloud|send to/i.test(p));
-  const a4 = defaultPrinter && others.includes(defaultPrinter) ? defaultPrinter : others[0] ?? null;
+  // The A4 printer of the warehouse is the Canon (owner, 2026-12-28), whatever the computer's default is.
+  const canons = others.filter((p) => /canon/i.test(p));
+  const pool = canons.length ? canons : others;
+  const a4 = defaultPrinter && pool.includes(defaultPrinter) ? defaultPrinter : pool[0] ?? null;
   return { label, a4 };
+}
+
+/** The A4 printer of this computer when nobody chose one (null: QZ closed, or no office printer here). */
+export async function findA4Printer(): Promise<string | null> {
+  const printers = await listQzPrinters();
+  if (!printers.length) return null;
+  let byDefault: string | null = null;
+  try {
+    byDefault = (await window.qz?.printers.getDefault?.()) || null;
+  } catch {
+    byDefault = null;
+  }
+  return guessPrinters(printers, byDefault).a4;
 }
 
 /** This computer prints labels silently on this printer (null: labels open a print window). */
