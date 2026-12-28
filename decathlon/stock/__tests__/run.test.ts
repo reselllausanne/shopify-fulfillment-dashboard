@@ -11,7 +11,7 @@ const LIVE = { WAREHOUSE_DECATHLON_MIRROR: "live", WAREHOUSE_SHIP_LIVE: "1" };
 const SKU = "WHS_194955123456";
 const nike = { gtinKey: "194955123456", gtin: "0194955123456", name: "Nike Air Force 1", brand: "Nike", sizeLabel: "42", qty: 2, priceChf: 97, nextOwner: null };
 
-function world(over: { rows?: any[]; states?: any[]; at?: string | null; online?: LiveOffer[]; found?: [string, string][]; sold?: any[]; refuse?: [string, string][]; write?: any } = {}) {
+function world(over: { rows?: any[]; states?: any[]; at?: string | null; online?: LiveOffer[]; found?: [string, string[]][]; sold?: any[]; refuse?: [string, string][]; write?: any } = {}) {
   const saved: { sql: string; params: any[] }[] = [];
   const q: any = async (sql: string) => {
     if (sql.includes(`"WarehouseChannelStockMeta" WHERE "id" = 'default'`) && sql.startsWith("SELECT to_char")) return [{ at: over.at === undefined ? "2026-12-28T19:58:00Z" : over.at }];
@@ -24,7 +24,7 @@ function world(over: { rows?: any[]; states?: any[]; at?: string | null; online?
   const exec: any = async (sql: string, params: any[]) => void saved.push({ sql, params });
   const api: DecathlonOfferApi = {
     listOffers: vi.fn(async () => over.online ?? []),
-    findProducts: vi.fn(async () => new Map(over.found ?? [["194955123456", "0194955123456"]])),
+    findProducts: vi.fn(async () => new Map(over.found ?? [["194955123456", ["0194955123456"]]])),
     writeOffers: over.write ?? vi.fn(async () => ({ done: true, failed: false, importId: "1", errors: new Map(over.refuse ?? []) })),
   };
   const run = (env: Record<string, string> = LIVE, readBack = false) => runDecathlonStockPass({ q, exec, api, readBack, now: NOW, env });
@@ -87,6 +87,28 @@ describe("one pass", () => {
     expect(r).toMatchObject({ foreignRemoved: 1, written: 1, readBack: true });
     expect((w.api.writeOffers as any).mock.calls[0]).toEqual([[expect.objectContaining({ sku: SKU, qty: 2 })], ["STX_887791072221"]]);
     expect((w.api.writeOffers as any).mock.calls[0][0][0].priceChf).toBeGreaterThan(130);
+  });
+
+  it("moves a pair whose page Decathlon hides to the other page, then settles", async () => {
+    const online = [{ sku: SKU, ean: "0194955123456", qty: 2, price: 143, active: false, inactivity: ["PRODUCT_STATUS_NEW"] }];
+    const w = world({ states: [{ sku: SKU, ean: "0194955123456", productStatus: "KNOWN", stock: 2, price: 143, checkedAt: "2026-12-28 19:55:00" }], online, found: [["194955123456", ["0194955123456", "194955123456"]]] });
+    const r = await w.run(LIVE, true);
+    expect(r).toMatchObject({ offers: 1, pairs: 2, created: 1, written: 2 });
+    expect((w.api.writeOffers as any).mock.calls[0][0]).toMatchObject([{ sku: SKU, qty: 0 }, { sku: "WHS_0194955123456", ean: "194955123456", qty: 2 }]);
+
+    // No other page: the offer waits, is not counted as on sale, and is asked about once a day only.
+    const alone = world({ states: [{ sku: SKU, ean: "0194955123456", productStatus: "HIDDEN", stock: 2, price: 143, checkedAt: "2026-12-28 19:55:00" }], online });
+    const a = await alone.run(LIVE, true);
+    expect(a).toMatchObject({ offers: 0, pairs: 0, excluded: { HIDDEN: { offers: 1, pairs: 2 } }, inactive: [{ sku: SKU, why: "PRODUCT_STATUS_NEW" }] });
+    expect(alone.api.findProducts).not.toHaveBeenCalled();
+  });
+
+  it("an offer at zero does not make its hidden page look open", () => {
+    const states = new Map([[SKU, { sku: SKU, ean: "0194955123456", productStatus: "HIDDEN", stock: 0, price: 143 }]]);
+    applyReadBack(states, [{ sku: SKU, ean: "0194955123456", qty: 0, price: 143, active: false, inactivity: ["ZERO_QUANTITY"] }]);
+    expect(states.get(SKU)?.productStatus).toBe("HIDDEN");
+    applyReadBack(states, [{ sku: SKU, ean: "0194955123456", qty: 1, price: 143, active: true, inactivity: [] }]);
+    expect(states.get(SKU)?.productStatus).toBe("KNOWN");
   });
 
   it("remembers neither a refused offer nor an unfinished import", async () => {

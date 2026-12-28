@@ -21,7 +21,11 @@ export type StockRow = {
   nextOwner: string | null;
 };
 
-/** What we last knew of an offer: from the last accepted push, corrected by the read-back of the live offers. */
+/**
+ * What we last knew of an offer: from the last accepted push, corrected by the read-back of the live offers.
+ * productStatus: KNOWN = its product page sells; HIDDEN = Decathlon has the page but does not show it (not validated
+ * yet, or refused); UNKNOWN = no page for this barcode.
+ */
 export type OfferState = { sku: string; ean: string | null; productStatus: string | null; stock: number | null; price: number | null };
 
 export const EXCLUSIONS = {
@@ -31,16 +35,46 @@ export const EXCLUSIONS = {
   NO_PRICE: "pas de prix fixé à l'entrepôt",
   OVER_CAP: "prix au-dessus du plafond de 400 CHF",
   NOT_IN_CATALOGUE: "fiche absente du catalogue Decathlon",
+  HIDDEN: "fiche pas validée ou refusée par Decathlon : l'offre est prête, elle s'affichera si la fiche est validée",
 } as const;
 export type Exclusion = keyof typeof EXCLUSIONS;
 
-export type Target = { sku: string; gtinKey: string; ean: string; name: string; sizeLabel: string | null; owner: string | null; qty: number; priceChf: number; payoutChf: number; warehousePriceChf: number };
+export type Target = { sku: string; gtinKey: string; ean: string; visible: boolean; name: string; sizeLabel: string | null; owner: string | null; qty: number; priceChf: number; payoutChf: number; warehousePriceChf: number };
 export type Excluded = { gtinKey: string; name: string; sizeLabel: string | null; qty: number; reason: Exclusion };
 
 export const decathlonSku = (key: string): string => {
   const k = gtinKey(key);
   return `${DECATHLON_SKU_PREFIX}${k.padStart(k.length > 12 ? 13 : 12, "0")}`;
 };
+
+/**
+ * The offer codes a barcode may use. Decathlon often has two product pages for one barcode (12 and 13 digits), and
+ * Mirakl ties an offer code to one page for ever, even after a deletion: the second page needs its own code.
+ */
+export function skuForms(key: string): string[] {
+  const k = gtinKey(key);
+  return [...new Set([decathlonSku(k), `${DECATHLON_SKU_PREFIX}${k.padStart(13, "0")}`])];
+}
+
+/** The offer to use for a barcode: the page that sells now, else one that may, else a hidden one waiting for Decathlon. */
+export function pageOf(states: Map<string, OfferState>, key: string): OfferState | null {
+  const pages = skuForms(key).flatMap((sku) => states.get(sku) ?? []).filter((s) => s.ean && (s.productStatus === "KNOWN" || s.productStatus === "HIDDEN"));
+  const sells = pages.filter((s) => s.productStatus === "KNOWN");
+  return sells.find((s) => (s.stock ?? 0) > 0) ?? sells[0] ?? pages[0] ?? null;
+}
+
+/** New pages found for a barcode, each given a free offer code; a code already tied to a page keeps it. */
+export function assignPages(states: Map<string, OfferState>, key: string, eans: string[]): OfferState[] {
+  const forms = skuForms(key);
+  const known = forms.flatMap((sku) => states.get(sku) ?? []);
+  // A page that had disappeared and is back.
+  const back = known.filter((s) => s.ean && s.productStatus === "UNKNOWN" && eans.includes(s.ean)).map((s) => ({ ...s, productStatus: "KNOWN" }));
+  const taken = new Set(known.flatMap((s) => s.ean ?? []));
+  const free = forms.filter((sku) => !states.get(sku)?.ean);
+  const added = [...back, ...eans.filter((ean) => !taken.has(ean)).slice(0, free.length).map((ean, i): OfferState => ({ sku: free[i], ean, productStatus: "KNOWN", stock: null, price: null }))];
+  for (const s of added) states.set(s.sku, s);
+  return added;
+}
 
 /** Spellings Decathlon's catalogue may hold for a barcode, the 13-digit EAN first. */
 export function eanForms(key: string): string[] {
@@ -113,14 +147,15 @@ export function planDecathlonOffers(input: {
       out(price.reason);
       continue;
     }
-    const sku = decathlonSku(row.gtinKey);
-    const state = input.states.get(sku);
-    if (state?.productStatus !== "KNOWN" || !state.ean) {
+    const page = pageOf(input.states, row.gtinKey);
+    if (!page) {
       out("NOT_IN_CATALOGUE");
       continue;
     }
+    // Offered all the same: it shows by itself the day Decathlon validates the page.
+    if (page.productStatus === "HIDDEN") out("HIDDEN");
     const qty = Math.max(0, row.qty - (input.soldNotCounted?.get(row.gtinKey) ?? 0));
-    targets.push({ sku, gtinKey: row.gtinKey, ean: state.ean, name: row.name, sizeLabel: row.sizeLabel, owner: row.nextOwner, qty, priceChf: price.priceChf, payoutChf: price.payoutChf, warehousePriceChf: row.priceChf! });
+    targets.push({ sku: page.sku, gtinKey: row.gtinKey, ean: page.ean!, visible: page.productStatus === "KNOWN", name: row.name, sizeLabel: row.sizeLabel, owner: row.nextOwner, qty, priceChf: price.priceChf, payoutChf: price.payoutChf, warehousePriceChf: row.priceChf! });
   }
   return { targets, excluded };
 }

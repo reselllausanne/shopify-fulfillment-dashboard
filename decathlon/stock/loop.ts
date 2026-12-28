@@ -49,7 +49,9 @@ export function startDecathlonLoop(): void {
       const readBack = Date.now() - readBackAt > DECATHLON_TRUTH_MS;
       const r = await runDecathlonStockPass({ q, exec, api, readBack });
       if (readBack && !r.error && r.readBack) readBackAt = Date.now();
-      const line = { mode: r.mode, orders: orders.fetched, offers: r.offers, pairs: r.pairs, written: r.written, refused: r.refused.length, foreignRemoved: r.foreignRemoved, inactive: r.inactive.length };
+      // New offers: read back at the next pass, a hidden page is then replaced by the other page of the barcode.
+      if (r.created > 0) readBackAt = 0;
+      const line = { mode: r.mode, orders: orders.fetched, offers: r.offers, pairs: r.pairs, written: r.written, created: r.created, refused: r.refused.length, foreignRemoved: r.foreignRemoved, inactive: r.inactive.length };
       if (r.error || r.skipped) console.error("[decathlon] stock pass", { ...line, problem: r.error ?? r.skipped });
       else console.info("[decathlon] stock pass", line);
     } catch (err) {
