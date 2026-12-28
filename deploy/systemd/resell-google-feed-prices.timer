@@ -1,0 +1,10 @@
+[Unit]
+Description=French Google prices every 2 hours
+
+[Timer]
+OnCalendar=*-*-* 00/2:35:00
+Persistent=true
+Unit=resell-google-feed-prices.service
+
+[Install]
+WantedBy=timers.target
