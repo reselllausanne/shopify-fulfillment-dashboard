@@ -278,9 +278,11 @@ export function prebuySkipGmailFromEnv(
 }
 
 export async function searchGmailPurchaseHits(
-  line: PrebuyDedupeInput
+  line: PrebuyDedupeInput,
+  /** The GOAT buyer reads the mails even when the StockX buyer skips them: nothing else knows what a person bought on GOAT. */
+  opts: { always?: boolean } = {}
 ): Promise<PrebuyGmailHit[]> {
-  if (prebuySkipGmailFromEnv()) {
+  if (!opts.always && prebuySkipGmailFromEnv()) {
     console.warn(
       "[PREBUY] STOCKX_PREBUY_SKIP_GMAIL set — skipping Gmail IMAP (StockX API dedupe only)"
     );

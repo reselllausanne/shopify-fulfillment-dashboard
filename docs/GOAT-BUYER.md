@@ -6,22 +6,23 @@ marks, `buyerDeps.ts` our database), CLI: `scripts/goat-buyer.ts`, run in the op
 
 ## What it buys
 
-A pair on « À acheter » (nobody bought it, our shelves do not hold it), sold at a GOAT price, ordered less than 72 h ago,
-not express, not a purchase already cancelled once, not delivered abroad, one pair on the shop line. Every 10 minutes from
+A pair on « À acheter » (nobody bought it, our shelves do not hold it), sold at a GOAT price, not express, not a purchase already cancelled once, not delivered abroad, one pair on the shop line. A shop
+order: less than 72 h old. A Galaxus order: as long as Galaxus keeps it open. Every 10 minutes from
 08:00 to 22:00 in Zurich, 3 pairs at most per pass.
 
 ## What GOAT's order must say before it is paid (`draftProblem`)
 
 Same product, same size, new, good box, delivered to the warehouse (`GOAT_ADDRESS_ID`), at most **500 CHF** for the pair and
 **1,000 CHF** in the day (Théo, 2026-12-28), and no loss once the channel's fees are out. Cost = GOAT's own total × the
-dollar of the day × 1.081 + 20 CHF.
+dollar of the day × 1.081 + 20 CHF, + 2 % of exchange fee on the card (`GOAT_CARD_FX`).
 
 ## Never twice
 
 1. The claim file (`.data/goat-buyer/claims/`) is written, **then** the StockX buyer's attempts are read. The StockX buyer
    writes its attempt, **then** reads the claim (`takenByGoat`). The two can never both go on.
 2. Everything that says « already bought » is read: ledger, order book, StockX links, purchase mails. Read again just
-   before the click. The mail check blocks when the mailbox does not answer.
+   before the click. The mail check runs even with
+   `STOCKX_PREBUY_SKIP_GMAIL=1` and blocks when the mailbox does not answer.
 3. « paying » is on disk before the click. After a crash it becomes « unknown ».
 4. Every request that writes to GOAT is stopped unless listed (`mayWrite`). The payment has its own door (`payGate`): this
    order, this total, once; a second time only with the bank's proof.
@@ -33,7 +34,7 @@ dollar of the day × 1.081 + 20 CHF.
 | --- | --- |
 | accepted | written in the order book (GOAT + order number), StockX line held, phone |
 | bank confirmation asked (3-D Secure) | phone; 5 minutes to confirm in the card's app |
-| refused, or nothing left the page (robot check) | nothing paid; StockX may have the pair; phone with the link; again after 12 h |
+| refused, or nothing left the page (robot check) | nothing paid; StockX may have the pair; phone with the link, once a week per pair, never for a pair at a loss; tried again after 12 h |
 | anything else | « unknown », see 5 |
 
 A robot check is never worked around: a person buys the pair. A purchase cancelled by GOAT frees the pair for StockX at the
