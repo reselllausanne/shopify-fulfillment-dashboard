@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getStaffRoleFromRequest } from "@/app/lib/staffAuth";
-import { completeScan, quickItem } from "@/lib/aubonne/photoScan";
+import { completeScan, isKnownStyle, quickItem } from "@/lib/aubonne/photoScan";
 import { readShopTags } from "@/lib/aubonne/readTags";
 import { appendScan, readPhoto, readScans, savePhoto, scansCsv, type ScanEntry } from "@/lib/aubonne/scanLog";
 import type { ShopTag } from "@/lib/aubonne/tagText";
@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
     const entry: ScanEntry = { id: await savePhoto(photo), at: new Date().toISOString(), items: [], error: null };
     let tags: ShopTag[] = [];
     try {
-      tags = await readShopTags(photo);
+      tags = await readShopTags(photo, isKnownStyle);
       entry.items = await Promise.all(tags.map(quickItem));
     } catch (err) {
       entry.error = err instanceof Error ? err.message : String(err);
