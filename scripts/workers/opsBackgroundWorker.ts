@@ -20,6 +20,8 @@ import { startSavGorgiasLoop } from "@/lib/sav/gorgiasSyncLoop";
 import { startUnbuyableRefundLoop } from "@/lib/unbuyableRefund/loop";
 import { startElsewhereFillLoop } from "@/lib/orderbook/elsewhereFill";
 import { startBuyerAliveWatchLoop } from "@/lib/stockxBuyer/aliveWatch";
+import { startPriceGuardLoop } from "@/lib/priceGuard/watch";
+import { startTroubleWatchLoop } from "@/lib/stockxBuyer/troubleWatch";
 import { startGoatOrderAlertLoop } from "@/lib/orderbook/goatOrderAlert";
 import { startExchangeLoop } from "@/lib/sav/exchangeLoop";
 import { startSavWeeklyLoop } from "@/lib/sav/weekly";
@@ -86,6 +88,10 @@ async function run() {
   startAlertsLoop();
   // On unless STOCKX_BUYER_ALIVE_WATCH=0: the phone rings when the StockX buyer is off or silent and nobody asked for it.
   startBuyerAliveWatchLoop();
+  // On unless SALE_TROUBLE_WATCH=0: a sold pair the buyer will not buy (too expensive, no seller, never tried) rings the phone, once.
+  startTroubleWatchLoop();
+  // On unless PRICE_GUARD=0: the price stream is alive, and a random sample of what we sell is above today's purchase price.
+  startPriceGuardLoop();
   // Off unless LOST_PARCEL_SCAN=1: shipped parcels silent at La Poste for 3 business days → SAV task.
   startLostParcelLoop();
   // On when the Swiss Post tracking credentials exist: parcels we sent, followed until delivered or back to us

@@ -169,6 +169,20 @@ export function isClassicUltraMini(line: NeverBuyLine): boolean {
 }
 
 /**
+ * UGG made with another brand or a designer: never our stock, bought on StockX like any pair (user 2026-12-29:
+ * « la ugg palace aussi on buy, c'était que certaines ugg qui étaient lock »). A Palace mini, style 1172071, had
+ * stayed unbought since the order because its name says « Mini ».
+ */
+const UGG_COLLAB_RE =
+  /\b(palace|madhappy|telfar|reese\s+cooper|sacai|jeremy\s+scott|bape|bathing\s+ape|stampd|gallery\s+dept|post\s+malone|white\s+mountaineering|molly\s+goddard|feng\s+chen\s+wang|collina\s+strada|eckhaus\s+latta|opening\s+ceremony|asos|y\/?project|kith|supreme|stussy|end\.?\s+clothing|atmos)\b/i;
+
+export function isUggCollab(line: NeverBuyLine): boolean {
+  const blob = [line.title, line.sku, line.mpn].map((v) => String(v ?? "")).join(" ");
+  if (/(?:^|[^0-9])1172071(?:[^0-9]|$)/.test(blob)) return true;
+  return /\bugg\b/i.test(blob) && UGG_COLLAB_RE.test(blob);
+}
+
+/**
  * UGG stock we manage ourselves (user 2026-12-11): every Lowmel (all colors, all sizes), every UGG
  * Mini boot (Classic Mini II, Ultra Mini, Mini Dipper…) and every Platform.
  * Supersedes the narrower Lowmel Sand 38-40 and Ultra-Mini-not-Platform rules.
@@ -231,7 +245,7 @@ export function isNeverBuyStockx(line: NeverBuyLine, opts: NeverBuyOptions = {})
     .join(" ")
     .toUpperCase();
   if (isFlashMcQueenCrocs(line)) return { blocked: true, label: "flash_mcqueen_crocs" };
-  if (!opts.directDelivery) {
+  if (!opts.directDelivery && !isUggCollab(line)) {
     if (isClassicUltraMini(line)) return { blocked: true, label: "classic_ultra_mini" };
     if (isUggStockManaged(line)) return { blocked: true, label: "ugg_stock_managed" };
     if (isLowmelSand38or39(line)) return { blocked: true, label: "lowmel_sand_38_39" };

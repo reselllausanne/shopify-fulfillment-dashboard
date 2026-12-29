@@ -66,29 +66,87 @@ async function remember(file: string, key: string): Promise<void> {
   await fs.writeFile(file, JSON.stringify({ sent }), "utf8").catch(() => undefined);
 }
 
-/** Push one ntfy message. No-op when NTFY_TOPIC is unset. Never throws. */
-export async function notifyNtfy(input: NtfyMessage, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+const PRIORITY_NUMBER: Record<NtfyPriority, number> = { min: 1, low: 2, default: 3, high: 4, urgent: 5 };
+/** ntfy turns a longer message into an attached file. */
+const MAX_BYTES = 3_800;
+
+function clipBytes(text: string, max: number): string {
+  if (Buffer.byteLength(text, "utf8") <= max) return text;
+  let out = text.slice(0, max);
+  while (Buffer.byteLength(out, "utf8") > max - 3) out = out.slice(0, -16);
+  return `${out.trimEnd()}…`;
+}
+
+/** What ntfy receives, as JSON: title and message in UTF-8 (a title sent as a header breaks on « ’ » or « — »). */
+export function ntfyBody(topic: string, m: NtfyMessage): Record<string, unknown> {
+  return {
+    topic,
+    title: m.title.slice(0, 200),
+    message: clipBytes(m.message, MAX_BYTES),
+    priority: PRIORITY_NUMBER[m.priority ?? "default"],
+    ...(m.tags?.length ? { tags: m.tags } : {}),
+    ...(m.click ? { click: m.click } : {}),
+  };
+}
+
+export type NtfyDeps = {
+  /** Second road for an important message ntfy refused. Returns true when it left. */
+  mail: (subject: string, text: string) => Promise<boolean>;
+  wait: (ms: number) => Promise<void>;
+};
+
+const liveDeps: NtfyDeps = {
+  mail: async (subject, text) => (await import("@/lib/stockxAuthAlert")).sendStockxEmail(subject, text),
+  wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+};
+
+async function push(cfg: NtfyConfig, body: string, wait: NtfyDeps["wait"]): Promise<{ ok: boolean; why: string }> {
+  let why = "";
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
+      const res = await fetch(`${cfg.server}/`, { method: "POST", headers, body, signal: AbortSignal.timeout(10_000) });
+      if (res.ok) return { ok: true, why: "" };
+      why = `HTTP ${res.status} ${(await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 160)}`.trim();
+      // A refusal (quota used up, bad request) does not change within seconds.
+      if (res.status < 500) return { ok: false, why };
+    } catch (err) {
+      why = String((err as Error)?.message ?? err).slice(0, 160);
+    }
+    if (attempt < 3) await wait(attempt * 1_500);
+  }
+  return { ok: false, why };
+}
+
+/**
+ * Send one message to the phone. No-op when NTFY_TOPIC is unset. Never throws. Returns true when it left.
+ *
+ * ntfy.sh gives 250 messages a day per sender address. From 2026-12-21 to 12-28 the Vinted monitor, on the same
+ * server, used them all in 90 minutes every evening: every other alert of the day (sold pairs on the Aubonne shelf,
+ * orders not bought, morning report) was refused with a 429 and nothing said so. Hence: a refusal is always logged,
+ * and a « high » or « urgent » message that the phone did not get leaves by mail, once per dedupe key.
+ */
+export async function notifyNtfy(input: NtfyMessage, env: NodeJS.ProcessEnv = process.env, deps: NtfyDeps = liveDeps): Promise<boolean> {
   try {
     const cfg = ntfyConfig(env);
     if (!cfg) return false;
     const ttl = input.dedupeTtlMs ?? NTFY_DEDUPE_TTL_MS;
     if (input.dedupeKey && (await alreadySent(cfg.dedupeFile, input.dedupeKey, ttl))) return false;
-    const headers: Record<string, string> = {
-      Title: input.title.slice(0, 200),
-      Priority: input.priority ?? "default",
-    };
-    if (input.tags?.length) headers.Tags = input.tags.join(",");
-    if (input.click) headers.Click = input.click;
-    if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
-    const res = await fetch(`${cfg.server}/${encodeURIComponent(cfg.topic)}`, {
-      method: "POST",
-      headers,
-      body: input.message.slice(0, 3500),
-    });
-    if (!res.ok) return false;
+    const sent = await push(cfg, JSON.stringify(ntfyBody(cfg.topic, input)), deps.wait);
+    if (!sent.ok) {
+      console.error(`[ntfy] refused « ${input.title.slice(0, 80)} »: ${sent.why}`);
+      if (input.priority !== "high" && input.priority !== "urgent") return false;
+      const mailKey = `mail:${input.dedupeKey ?? `${input.title}|${input.message.slice(0, 120)}`}`;
+      if (await alreadySent(cfg.dedupeFile, mailKey, Math.max(ttl, NTFY_DEDUPE_TTL_MS))) return false;
+      const mailed = await deps.mail(`Alerte : ${input.title}`, [input.message, input.click ?? "", "(Envoyée par mail : le téléphone n'a pas pu la recevoir.)"].filter(Boolean).join("\n\n")).catch(() => false);
+      if (!mailed) return false;
+      await remember(cfg.dedupeFile, mailKey);
+    }
     if (input.dedupeKey) await remember(cfg.dedupeFile, input.dedupeKey);
     return true;
-  } catch {
+  } catch (err) {
+    console.error(`[ntfy] failed « ${input.title?.slice(0, 80)} »: ${String((err as Error)?.message ?? err).slice(0, 160)}`);
     return false;
   }
 }

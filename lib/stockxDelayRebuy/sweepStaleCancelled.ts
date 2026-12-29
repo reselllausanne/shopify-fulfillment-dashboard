@@ -8,6 +8,7 @@ import {
 } from "@/lib/stockxDelayRebuy/flags";
 import { sendCustomerDelayMail } from "@/lib/stockxDelayRebuy/sendCustomer";
 import { stockxStatusTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 import { rebuyWindowAllows } from "@/lib/stockxBuyer/rebuyWindow";
 
 /**
@@ -83,11 +84,10 @@ async function liveState(shopifyOrderId: string): Promise<LiveShopifyState | nul
 export async function ntfy(title: string, body: string, urgent = false): Promise<void> {
   const topic = process.env.SAV_NTFY_TOPIC;
   if (!topic) return;
-  await fetch(`${process.env.SAV_NTFY_URL || "https://ntfy.sh"}/${topic}`, {
-    method: "POST",
-    headers: { Title: title, Priority: urgent ? "high" : "default", Tags: urgent ? "rotating_light" : "clipboard" },
-    body: body.slice(0, 3500),
-  }).catch(() => {});
+  await notifyNtfy(
+    { title, message: body, priority: urgent ? "high" : "default", tags: [urgent ? "rotating_light" : "clipboard"] },
+    { ...process.env, NTFY_TOPIC: topic, NTFY_SERVER: process.env.SAV_NTFY_URL || "https://ntfy.sh" }
+  );
 }
 
 async function once(alertType: string, refKey: string, data: { orderRef?: string; detail?: string }) {
