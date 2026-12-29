@@ -51,6 +51,17 @@ export function isBeanieHat(line: NeverBuyLine): boolean {
   return BEANIE_HAT_RE.test(hay);
 }
 
+/**
+ * PlayStation controllers are sourced elsewhere, never auto-bought on StockX (user 2026-12-28).
+ * DualSense / DualShock only: the Kubii N64 USB pad stays on its own rule.
+ */
+const PS_CONTROLLER_RE = /\b(dualsense|dualshock)\b/i;
+
+export function isPsController(line: NeverBuyLine): boolean {
+  const hay = `${line.title ?? ""} ${line.sku ?? ""}`;
+  return PS_CONTROLLER_RE.test(hay);
+}
+
 export const NEVER_BUY_STOCKX_REASON = "never_buy_stockx";
 
 /**
@@ -252,6 +263,7 @@ export function isNeverBuyStockx(line: NeverBuyLine, opts: NeverBuyOptions = {})
   }
   if (isUnderwearOrSocks(line)) return { blocked: true, label: "underwear_socks" };
   if (isBeanieHat(line)) return { blocked: true, label: "beanie_hat" };
+  if (isPsController(line)) return { blocked: true, label: "ps_controller" };
   if (!hay) return { blocked: false };
   for (const e of NEVER_BUY_STOCKX) {
     if (hay.includes(e.token.toUpperCase())) return { blocked: true, label: e.label };
