@@ -25,7 +25,7 @@ describe("classifySlugMissingOutcome", () => {
   });
 
   it("sneakers without slug stay needs_human", () => {
-    expect(classifySlugMissingOutcome({ title: "Nike Dunk Low Panda" })).toBe("needs_human");
+    expect(classifySlugMissingOutcome({ title: "Nike Air Force 1 Low Panda" })).toBe("needs_human");
     expect(classifySlugMissingOutcome({ title: "Adidas Handball Spezial Fox Brown" })).toBe(
       "needs_human"
     );

@@ -117,6 +117,28 @@ describe("NEVER_BUY_STOCKX", () => {
   });
 });
 
+describe("Dunk Low Khaki Leopard IM6687-262 (user 2026-12-28)", () => {
+  it("blocks the style, the Galaxus color title, and the size 39 GTIN", () => {
+    const lines = [
+      { title: "Nike Dunk Low Retro Khaki Team Red Pearl White (Women's) (39)", gtin: "198486346405" },
+      { title: "Nike Dunk Low Retro (39)", gtin: "198486346405", sku: "STX_198486346405" },
+      { title: "Nike Dunk Low Khaki Leopard", sku: "IM6687-262" },
+      { title: "Nike Dunk Low Retro (38)", gtin: "198486349536" },
+    ];
+    for (const line of lines) {
+      expect(isNeverBuyStockx(line).label, line.title).toBe("nike_dunk_khaki_leopard_im6687");
+      expect(isNeverBuyStockx(line, { directDelivery: true }).label, line.title).toBe("nike_dunk_khaki_leopard_im6687");
+    }
+  });
+
+  it("leaves other Dunks buyable", () => {
+    expect(isNeverBuyStockx({ title: "Nike Dunk Low Retro (39)" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "Nike SB Dunk Low The Wizard of Oz Poppy Field (37.5)" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "Nike Dunk High I Got Next (44)" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "Nike Dunk Low Retro QS (48.5)" }).blocked).toBe(false);
+  });
+});
+
 describe("beanies / toques (user 2026-12-15)", () => {
   it("blocks beanie, toque, bonnet, mütze, watch cap", () => {
     for (const title of [
@@ -176,7 +198,7 @@ describe("runtime never-buy file", () => {
     const prev = process.env.STOCKX_NEVER_BUY_FILE;
     process.env.STOCKX_NEVER_BUY_FILE = file;
     try {
-      const line = { title: "Nike Dunk Low Panda", sku: "DD1391-100-42" };
+      const line = { title: "Nike Air Force 1 Low Panda", sku: "DD1391-100-42" };
       expect(isNeverBuyStockx(line).blocked).toBe(false); // no file yet
       fs.writeFileSync(file, JSON.stringify([{ token: "DD1391-100", label: "panda_stock" }]));
       expect(isNeverBuyStockx(line)).toEqual({ blocked: true, label: "panda_stock" });
