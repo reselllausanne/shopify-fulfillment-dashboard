@@ -78,7 +78,7 @@ const DEFAULT_STALE_HOURS = 24;
  * Fear of God *Essentials*: only the SKUs we stock (fixed-price registry); every other Essentials item is bought.
  * Extendable via STOCKX_AUTOBUY_EXCLUDE_KEYWORDS (comma-separated, case-insensitive substring).
  * BAPE is bought on StockX except the owned fixed-price stock (see nonStockxBuyable).
- * Crocs are not in this list. Only Flash / Lightning McQueen clogs are never-buy.
+ * Crocs are not in this list: the sizes we hold are stopped one by one (lib/stockxBuyer/ownedStock.ts).
  */
 const BASE_EXCLUDE_KEYWORDS = ["essentials"] as const;
 

@@ -52,13 +52,8 @@ describe("classifySlugMissingOutcome", () => {
     expect(isClearlyNotStockxBuyable({ title: "Some Tee", productId: "15356478325122" }).notBuyable).toBe(true);
   });
 
-  it("blocks only Flash / Lightning McQueen clogs, not other Crocs or Alexander McQueen", () => {
-    expect(isClearlyNotStockxBuyable({ title: "Crocs Lightning McQueen (42, 43)" }).label).toBe(
-      "flash_mcqueen_crocs"
-    );
-    expect(
-      isClearlyNotStockxBuyable({ title: "Crocs Classic Clog", gtin: "191448430952" }).notBuyable
-    ).toBe(true);
+  it("blocks no Crocs as a model, nor Alexander McQueen", () => {
+    expect(isClearlyNotStockxBuyable({ title: "Crocs Lightning McQueen (45, 46)", gtin: "191448538818" }).notBuyable).toBe(false);
     expect(
       isClearlyNotStockxBuyable({ title: "Crocs Classic Clog South Park The Boys (38)" }).notBuyable
     ).toBe(false);
