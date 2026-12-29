@@ -53,7 +53,8 @@ describe("classifySlugMissingOutcome", () => {
   });
 
   it("blocks no Crocs as a model, nor Alexander McQueen", () => {
-    expect(isClearlyNotStockxBuyable({ title: "Crocs Lightning McQueen (45, 46)", gtin: "191448538818" }).notBuyable).toBe(false);
+    expect(isClearlyNotStockxBuyable({ title: "Crocs Classic Clog Lightning McQueen (45, 46)", gtin: "191448538818" }).notBuyable).toBe(false);
+    expect(isClearlyNotStockxBuyable({ title: "Crocs Lightning McQueen (46, 47)", gtin: "191448538825" }).notBuyable).toBe(false);
     expect(
       isClearlyNotStockxBuyable({ title: "Crocs Classic Clog South Park The Boys (38)" }).notBuyable
     ).toBe(false);

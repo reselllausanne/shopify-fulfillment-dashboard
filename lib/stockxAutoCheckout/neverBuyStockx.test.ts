@@ -83,7 +83,6 @@ describe("NEVER_BUY_STOCKX", () => {
     // Non-UGG rules still apply on direct delivery.
     expect(isNeverBuyStockx({ title: "Arc'teryx Bird Head Toque (One size)" }, { directDelivery: true }).blocked).toBe(true);
     expect(isNeverBuyStockx({ title: "SAXX Boxer Vibe Xtra Soft" }, { directDelivery: true }).blocked).toBe(true);
-    expect(isNeverBuyStockx({ gtin: "191448538825" }, { directDelivery: true }).blocked).toBe(true);
   });
 
   it("UGG collaborations are bought, also when the name says Mini or Platform (2026-12-29)", () => {
