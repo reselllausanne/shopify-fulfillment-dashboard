@@ -151,7 +151,7 @@ describe("evaluatePrecheck", () => {
     expect(r.detail).toContain("no usable price");
   });
 
-  it("does not keyword-exclude Crocs. Flash McQueen is a never-buy, other Crocs are not", () => {
+  it("does not keyword-exclude Crocs", () => {
     expect(isStockxAutoBuyExcluded({ title: "Fear of God Essentials Fleece Hoodie", sku: "192HO246258F-M" }).excluded).toBe(
       true
     );

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isNeverBuyStockx, NEVER_BUY_STOCKX } from "@/lib/stockxAutoCheckout/neverBuyStockx";
+import { ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
 import { classifySlugMissingOutcome, isClearlyNotStockxBuyable } from "@/lib/stockxAutoCheckout/nonStockxBuyable";
 
 const TITLE = "Nike Varsity Elite Backpack White/Black/Metallic Silver (32 l)";
@@ -30,22 +31,16 @@ describe("NEVER_BUY_STOCKX", () => {
     expect(isNeverBuyStockx({}).blocked).toBe(false);
   });
 
-  it("McQueen Crocs: only our Flash stock (GTIN / 205759-610), Dinoco 213582-90H is bought", () => {
-    expect(isNeverBuyStockx({ title: "Crocs Lightning McQueen", sku: "205759-610-42-43" }).blocked).toBe(true);
-    expect(
-      isNeverBuyStockx({ title: "Crocs Crocband Clog Cars Lightning McQueen Dinoco", sku: "213582-90H-36-37", gtin: "198445511455" }).blocked
-    ).toBe(false);
-    expect(isNeverBuyStockx({ title: "Crocs Crocband Clog Cars Lightning McQueen Dinoco", sku: "213582-90H-43-44" }).blocked).toBe(false);
-  });
-
-  it("blocks Flash McQueen Crocs by GTIN or title, not other Crocs or Alexander McQueen", () => {
-    expect(isNeverBuyStockx({ gtin: "191448538825" }).label).toBe("flash_mcqueen_crocs");
-    expect(isNeverBuyStockx({ title: "Crocs Lightning McQueen (46, 47)" }).blocked).toBe(true);
-    expect(isNeverBuyStockx({ title: "Crocs Classic Clog Black" }).blocked).toBe(false);
-    expect(isNeverBuyStockx({ title: "Crocs Classic Lined Clog NFL Minnesota Vikings" }).blocked).toBe(
-      false
-    );
-    expect(isNeverBuyStockx({ title: "Alexander McQueen Oversized White Black" }).blocked).toBe(false);
+  it("Crocs Lightning McQueen: never blocked as a model, only the sizes on our shelves are (218347845: 45-46 sold, never bought)", () => {
+    for (const line of [
+      { title: "Crocs Lightning McQueen (46, 47)", gtin: "191448538825" },
+      { title: "Crocs Classic Clog Lightning McQueen", sku: "205759-610-45-46", gtin: "191448538818" },
+      { title: "Crocs Crocband Clog Cars Lightning McQueen Dinoco", sku: "213582-90H-36-37", gtin: "198445511455" },
+      { title: "Alexander McQueen Oversized White Black" },
+    ]) expect(isNeverBuyStockx(line).blocked).toBe(false);
+    const shelves = { gtins: new Set(["191448430952"]), skus: new Set<string>() };
+    expect(ownedStockBlocks(shelves, { gtin: "0191448430952", sku: null })).toBe(true);
+    expect(ownedStockBlocks(shelves, { gtin: "191448538818", sku: "205759-610-45-46" })).toBe(false);
   });
 
   it("blocks Lowmel Sand 38, 39 and 40 by GTIN (even without a title)", () => {
@@ -88,7 +83,6 @@ describe("NEVER_BUY_STOCKX", () => {
     // Non-UGG rules still apply on direct delivery.
     expect(isNeverBuyStockx({ title: "Arc'teryx Bird Head Toque (One size)" }, { directDelivery: true }).blocked).toBe(true);
     expect(isNeverBuyStockx({ title: "SAXX Boxer Vibe Xtra Soft" }, { directDelivery: true }).blocked).toBe(true);
-    expect(isNeverBuyStockx({ gtin: "191448538825" }, { directDelivery: true }).blocked).toBe(true);
   });
 
   it("UGG collaborations are bought, also when the name says Mini or Platform (2026-12-29)", () => {

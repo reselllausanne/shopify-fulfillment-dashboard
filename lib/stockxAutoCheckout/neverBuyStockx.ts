@@ -8,6 +8,10 @@ import path from "node:path";
  * Match is a case-insensitive substring on title, sku, mpn, gtin, supplierPid,
  * providerKey. Keep entries specific (MPN / GTIN / STX_ sku), never a brand word.
  *
+ * An article we hold in some sizes does not belong here: ownedStock.ts already stops each size on our shelves. The Crocs
+ * Lightning McQueen (205759-610) were listed whole: 45-46 and 46-47, which we do not have, went on being sold and were
+ * never bought (Galaxus 218347845, 12 pairs; 29.12.2026).
+ *
  * 2026-11-26: Nike Varsity Elite Backpack White/Black/Metallic Silver (32 L),
  * HM9965-010. Warehouse stock exists; the auto buyer bought bags on StockX anyway.
  */
@@ -110,11 +114,6 @@ export function runtimeNeverBuyEntries(env: NodeJS.ProcessEnv = process.env): Ar
   return entries;
 }
 
-/** Vintage Flash / Lightning McQueen clogs. Local stock, sold at 77 CHF. Never StockX. */
-export const FLASH_MCQUEEN_CROCS_GTINS = ["191448538825", "191448430907", "191448430952"] as const;
-
-const FLASH_MCQUEEN_GTIN_SET = new Set<string>(FLASH_MCQUEEN_CROCS_GTINS);
-
 /**
  * UGG Lowmel colorway Sand, sizes 38, 39 and 40
  * (women's 1144032-SAN 38/39/40, kids 1152410K-SAN 38).
@@ -200,27 +199,6 @@ function gtinDigits(raw: string | null | undefined): string {
   return String(raw ?? "").replace(/\D/g, "").replace(/^0+/, "");
 }
 
-/** Our Flash McQueen stock: style 205759-610 (36-37, 42-43, 46-47). */
-const FLASH_MCQUEEN_STYLE = /(?:^|[^0-9])205759-610(?:[^0-9]|$)/;
-
-/**
- * Only the Flash McQueen clogs we stock (GTIN or style 205759-610). Other McQueen Crocs
- * (Crocband Cars Dinoco 213582-90H, user 15.12) are bought on StockX. The title is used only
- * when the line carries no GTIN and no SKU (old Galaxus rows).
- */
-export function isFlashMcQueenCrocs(line: NeverBuyLine): boolean {
-  const ids = [line.gtin, line.sku, line.mpn, line.supplierPid, line.providerKey];
-  for (const raw of ids) {
-    const digits = gtinDigits(raw);
-    if (digits && FLASH_MCQUEEN_GTIN_SET.has(digits)) return true;
-    if (FLASH_MCQUEEN_STYLE.test(String(raw ?? ""))) return true;
-  }
-  if (gtinDigits(line.gtin) || String(line.sku ?? "").trim()) return false;
-  const hay = `${line.title ?? ""}`;
-  if (!/crocs/i.test(hay)) return false;
-  return /lightning\s*mcqueen|flash\s*mcqueen|\bmcqueen\b/i.test(hay);
-}
-
 export type NeverBuyLine = {
   title?: string | null;
   sku?: string | null;
@@ -244,7 +222,6 @@ export function isNeverBuyStockx(line: NeverBuyLine, opts: NeverBuyOptions = {})
     .filter(Boolean)
     .join(" ")
     .toUpperCase();
-  if (isFlashMcQueenCrocs(line)) return { blocked: true, label: "flash_mcqueen_crocs" };
   if (!opts.directDelivery && !isUggCollab(line)) {
     if (isClassicUltraMini(line)) return { blocked: true, label: "classic_ultra_mini" };
     if (isUggStockManaged(line)) return { blocked: true, label: "ugg_stock_managed" };

@@ -94,8 +94,9 @@ export function isClearlyNotStockxBuyable(
     return { notBuyable: false };
   }
 
-  // Essentials: only the stocked SKUs (excluded below), not every colour the registry titles match.
-  if (!/essentials/i.test(hay) && isInStockFixedPriceProduct(line)) {
+  // Essentials: only the stocked SKUs (excluded below), not every colour the registry titles match. Crocs Lightning
+  // McQueen: the registry names the model, and only some sizes are on our shelves (ownedStock.ts stops those).
+  if (!/essentials|crocs lightning mcqueen/i.test(hay) && isInStockFixedPriceProduct(line)) {
     return { notBuyable: true, label: "in_stock_fixed_price" };
   }
 
