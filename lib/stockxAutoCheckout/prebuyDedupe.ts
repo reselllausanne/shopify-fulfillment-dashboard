@@ -182,8 +182,23 @@ export function normSizeEU(s: string | null | undefined): string | null {
   return String(n);
 }
 
+/**
+ * Clothing size as one token: StockX lists « US XXL », the shop sells « XXL » or « 2XL ». Null for a shoe size.
+ * On 2026-12-29 #7653 (BAPE tee XXL) was paid and its purchase never recognised: no garment ever matched.
+ */
+export function letterSize(s: string | null | undefined): string | null {
+  const raw = String(s ?? "").trim().toUpperCase().replace(/^(?:(?:US|EU|UK|INT|TAILLE|SIZE)\s*)+/, "").replace(/\s+/g, "");
+  const m = raw.match(/^(?:(\d)X|(X*))(S|M|L)(?:\/(?:(\d)X|(X*))(S|M|L))?$/);
+  if (!m) return null;
+  const one = (n: string | undefined, x: string | undefined, l: string) => "X".repeat(n ? Number(n) : (x ?? "").length) + l;
+  return m[6] ? `${one(m[1], m[2], m[3]!)}/${one(m[4], m[5], m[6])}` : one(m[1], m[2], m[3]!);
+}
+
 export function sizesCompatible(a: string | null, b: string | null): boolean {
   if (!a || !b) return false;
+  const la = letterSize(a);
+  const lb = letterSize(b);
+  if (la || lb) return la === lb;
   const na = normSizeEU(a);
   const nb = normSizeEU(b);
   if (!na || !nb) return false;

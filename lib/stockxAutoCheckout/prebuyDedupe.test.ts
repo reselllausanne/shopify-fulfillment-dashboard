@@ -4,6 +4,7 @@ import {
   prebuyBlocksNewPurchase,
   prebuySkipGmailFromEnv,
   sizeFromSku,
+  letterSize,
   sizesCompatible,
   styleIdFromSku,
   type PrebuyDedupeResult,
@@ -52,6 +53,17 @@ describe("sizesCompatible", () => {
     expect(sizesCompatible("36 ⅔", "36⅔")).toBe(true);
     expect(sizesCompatible("37.5", "EU 37.5")).toBe(true);
     expect(sizesCompatible("39", "EU 40")).toBe(false);
+  });
+
+  it("clothing: « US XXL » on StockX is the « XXL » or « 2XL » we sold (#7653, 2026-12-29)", () => {
+    expect(sizesCompatible("XXL", "US XXL")).toBe(true);
+    expect(sizesCompatible("2XL", "US XXL")).toBe(true);
+    expect(sizesCompatible("S", "US S")).toBe(true);
+    expect(sizesCompatible("L/XL", "US L/XL")).toBe(true);
+    expect(sizesCompatible("L", "US XL")).toBe(false);
+    expect(sizesCompatible("S", "38")).toBe(false);
+    expect(letterSize("US 9.5")).toBeNull();
+    expect(letterSize("OS")).toBeNull();
   });
 
   it("normalizes EU prefix", () => {
