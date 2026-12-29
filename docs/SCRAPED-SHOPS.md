@@ -23,5 +23,9 @@ documentation (confdg.atlassian.net, pages 168665885373 in English and 171675230
 
 ## Selling
 
-Nothing goes to Galaxus while `cpy` / `tly` are absent from `GALAXUS_FEED_SUPPLIER_ALLOWLIST` and
-`GALAXUS_STOCK_POSITIVE_ALLOWLIST` (server `.env`). Purchases are made by hand; no automatic buyer exists.
+On Galaxus since 2026-12-29 (Théo's go): `cpy` and `tly` are in `GALAXUS_FEED_SUPPLIER_ALLOWLIST` and
+`GALAXUS_STOCK_POSITIVE_ALLOWLIST` (server `.env`). To stop a shop: remove its key from the second list only and recreate the
+containers, so Galaxus receives stock 0. Out of the first list too, the last offer could stay up at Galaxus.
+
+Purchases are made by hand, no robot. A sale shows in « À acheter » with the shop's page, price and size, and rings the
+phone once per order line (`lib/orderbook/shopSale.ts`, `shopOrderAlert.ts`; `SHOP_ORDER_ALERT=0` stops the phone).

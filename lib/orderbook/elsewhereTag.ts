@@ -5,6 +5,7 @@ import { MAX_LOSS_PCT } from "@/lib/stockxAutoCheckout/types";
 import { bestElsewhere, ELSEWHERE_TTL_MS } from "@/lib/unbuyableRefund/elsewhere";
 import { exactOffers, type BuyableOffer } from "./buyElsewhere";
 import { goatSalesOf, goatSizeWords, type GoatSale } from "./goatSale";
+import { shopSalesOf, type ShopSale } from "./shopSale";
 import { selectFreshSearch, whereToBuyKey, within, type StoredRow } from "./buyElsewhereStore";
 
 /**
@@ -45,6 +46,19 @@ export function goatSaleTag(s: GoatSale, saleChf: number | null, at: Date): Else
     fits,
     title: `En vente au prix GOAT : ${Math.round(s.usd)} USD, soit environ ${Math.round(s.chf)} CHF avec port, TVA et import`,
     at: at.toISOString(),
+  };
+}
+
+/** Pure: the tag of an article sold from a shop we read each night: its own page there. */
+export function shopSaleTag(s: ShopSale, saleChf: number | null, at: Date): ElsewhereTag {
+  return {
+    source: "shop",
+    label: `À acheter chez ${s.shop} ${Math.round(s.buyChf)} CHF${s.shopSize ? ` · ${s.shopSize}` : ""}`,
+    url: s.url,
+    totalChf: s.buyChf,
+    fits: saleChf != null && saleChf > 0 ? s.buyChf <= saleChf * (1 + MAX_LOSS_PCT) + 0.005 : null,
+    title: `${s.shop}, ${s.buyChf.toFixed(2)} CHF sans la livraison · ${s.onSale ? "en stock" : "stock bas ou épuisé"} à la lecture du ${when(s.readAt ?? "")}`,
+    at: s.readAt ?? at.toISOString(),
   };
 }
 
@@ -161,9 +175,10 @@ export async function loadElsewhereTags(db: PriceDb, units: TagUnit[], opts: { n
     select: { sourceKind: true, sourceName: true, title: true, url: true, price: true, currency: true, notes: true, observedAt: true, details: true },
   });
   const sold = goatSalesOf(db, units.filter((u) => !u.express)).catch(() => new Map<string, GoatSale>());
-  const read = await within(Promise.all([searches, readGoatSeen(db, since), sold]), opts.timeoutMs ?? 2_500);
+  const fromShops = shopSalesOf(db, units).catch(() => new Map<string, ShopSale>());
+  const read = await within(Promise.all([searches, readGoatSeen(db, since), sold, fromShops]), opts.timeoutMs ?? 2_500);
   if (!read) return out;
-  const [rows, goat, sales] = read;
+  const [rows, goat, sales, shopSales] = read;
   const bySearch = new Map<string, StoredRow[]>();
   for (const r of rows) {
     const key = isObj(r.details) && typeof r.details.search === "string" ? r.details.search : null;
@@ -174,6 +189,11 @@ export async function loadElsewhereTags(db: PriceDb, units: TagUnit[], opts: { n
   }
   const model = opts.model ?? (await goatCostModel());
   for (const u of units) {
+    const shopSale = shopSales.get(u.id);
+    if (shopSale) {
+      out.set(u.id, shopSaleTag(shopSale, u.saleChf, now));
+      continue;
+    }
     const sale = sales.get(u.id);
     if (sale) {
       out.set(u.id, goatSaleTag(sale, u.saleChf, now));

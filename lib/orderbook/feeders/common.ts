@@ -1,4 +1,5 @@
 import { lineStage } from "@/lib/sav/orderFacts";
+import { scrapedShopOf } from "../shopSale";
 import { NO_SUPPLY, type Supply } from "../types";
 
 /** What every feeder shares: reading a purchase link, naming another supplier, small helpers. */
@@ -73,6 +74,8 @@ export function otherSupplier(line: { providerKey: string | null; supplierPid: s
   // « Fournisseur test » (THE_ / the:): the pair stands at a supplier who sends nothing by itself. We order it, so the
   // line must show in « À acheter » until a purchase is linked.
   if (keys.some((k) => /^the[_:]/i.test(k))) return null;
+  // Same for a shop we read each night (Companys, Tally Weijl): we order it there ourselves.
+  if (keys.some((k) => scrapedShopOf(k))) return null;
   const prefix = /^([A-Za-z]{2,6})_/.exec(keys[0])?.[1];
   return prefix ? prefix.toUpperCase() : null;
 }
