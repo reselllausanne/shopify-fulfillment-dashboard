@@ -58,6 +58,8 @@ import { funnelSnapshotCommand } from "../adsanalytics/commands/funnelSnapshot";
 import { inventorySyncCommand } from "../adsanalytics/commands/inventorySync";
 import { longTailCampaignActivateCommand } from "../adsanalytics/commands/longTailCampaignActivate";
 import { longTailCampaignCreateCommand } from "../adsanalytics/commands/longTailCampaignCreate";
+import { marketGapApplyCommand } from "../adsanalytics/commands/marketGapApply";
+import { marketGapPlanCommand } from "../adsanalytics/commands/marketGapPlan";
 import { merchantAuthCheckCommand } from "../adsanalytics/commands/merchantAuthCheck";
 import { merchantAuthExchangeCommand } from "../adsanalytics/commands/merchantAuthExchange";
 import { merchantAuthUrlCommand } from "../adsanalytics/commands/merchantAuthUrl";
@@ -171,6 +173,12 @@ Commands:
                              → activate on the brand Explorer campaign.
   explorer:batch:supersede --old-batch=<id> --new-batch=<id>
                              Mark old batch superseded after new plan success
+  market-gap:plan [--limit=N] [--refresh] [--history-source=api|db] [--push-label]
+                             Dry-run: bucket every advertised offer PUSH/NORMAL/HOLD
+                             → tmp/market-gap-<date>.csv + models CSV + plan file (read-only)
+  market-gap:apply --confirm=<planHash> [--plan=<file>] [--max-writes=N] [--concurrency=N]
+                             Write the plan's Merchant labels (needs MARKET_GAP_APPLY_ENABLED=1,
+                             the ledger migration, a full non-sampled plan < 24 h old)
 
 Flags:
   --days=N                   Lookback window
@@ -443,6 +451,20 @@ async function main(): Promise<number> {
       return explorerBatchSupersedeCommand({
         oldBatch: stringFlag(args, "old-batch"),
         newBatch: stringFlag(args, "new-batch"),
+      });
+    case "market-gap:plan":
+      return marketGapPlanCommand({
+        limit: stringFlag(args, "limit") ? intFlag(args, "limit", 0) : undefined,
+        refresh: flag(args, "refresh"),
+        historySource: stringFlag(args, "history-source"),
+        pushLabel: flag(args, "push-label"),
+      });
+    case "market-gap:apply":
+      return marketGapApplyCommand({
+        confirm: stringFlag(args, "confirm"),
+        plan: stringFlag(args, "plan"),
+        maxWrites: stringFlag(args, "max-writes") ? intFlag(args, "max-writes", 0) : undefined,
+        concurrency: stringFlag(args, "concurrency") ? intFlag(args, "concurrency", 0) : undefined,
       });
     case "sync-spend":
       return syncSpendCommand({
