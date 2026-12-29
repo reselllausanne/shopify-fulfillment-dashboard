@@ -23,7 +23,7 @@ describe("checksToTell", () => {
 
 describe("waiting time", () => {
   it("two days to answer from the message, never past 10 days before the delivery date", () => {
-    expect(pendingWaitUntil(check(), NOW)?.toISOString()).toBe("2026-12-29T10:55:18.000Z");
+    expect(pendingWaitUntil(check(), NOW)?.toISOString()).toBe("2026-12-31T10:55:18.000Z");
     expect(pendingWaitUntil(check({ notifiedAt: "2026-12-29T07:10:00Z" }), NOW)?.toISOString()).toBe("2026-12-31T07:10:00.000Z");
     expect(pendingWaitUntil(check({ notifiedAt: "2026-12-29T07:10:00Z", deadline: "2027-01-09T07:10:00Z" }), NOW)?.toISOString()).toBe("2026-12-30T07:10:00.000Z");
   });

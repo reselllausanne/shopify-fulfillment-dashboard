@@ -80,7 +80,7 @@ export async function maybeMorningReport(states: Iterable<JobState>, now = Date.
     // Only a report that left counts as sent (2026-12-20 → 28: none left, the file said they all had).
     if (last.day === day || hour >= MORNING_LAST_HOUR || now - lastTryAt < RETRY_MS) return false;
     lastTryAt = now;
-    const sent = await notifyNtfy({ ...morningReport(states, now), priority: "default", tags: ["sunrise"], dedupeKey: `morning:${day}` });
+    const sent = await notifyNtfy({ ...morningReport(states, now), priority: "default", tags: ["sunrise"], retriedByCaller: true, dedupeKey: `morning:${day}` });
     if (sent) await fs.writeFile(MORNING_FILE, JSON.stringify({ day, at: now }), "utf8");
     return sent;
   } catch {

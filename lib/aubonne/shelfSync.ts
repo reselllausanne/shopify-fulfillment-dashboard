@@ -62,6 +62,7 @@ export function shelfMessage(list: readonly ShelfCheck[], info: ReadonlyMap<stri
     message: `${lines.join("\n")}\nRéponds dans « À traiter » : Acheté à Aubonne, ou Pas dispo.${first ? ` Sans réponse, achat sur StockX dès le ${day(first)}.` : ""}`,
     priority: "high",
     tags: ["shopping_bags"],
+    retriedByCaller: true,
     ...(base ? { click: `${base}/ops/a-traiter` } : {}),
   };
 }

@@ -9,6 +9,8 @@ export type NtfyMessage = {
   priority?: NtfyPriority;
   tags?: string[];
   click?: string;
+  /** The caller sends it again by itself until it leaves: a refusal returns false and nothing is kept. */
+  retriedByCaller?: boolean;
   /** Same key is sent once per `dedupeTtlMs` (default 24 h). Omit to always send. */
   dedupeKey?: string;
   /** How long a dedupe key silences the same message. Default 24 h; never forever. */
@@ -90,15 +92,83 @@ export function ntfyBody(topic: string, m: NtfyMessage): Record<string, unknown>
 }
 
 export type NtfyDeps = {
-  /** Second road for an important message ntfy refused. Returns true when it left. */
-  mail: (subject: string, text: string) => Promise<boolean>;
   wait: (ms: number) => Promise<void>;
 };
 
 const liveDeps: NtfyDeps = {
-  mail: async (subject, text) => (await import("@/lib/stockxAuthAlert")).sendStockxEmail(subject, text),
   wait: (ms) => new Promise((r) => setTimeout(r, ms)),
 };
+
+/** Messages the phone could not get yet, one JSON per line, next to the dedupe file. */
+type Held = { at: number; title: string; message: string; priority: NtfyPriority; click?: string };
+const outboxFile = (cfg: NtfyConfig) => path.join(path.dirname(cfg.dedupeFile), "ntfy-outbox.jsonl");
+const HELD_MAX_AGE_MS = 36 * 3_600_000;
+
+async function hold(cfg: NtfyConfig, items: readonly Held[]): Promise<boolean> {
+  try {
+    await fs.mkdir(path.dirname(outboxFile(cfg)), { recursive: true });
+    await fs.appendFile(outboxFile(cfg), items.map((h) => `${JSON.stringify(h)}\n`).join(""), "utf8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Pure: everything that waited, in one message. */
+export function heldMessage(items: readonly Held[]): NtfyMessage {
+  if (items.length === 1) return { title: items[0]!.title, message: items[0]!.message, priority: items[0]!.priority, ...(items[0]!.click ? { click: items[0]!.click } : {}) };
+  const hour = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", hour: "2-digit", minute: "2-digit" });
+  return {
+    title: `${items.length} alertes en attente`,
+    message: items.map((h) => `• ${hour.format(new Date(h.at))} ${h.title} : ${h.message.replace(/\s*\n\s*/g, " ").slice(0, 220)}`).join("\n"),
+    priority: items.some((h) => h.priority === "urgent" || h.priority === "high") ? "high" : "default",
+  };
+}
+
+/** Send what waited, as soon as the phone takes messages again. The file is taken away first: a message added meanwhile starts a new one. */
+export async function flushHeldNtfy(env: NodeJS.ProcessEnv = process.env, deps: NtfyDeps = liveDeps, now = Date.now()): Promise<number> {
+  const cfg = ntfyConfig(env);
+  if (!cfg) return 0;
+  const taken = `${outboxFile(cfg)}.sending`;
+  // A « .sending » left by a stopped process is sent before a new one is taken.
+  if (!(await fs.stat(taken).then(() => true, () => false))) {
+    if (!(await fs.rename(outboxFile(cfg), taken).then(() => true, () => false))) return 0;
+  }
+  const items = (await fs.readFile(taken, "utf8").catch(() => ""))
+    .split("\n")
+    .flatMap((l) => {
+      try {
+        return l ? [JSON.parse(l) as Held] : [];
+      } catch {
+        return [];
+      }
+    })
+    .filter((h) => now - h.at < HELD_MAX_AGE_MS);
+  if (items.length) {
+    const sent = await push(cfg, JSON.stringify(ntfyBody(cfg.topic, heldMessage(items))), deps.wait);
+    if (!sent.ok) return 0;
+  }
+  await fs.unlink(taken).catch(() => undefined);
+  return items.length;
+}
+
+/** Every 10 minutes, 08:00–22:00 in Zurich, inside the ops background worker. */
+export function startHeldNtfyLoop(): void {
+  const tick = async () => {
+    try {
+      const h = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Zurich", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+      if (h >= 8 && h < 22) {
+        const n = await flushHeldNtfy();
+        if (n) console.info(`[ntfy] ${n} held message(s) sent`);
+      }
+    } catch (err) {
+      console.error("[ntfy] held messages not sent:", err instanceof Error ? err.message : err);
+    } finally {
+      setTimeout(() => void tick(), 10 * 60_000).unref?.();
+    }
+  };
+  setTimeout(() => void tick(), 60_000).unref?.();
+}
 
 async function push(cfg: NtfyConfig, body: string, wait: NtfyDeps["wait"]): Promise<{ ok: boolean; why: string }> {
   let why = "";
@@ -120,12 +190,12 @@ async function push(cfg: NtfyConfig, body: string, wait: NtfyDeps["wait"]): Prom
 }
 
 /**
- * Send one message to the phone. No-op when NTFY_TOPIC is unset. Never throws. Returns true when it left.
+ * Send one message to the phone. No-op when NTFY_TOPIC is unset. Never throws. Returns true when it left or waits to leave.
  *
  * ntfy.sh gives 250 messages a day per sender address. From 2026-12-21 to 12-28 the Vinted monitor, on the same
  * server, used them all in 90 minutes every evening: every other alert of the day (sold pairs on the Aubonne shelf,
  * orders not bought, morning report) was refused with a 429 and nothing said so. Hence: a refusal is always logged,
- * and a « high » or « urgent » message that the phone did not get leaves by mail, once per dedupe key.
+ * and the message waits in a file until the phone takes it (flushHeldNtfy). Never by mail (Théo, 2026-12-29).
  */
 export async function notifyNtfy(input: NtfyMessage, env: NodeJS.ProcessEnv = process.env, deps: NtfyDeps = liveDeps): Promise<boolean> {
   try {
@@ -136,12 +206,8 @@ export async function notifyNtfy(input: NtfyMessage, env: NodeJS.ProcessEnv = pr
     const sent = await push(cfg, JSON.stringify(ntfyBody(cfg.topic, input)), deps.wait);
     if (!sent.ok) {
       console.error(`[ntfy] refused « ${input.title.slice(0, 80)} »: ${sent.why}`);
-      if (input.priority !== "high" && input.priority !== "urgent") return false;
-      const mailKey = `mail:${input.dedupeKey ?? `${input.title}|${input.message.slice(0, 120)}`}`;
-      if (await alreadySent(cfg.dedupeFile, mailKey, Math.max(ttl, NTFY_DEDUPE_TTL_MS))) return false;
-      const mailed = await deps.mail(`Alerte : ${input.title}`, [input.message, input.click ?? "", "(Envoyée par mail : le téléphone n'a pas pu la recevoir.)"].filter(Boolean).join("\n\n")).catch(() => false);
-      if (!mailed) return false;
-      await remember(cfg.dedupeFile, mailKey);
+      if (input.retriedByCaller || input.priority === "min" || input.priority === "low") return false;
+      if (!(await hold(cfg, [{ at: Date.now(), title: input.title, message: input.message, priority: input.priority ?? "default", ...(input.click ? { click: input.click } : {}) }]))) return false;
     }
     if (input.dedupeKey) await remember(cfg.dedupeFile, input.dedupeKey);
     return true;

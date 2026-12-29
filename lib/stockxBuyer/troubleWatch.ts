@@ -95,6 +95,7 @@ export function troubleMessage(list: readonly Trouble[]): NtfyMessage {
     message: `${shown.join("\n")}\nAcheter quand même, ailleurs, ou rembourser.`,
     priority: "high",
     tags: ["warning"],
+    retriedByCaller: true,
     ...(base ? { click: `${base}/ops/a-traiter` } : {}),
   };
 }

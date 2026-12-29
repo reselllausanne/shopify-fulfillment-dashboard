@@ -44,9 +44,11 @@ export type ShelfChecks = Record<string, ShelfCheck>;
 /** Pure: until when the buyer waits on a pending check. Null = it may buy now. */
 export function pendingWaitUntil(c: Pick<ShelfCheck, "status" | "orderedAt" | "deadline" | "notifiedAt">, now = Date.now()): Date | null {
   if (c.status !== "pending") return null;
-  const cap = Math.max(new Date(c.orderedAt).getTime() + CHECK_CAP_DAYS * DAY_MS, c.notifiedAt ? new Date(c.notifiedAt).getTime() + ANSWER_DAYS * DAY_MS : 0);
+  // Nobody told yet (phone quota used up): the pair waits two days more, so that the message can still leave.
+  const cap = new Date(c.orderedAt).getTime() + (CHECK_CAP_DAYS + (c.notifiedAt ? 0 : ANSWER_DAYS)) * DAY_MS;
+  const answerBy = c.notifiedAt ? new Date(c.notifiedAt).getTime() + ANSWER_DAYS * DAY_MS : 0;
   const deadline = c.deadline ? new Date(c.deadline).getTime() - DEADLINE_MARGIN_DAYS * DAY_MS : Number.POSITIVE_INFINITY;
-  const until = Math.min(cap, deadline);
+  const until = Math.min(Math.max(cap, answerBy), deadline);
   return until > now ? new Date(until) : null;
 }
 

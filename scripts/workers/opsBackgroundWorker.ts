@@ -20,6 +20,7 @@ import { startSavGorgiasLoop } from "@/lib/sav/gorgiasSyncLoop";
 import { startUnbuyableRefundLoop } from "@/lib/unbuyableRefund/loop";
 import { startElsewhereFillLoop } from "@/lib/orderbook/elsewhereFill";
 import { startBuyerAliveWatchLoop } from "@/lib/stockxBuyer/aliveWatch";
+import { startHeldNtfyLoop } from "@/lib/notify/ntfy";
 import { startPriceGuardLoop } from "@/lib/priceGuard/watch";
 import { startTroubleWatchLoop } from "@/lib/stockxBuyer/troubleWatch";
 import { startGoatOrderAlertLoop } from "@/lib/orderbook/goatOrderAlert";
@@ -96,6 +97,8 @@ async function run() {
   startTroubleWatchLoop();
   // On unless PRICE_GUARD=0: the price stream is alive, and a random sample of what we sell is above today's purchase price.
   startPriceGuardLoop();
+  // Phone messages refused by ntfy (daily quota) leave as soon as it takes them again.
+  startHeldNtfyLoop();
   // Off unless LOST_PARCEL_SCAN=1: shipped parcels silent at La Poste for 3 business days → SAV task.
   startLostParcelLoop();
   // On when the Swiss Post tracking credentials exist: parcels we sent, followed until delivered or back to us
