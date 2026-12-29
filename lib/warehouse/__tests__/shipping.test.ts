@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { SaleAllocationView, SaleCandidate } from "../sales";
-import { buildShippingRows, matchRows, whyBlocked, type ShippingLineInput, type UnitSupply } from "../shipping";
+import { awayReason, buildShippingRows, matchRows, whyBlocked, type ShippingLineInput, type UnitSupply } from "../shipping";
 
 const NOW = Date.parse("2026-12-08T10:00:00Z");
+
+describe("why a pair in hand cannot leave", () => {
+  it("names the order that has it", () => {
+    const sold = { orderRef: "219344654", shippedAt: "2026-12-29T13:13:44.000Z" };
+    expect(awayReason({ active: { orderRef: "219344654" }, lastSale: null }, "PRESENT")).toBe("réservée pour la commande 219344654, qui n'a plus rien à expédier");
+    expect(awayReason({ active: null, lastSale: sold }, "OUT")).toMatch(/^notée partie avec la commande 219344654 le 29\.12.*14:13$/);
+    expect(awayReason({ active: null, lastSale: null }, "OUT")).toBe("sortie du stock");
+    // Sold once, back since: the old sale is not the reason.
+    expect(awayReason({ active: null, lastSale: sold }, "PRESENT")).toBe("pas libre à la vente");
+  });
+});
 
 const supply = (stage: UnitSupply["stage"], extra: Partial<UnitSupply> = {}): UnitSupply => ({ stage, tracking: null, supplierRef: null, eta: null, ...extra });
 

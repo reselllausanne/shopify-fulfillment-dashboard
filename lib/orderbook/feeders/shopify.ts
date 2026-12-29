@@ -4,7 +4,8 @@ import { isServiceLine } from "@/lib/sav/orderFacts";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { toOrderGid } from "@/lib/shopifyInStockLive";
 import { detectShopifyExpress } from "@/lib/stockxAutoCheckout/detectShopifyExpress";
-import { listUnsettledUnits, type BookDb } from "../book";
+import { listSeenLeaving, listUnsettledUnits, type BookDb, type SeenLeaving } from "../book";
+import { leavingOrder } from "../rules";
 import { NO_SUPPLY, type UnitObservation } from "../types";
 import { gtinOf, repeat, supplyFromLink, text, windowStart, type FeederResult, type PurchaseLink } from "./common";
 
@@ -89,10 +90,10 @@ export type ShopOrderNode = {
 const DEAD = new Set(["REFUNDED", "VOIDED"]);
 
 /**
- * Pure: one order as the shop shows it → one observation per unit. Units already sent are the first of the
- * line; the purchase link covers the first unit still open (the link knows one pair).
+ * Pure: one order as the shop shows it → one observation per unit. Units already sent are the ones the desk sent (without
+ * that, the first of the line); the purchase link covers the first unit still open (the link knows one pair).
  */
-export function shopifyUnits(orders: ShopOrderNode[], links: Map<string, PurchaseLink>): UnitObservation[] {
+export function shopifyUnits(orders: ShopOrderNode[], links: Map<string, PurchaseLink>, seen: SeenLeaving = new Map()): UnitObservation[] {
   const out: UnitObservation[] = [];
   for (const order of orders) {
     const dead = Boolean(order.cancelledAt) || DEAD.has(String(order.displayFinancialStatus ?? ""));
@@ -122,12 +123,15 @@ export function shopifyUnits(orders: ShopOrderNode[], links: Map<string, Purchas
         orderedAt: new Date(order.createdAt),
       };
       const sent = current - open;
+      const leaving = leavingOrder(current, seen.get(li.id));
+      const isSent = new Set(leaving.slice(0, sent));
+      const firstOpen = Math.min(...leaving.slice(sent));
       out.push(
         ...repeat(current, (i): UnitObservation => {
-          if (i < sent) return { ...head, unitIndex: i, channelState: "CONFIRMED", channelNote: null, outTracking, supply: NO_SUPPLY };
+          if (isSent.has(i)) return { ...head, unitIndex: i, channelState: "CONFIRMED", channelNote: null, outTracking, supply: NO_SUPPLY };
           if (dead) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: order.cancelledAt ? "Commande annulée." : "Commande remboursée.", outTracking: null, supply: NO_SUPPLY };
           if (order.closed) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: "Commande archivée dans Shopify sans expédition.", outTracking: null, supply: NO_SUPPLY };
-          return { ...head, unitIndex: i, channelState: "OPEN", channelNote: null, outTracking: null, supply: i === sent ? supplyFromLink(link) : NO_SUPPLY };
+          return { ...head, unitIndex: i, channelState: "OPEN", channelNote: null, outTracking: null, supply: i === firstOpen ? supplyFromLink(link) : NO_SUPPLY };
         })
       );
     }
@@ -255,6 +259,7 @@ async function loadOrdersById(ids: string[]): Promise<Map<string, ShopOrderNode>
 
 export async function feedShopify(db: BookDb, now: number = Date.now()): Promise<FeederResult> {
   const warnings: string[] = [];
+  const seen = await listSeenLeaving(db, ["SHOPIFY"]);
   const open = await loadOpenOrders(windowStart(now), warnings);
   const openKeys = new Set(open.map((o) => o.id));
 
@@ -267,7 +272,7 @@ export async function feedShopify(db: BookDb, now: number = Date.now()): Promise
 
   const orders = [...open, ...answered.values()];
   const links = await loadLinks(orders.flatMap((o) => o.lineItems.nodes.map((l) => l.id)));
-  const observations = shopifyUnits(orders, links);
+  const observations = shopifyUnits(orders, links, seen);
   const removed = removedUnits(
     unsettled.map((u) => ({
       lineRef: u.lineRef,

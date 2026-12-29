@@ -181,6 +181,8 @@ export function ParcelCard({
             <Article r={e.row} size={44} />
             <div className="flex shrink-0 items-center gap-2">
               {parcel.kind === "BOX" ? <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400">{e.row.orderRef}</span> : null}
+              {/* Identical pairs look the same here: the big code of our label says which one to take out. */}
+              {e.unitId ? <span className="font-mono text-sm font-semibold text-slate-700 dark:text-slate-200">{shortRefOf(e.unitId)}</span> : null}
               {e.scanCode && e.via !== "LABEL" ? <span className="hidden font-mono text-[11px] text-slate-400 sm:inline">{e.scanCode}</span> : null}
               <button type="button" disabled={busy} onClick={() => onRemove(e)} className="min-h-[36px] rounded-md px-2 text-xs text-slate-400 hover:text-red-700 disabled:opacity-50 dark:text-slate-500 dark:hover:text-red-400">
                 Retirer

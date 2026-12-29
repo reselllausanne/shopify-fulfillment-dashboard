@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { codesFor, decideState, gtinCodeKey, lookupCodes, plainRef, relinkDecision, relinkMark, stockxOrderNumberOf, targetState } from "../rules";
+import { codesFor, decideState, gtinCodeKey, leavingOrder, lookupCodes, plainRef, relinkDecision, relinkMark, stockxOrderNumberOf, targetState } from "../rules";
 import { NO_SUPPLY, type StateSource, type UnitState } from "../types";
+
+describe("which units of a line left", () => {
+  it("the ones the desk saw first, in their order, then the first of the line", () => {
+    expect(leavingOrder(3)).toEqual([0, 1, 2]);
+    expect(leavingOrder(4, [2, 0])).toEqual([2, 0, 1, 3]);
+    // Twice in a carton, or a unit the line no longer has: no effect.
+    expect(leavingOrder(2, [1, 1, 5])).toEqual([1, 0]);
+    expect(leavingOrder(0, [0])).toEqual([]);
+  });
+  it("a unit counted as left by mistake opens again", () => {
+    expect(decideState({ state: "CONFIRMED", stateSource: "CHANNEL" }, "IN_STOCK")).toMatchObject({ state: "IN_STOCK", changed: true });
+  });
+});
 
 describe("the state a channel reading proposes", () => {
   it("reads what the channel says about the unit before what the purchase says", () => {

@@ -9,6 +9,7 @@ import { assertWritesEnabled } from "./operations";
 import { recordOpenLines } from "./saleLines";
 import {
   bestSaleCandidate,
+  getUnitSaleContext,
   listActiveAllocations,
   listSaleCandidates,
   orderSaleCandidates,
@@ -506,6 +507,16 @@ export function matchRows(rows: ShippingRow[], code: string, trackingKeys: (c: s
   return { kind: "NOTHING", rows: [] };
 }
 
+const frWhen = (iso: string): string =>
+  new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(iso)).replace(",", " à");
+
+/** Pure: why a pair in hand is not free, with the order that has it (the person holds it and must know where to look). */
+export function awayReason(sale: { active: Pick<SaleAllocationView, "orderRef"> | null; lastSale: Pick<SaleAllocationView, "orderRef" | "shippedAt"> | null }, presence: string): string {
+  if (sale.active) return `réservée pour la commande ${sale.active.orderRef}, qui n'a plus rien à expédier`;
+  if (presence !== "PRESENT" && sale.lastSale) return `notée partie avec la commande ${sale.lastSale.orderRef}${sale.lastSale.shippedAt ? ` le ${frWhen(sale.lastSale.shippedAt)}` : ""}`;
+  return presence === "PRESENT" ? "pas libre à la vente" : "sortie du stock";
+}
+
 export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts: { shared?: boolean } = {}): Promise<ShippingScan> {
   const code = String(rawCode ?? "").trim();
   if (!code) return nothing("Rien à chercher.");
@@ -540,7 +551,7 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts
       name: scan.unit.itemName ?? "Paire",
       sizeLabel: scan.unit.itemSizeLabel,
       locationCode: scan.unit.currentLocationCode,
-      blockers: held.length ? [] : !mine ? ["paire sortie du stock ou déjà réservée"] : [notFreeToSellReason(mine)].filter((x): x is string => x !== null),
+      blockers: held.length ? [] : !mine ? [awayReason(await getUnitSaleContext(conn, scan.unit.id), scan.unit.presence)] : [notFreeToSellReason(mine)].filter((x): x is string => x !== null),
       ...(resolved.case ? { boxUnitIds: resolved.case.presentUnitIds } : {}),
     };
     if (held.length) {

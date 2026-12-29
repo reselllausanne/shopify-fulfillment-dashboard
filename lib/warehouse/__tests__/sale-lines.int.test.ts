@@ -128,6 +128,25 @@ d("sale lines — the order lines the stock must serve", () => {
     expect((await units.getUnitDetail(w.db, unit.id)).movements.length).toBe(before);
   });
 
+  it("a line sent in two parcels: each pair leaves with its own, never more pairs than what left", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const [a, b] = [await shelved(w, item.id), await shelved(w, item.id)];
+    const ch = newChannel();
+    const src = fakeSource();
+    src.open = [{ ...line(ch, "2101", item.gtin as string), openQuantity: 2 }];
+    await saleLines.syncSaleLines(w.db);
+    const reserve = async (id: string) => (await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: id, channel: ch, orderRef: "#2101", lineRef: "line-2101", allowStorageOnly: true }, w.ctx)).allocationId;
+    const [ra, rb] = [await reserve(a.id), await reserve(b.id)];
+    const both = [ra, rb].map((allocationId) => ({ allocationId, channel: ch, lineRef: "line-2101", gone: 1 }));
+    expect((await saleLines.settleLeftPairs(w.db, both)).shipped).toBe(1);
+    expect((await unitState(w, a.id)).presence).toBe("OUT");
+    expect((await unitState(w, b.id)).presence).toBe("PRESENT");
+    expect((await saleLines.settleLeftPairs(w.db, both)).shipped).toBe(0);
+    expect((await saleLines.settleLeftPairs(w.db, both.map((p) => ({ ...p, gone: 2 })))).shipped).toBe(1);
+    expect((await unitState(w, b.id)).presence).toBe("OUT");
+  });
+
   it("asks which pair left when a parcel went without one, and lets a wrong answer be undone", async () => {
     const w = await makeWorld();
     const item = await makeItem(w.db);
