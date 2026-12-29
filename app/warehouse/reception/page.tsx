@@ -4,18 +4,18 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import type { DeskGrade, DeskReceiveResult, ReceivedToday } from "@/lib/warehouse/receptionDesk";
 import { SHARED_BOX_CODE_WORDS, isSharedBoxCode } from "@/lib/sharedBoxCodes";
-import { surplusWords } from "@/lib/warehouse/surplus";
+import { surplusWords, type SurplusLookup } from "@/lib/warehouse/surplus";
 import type { BoxCondition } from "@/lib/warehouse/types";
 import type { ScanResolution } from "@/lib/warehouse/units";
 import { classifyScan } from "@/lib/warehouse/codes";
-import { errorMessage, newOpKey, whGesture, whGet, SCAN_TIMEOUT_MS } from "../_lib/api";
+import { errorMessage, newOpKey, whGesture, whGet, whPost, SCAN_TIMEOUT_MS } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
 import { fmtTime, itemTitle, ownerLabel, ownerTone } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { runScanEngine, surplusVerdict } from "../_lib/surplus";
 import { IdentifyPanel, NO_IDENT, identFromGtin, identLabel, materializeItem, type Ident } from "../_components/box";
 import { PairRef } from "../_components/sales";
-import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
+import { FeedbackBanner, ScanInput, cleanScan, useScanFlow } from "../_components/scan";
 import { SurplusCard, type SurplusTrue } from "../_components/SurplusCard";
 import { Btn, Card, Chip, EmptyState, ErrorNote, Field, Loading, Notice, PageHeader, Segmented, Thumb, inputCls } from "../_components/ui";
 import { ItemHero, unitLabelUrl } from "../_components/units";
@@ -26,7 +26,8 @@ import { fileMatchesModel } from "../returns/match";
  * The reception desk: one scan field for every pair that comes in without leaving for a sale.
  *   - our own pair label → already in stock, where it is;
  *   - a StockX parcel / order number → open order: « à emballer », no order left: the surplus card (to stock in one click);
- *   - a box barcode → a return the customer announced (→ Retours), a surplus (card), or a NEW pair: owner, grade, box, label, place.
+ *   - a box barcode → an open order (→ Emballage), a return the customer announced (→ Retours), a pair whose orders are all
+ *     served (straight into the stock, label printed, nothing to click), or a NEW pair: owner, grade, box, label, place.
  * The pairs received today are listed below with their label and their place.
  */
 
@@ -37,7 +38,7 @@ const AWAITED = new Set(["pending_receipt", "failed"]);
 type Mode =
   | { kind: "idle" }
   | { kind: "surplus"; code: string; verdict: SurplusTrue; seq: number }
-  | { kind: "order"; orderRef: string | null; words: string }
+  | { kind: "order"; orderRef: string | null; words: string; code: string }
   | { kind: "return"; files: CustomerReturn[]; label: string; code: string }
   | { kind: "new"; gtin: string; ident: Ident; seq: number };
 
@@ -61,6 +62,38 @@ async function returnsByCode(code: string): Promise<CustomerReturn[]> {
 }
 const returnProduct = (r: CustomerReturn) => r.lineItems[0]?.title ?? r.productTitle ?? "Article";
 
+/** One pair into the stock: batch of the day, label on this station's printer, rack place reserved. */
+async function enterPair(ident: Ident, input: { opKey: string; siteId: string; owner: string; grade: DeskGrade; box: BoxCondition; note: string | null }): Promise<DeskReceiveResult> {
+  const item = await materializeItem(ident);
+  return whGesture<DeskReceiveResult>("reception/receive", {
+    opKey: input.opKey,
+    siteId: input.siteId,
+    itemId: item.id,
+    ownerKind: input.owner === "OWN" ? "OWN" : "PARTNER",
+    ownerPartnerId: input.owner === "OWN" ? null : input.owner,
+    grade: input.grade,
+    boxCondition: input.box,
+    note: input.note,
+  });
+}
+
+/**
+ * The order that waits for this model and size, by every barcode known of it (`asked`: the one already checked). The code read on the box may be
+ * another one (unknown to the orders), and a pair found by its name was never asked to the order book at all.
+ */
+async function orderWaiting(ident: Ident, asked: string | null): Promise<{ orderRef: string; gtin: string; pairs: number } | null> {
+  if (ident.step !== "ready") return null;
+  const gtins = [...new Set([ident.gtin, ident.item?.gtin, ident.candidate?.gtin].map((g) => String(g ?? "").trim()).filter((g) => g && g !== asked))];
+  for (const gtin of gtins) {
+    const { hits } = await whGet<SurplusLookup>("shipping/surplus", { code: gtin });
+    const open = hits.filter((h) => h.open && !h.packed);
+    // The oldest order first: the lookup gives the most recent one first.
+    if (open.length) return { orderRef: open[open.length - 1].orderRef, gtin, pairs: open.length };
+  }
+  return null;
+}
+const packUrl = (code: string) => `/warehouse/emballage?code=${encodeURIComponent(code)}`;
+
 /** The « new pair » form: owner, grade, box, note, one button. The variant is already identified (or being identified). */
 function NewPairForm({ gtin, ident, onIdent, onDone, onCancel }: { gtin: string; ident: Ident; onIdent: (i: Ident) => void; onDone: (r: DeskReceiveResult, words: string) => void; onCancel: () => void }) {
   const { siteId, readOnly } = useWarehouse();
@@ -75,6 +108,7 @@ function NewPairForm({ gtin, ident, onIdent, onDone, onCancel }: { gtin: string;
   const [opKey] = useState(() => newOpKey("desk"));
   // Every active depositor, with or without a signed deposit agreement (NER, XNT, Malo… hold pairs without one; the
   // server takes a partner pair without agreement too). Our own pseudo-partner « resell_lausanne » is « Mes paires ».
+  const waiting = useLoad(() => orderWaiting(ident, gtin || null), [ident, gtin], { enabled: ident.step === "ready" });
   const depositors = (partners.data ?? []).filter((p) => p.active && !/^resell[_ ]?lausanne$/i.test(p.name ?? ""));
 
   const save = async () => {
@@ -82,18 +116,7 @@ function NewPairForm({ gtin, ident, onIdent, onDone, onCancel }: { gtin: string;
     setBusy(true);
     setError(null);
     try {
-      const item = await materializeItem(ident);
-      const r = await whGesture<DeskReceiveResult>("reception/receive", {
-        opKey,
-        siteId,
-        itemId: item.id,
-        ownerKind: owner === "OWN" ? "OWN" : "PARTNER",
-        ownerPartnerId: owner === "OWN" ? null : owner,
-        grade,
-        boxCondition: box,
-        note: note.trim() || null,
-      });
-      onDone(r, identLabel(ident));
+      onDone(await enterPair(ident, { opKey, siteId, owner, grade, box, note: note.trim() || null }), identLabel(ident));
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -108,13 +131,25 @@ function NewPairForm({ gtin, ident, onIdent, onDone, onCancel }: { gtin: string;
       {ident.step === "ready" && view ? (
         <div className="rounded-xl border-2 border-[#02C73A] bg-white p-4 dark:bg-slate-900">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-lg font-bold text-slate-900 dark:text-slate-100">Paire neuve : personne ne l&apos;attend, elle entre en stock.</div>
+            <div className="text-lg font-bold text-slate-900 dark:text-slate-100">{waiting.data ? "Une commande attend cette paire." : "Paire neuve : personne ne l'attend, elle entre en stock."}</div>
             <Btn size="sm" onClick={onCancel}>
               Annuler
             </Btn>
           </div>
           <ItemHero item={view} gtin={gtin || (ident.step === "ready" ? ident.gtin : null)} />
           {ident.warning ? <Notice tone="amber" className="mt-3">{ident.warning}</Notice> : null}
+          {waiting.data ? (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border-2 border-blue-400 bg-blue-50 p-3 text-blue-950 dark:bg-blue-950 dark:text-blue-100">
+              <span className="text-base font-bold">
+                Commande {waiting.data.orderRef} : {waiting.data.pairs > 1 ? `${waiting.data.pairs} paires encore à servir` : "une paire encore à servir"}. À emballer, pas à ranger.
+              </span>
+              <Link href={packUrl(waiting.data.gtin)} className="inline-flex min-h-[44px] items-center rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700">
+                Emballer cette paire
+              </Link>
+            </div>
+          ) : waiting.error ? (
+            <Notice tone="amber" className="mt-3">Les commandes n&apos;ont pas pu être lues : vérifier sur Emballage qu&apos;aucune n&apos;attend cette paire.</Notice>
+          ) : null}
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <Field label="À qui est la paire ?">
               <select value={owner} onChange={(e) => setOwner(e.target.value)} className={inputCls}>
@@ -151,8 +186,8 @@ function NewPairForm({ gtin, ident, onIdent, onDone, onCancel }: { gtin: string;
             <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">Pas neuve ou boîte pas parfaite : la paire est mise de côté (pas de rangement, pas de vente) jusqu&apos;à validation.</p>
           ) : null}
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            <Btn variant="primary" size="xl" className="min-w-[260px]" busy={busy} disabled={readOnly || !siteId} onClick={() => void save()}>
-              Enregistrer la paire et imprimer l&apos;étiquette
+            <Btn variant={waiting.data ? "secondary" : "primary"} size="xl" className="min-w-[260px]" busy={busy} disabled={readOnly || !siteId || waiting.loading} onClick={() => void save()}>
+              {waiting.data ? "La mettre quand même en stock" : "Enregistrer la paire et imprimer l'étiquette"}
             </Btn>
             {partners.error ? <span className="text-sm text-amber-700">Liste des déposants indisponible : seules « Mes paires » sont proposées.</span> : null}
           </div>
@@ -165,12 +200,21 @@ function NewPairForm({ gtin, ident, onIdent, onDone, onCancel }: { gtin: string;
 
 export default function ReceptionPage() {
   const wh = useWarehouse();
-  const [mode, setMode] = useState<Mode>({ kind: "idle" });
+  const [mode, setModeState] = useState<Mode>({ kind: "idle" });
+  // Read by the scans waiting in line: a card opened by the scan before must be answered first.
+  const modeRef = useRef<Mode>(mode);
+  const setMode = (next: Mode) => {
+    modeRef.current = next;
+    setModeState(next);
+  };
   const seq = useRef(0);
   const today = useLoad<{ items: ReceivedToday[] }>(() => whGet("reception/today", { siteId: wh.siteId }), [wh.siteId], { enabled: Boolean(wh.siteId), intervalMs: 60_000 });
-  const [lastDone, setLastDone] = useState<{ r: DeskReceiveResult; words: string } | null>(null);
+  const [lastDone, setLastDone] = useState<{ r: DeskReceiveResult; words: string; nth?: number } | null>(null);
+  /** Pairs entered here per variant since the page was opened: each scan of a box is one pair, and the screen counts them. */
+  const entered = useRef(new Map<string, number>());
 
-  const flow = useScanFlow(async (code) => {
+  const treat = async (code: string) => {
+    const mode = modeRef.current;
     // The surplus card waits for the box barcode: this scan names the pair, nothing else happens.
     if (mode.kind === "surplus" && mode.verdict.needsBarcode && isGtinCode(code)) {
       const gtin = code.replace(/\D/g, "");
@@ -219,7 +263,7 @@ export default function ReceptionPage() {
       ]);
       const verdict = await surplusVerdict(gtin, scan);
       if (!verdict.surplus && verdict.why === "OPEN_ORDER") {
-        setMode({ kind: "order", orderRef: verdict.orderRef, words: `La commande ${verdict.orderRef ?? ""} attend cette paire : à emballer, pas à ranger.` });
+        setMode({ kind: "order", orderRef: verdict.orderRef, words: `La commande ${verdict.orderRef ?? ""} attend cette paire : à emballer, pas à ranger.`, code: gtin });
         flow.notify("warn", `Commande ${verdict.orderRef ?? ""} ouverte pour ce code-barres.`, "Elle part : la donner à l'emballage.");
         return;
       }
@@ -233,13 +277,28 @@ export default function ReceptionPage() {
         flow.notify("info", `${label} : retour client annoncé (${files.map((f) => f.orderName).join(", ")}).`, "Le contrôler sur la page Retours.");
         return;
       }
+      const ident: Ident = g ? identFromGtin(g) : { step: "unknown", gtin, checksumValid: true, liveLookup: lookupFailed ? "ERROR" : undefined };
       if (verdict.surplus && verdict.evidence !== "NONE") {
+        // Its orders are all served or cancelled: ours, new, in stock at once. No question, no click: the label comes out.
+        // Not when every pair ordered is still in an open carton: that box may be one of them, read again.
+        if (verdict.reason !== "ALL_PACKED" && ident.step === "ready" && !ident.warning && wh.siteId && !wh.readOnly) {
+          // Asked again to the order book alone, this barcode included: an answer it could not give stops here.
+          const waits = await orderWaiting(ident, null);
+          if (waits) {
+            setMode({ kind: "order", orderRef: waits.orderRef, words: `La commande ${waits.orderRef} attend cette paire : à emballer, pas à ranger.`, code: waits.gtin });
+            flow.notify("warn", `Commande ${waits.orderRef} ouverte pour cette paire.`, "Elle part : la donner à l'emballage.");
+            return;
+          }
+          const r = await enterPair(ident, { opKey: newOpKey("desk"), siteId: wh.siteId, owner: "OWN", grade: "A", box: "GOOD", note: verdict.orderRef ? `En trop : commande ${verdict.orderRef} déjà servie ou annulée` : "Achat sans commande" });
+          setMode({ kind: "idle" });
+          told(r, label);
+          return;
+        }
         setMode({ kind: "surplus", code: gtin, verdict, seq: ++seq.current });
         flow.notify("warn", surplusWords(verdict).title, surplusWords(verdict).detail);
         return;
       }
       // Nothing waits for it: a new pair.
-      const ident: Ident = g ? identFromGtin(g) : { step: "unknown", gtin, checksumValid: true, liveLookup: lookupFailed ? "ERROR" : undefined };
       setMode({ kind: "new", gtin, ident, seq: ++seq.current });
       if (lookupFailed) flow.notify("error", `Code ${gtin} : la recherche n'a pas abouti.`, "Rescannez dans un instant, ou cherchez le modèle ci-dessous.");
       else flow.notify("info", ident.step === "ready" ? `${label} : paire neuve, dire à qui elle est et son état.` : `Code ${gtin} : cherché partout, introuvable. Identifier la paire.`);
@@ -249,7 +308,7 @@ export default function ReceptionPage() {
     const scan = await runScanEngine(code);
     const verdict = await surplusVerdict(code, scan);
     if (!verdict.surplus && verdict.why === "OPEN_ORDER") {
-      setMode({ kind: "order", orderRef: verdict.orderRef, words: `Colis StockX pour la commande ${verdict.orderRef ?? ""} : à emballer, pas à ranger.` });
+      setMode({ kind: "order", orderRef: verdict.orderRef, words: `Colis StockX pour la commande ${verdict.orderRef ?? ""} : à emballer, pas à ranger.`, code });
       flow.notify("warn", `Colis pour la commande ${verdict.orderRef ?? ""}.`, "Il part : le donner à l'emballage.");
       return;
     }
@@ -272,12 +331,55 @@ export default function ReceptionPage() {
     }
     setMode({ kind: "idle" });
     flow.notify("warn", "Code inconnu : ni colis attendu, ni commande, ni paire.", "Scanner le code-barres de la boîte pour rentrer la paire, ou vérifier le numéro.");
-  });
+  };
+  const treatRef = useRef(treat);
+  treatRef.current = treat;
+  const flow = useScanFlow((code) => treatRef.current(code));
+
+  /** A pair is in: the label is out and the place is said, in one line. */
+  const told = (r: DeskReceiveResult, words: string) => {
+    const nth = (entered.current.get(r.unit.itemId) ?? 0) + 1;
+    entered.current.set(r.unit.itemId, nth);
+    setLastDone({ r, words, nth });
+    const where = `${words}${nth > 1 ? ` · ${nth}e paire` : ""} · ${doneWords(r)}`;
+    if (r.print.status === "QUEUED") flow.notify("ok", "Étiquette imprimée.", where);
+    else flow.notify("warn", "Paire en stock, étiquette pas imprimée.", `${r.print.message} ${where}`);
+    void today.reload();
+  };
+
+  /** The last pair was a second read of the same box, or not ours: out of the stock again. */
+  const undo = async () => {
+    const last = lastDone;
+    if (!last) return;
+    await flow.run(async () => {
+      await whPost(`units/${last.r.unit.id}/void-scan`, { opKey: newOpKey("void"), reason: "Entrée annulée à la réception" });
+      entered.current.set(last.r.unit.itemId, Math.max(0, (entered.current.get(last.r.unit.itemId) ?? 1) - 1));
+      setLastDone(null);
+      flow.notify("ok", `Paire ${last.r.unit.shortRef.toUpperCase()} retirée du stock.`, "Jeter son étiquette.");
+      void today.reload();
+    });
+  };
+
+  const lastScan = useRef<{ code: string; at: number } | null>(null);
+  /** Every scan is taken, also while the pair before is being saved: it waits its turn. */
+  const onScan = (raw: string) => {
+    const code = cleanScan(raw);
+    if (!code) return;
+    const now = Date.now();
+    if (lastScan.current?.code === code && now - lastScan.current.at < 500) return;
+    lastScan.current = { code, at: now };
+    const before = modeRef.current;
+    flow.enqueue(async () => {
+      // The scan before opened a question meanwhile: answered first, or its pair would be forgotten.
+      if (modeRef.current !== before && modeRef.current.kind !== "idle") return flow.notify("warn", "Boîte suivante pas prise.", "Terminer d'abord celle-ci, puis rescanner l'autre.");
+      await treatRef.current(code);
+    });
+  };
 
   // Opened from another screen with a barcode to identify (?code=).
   useEffect(() => {
     const code = new URLSearchParams(window.location.search).get("code");
-    if (code) flow.submit(code);
+    if (code) onScan(code);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -288,7 +390,7 @@ export default function ReceptionPage() {
     <>
       <PageHeader title="Réception" subtitle="Tout ce qui entre : colis StockX en trop, retours, paires neuves (les nôtres ou celles d'un déposant). Un seul scan, l'écran dit quoi faire." />
       <div className="mb-4 space-y-3">
-        <ScanInput prompt="Scanner le colis, la paire ou le code-barres de la boîte" hint="Numéro de colis StockX / UPS / DHL, étiquette d'une paire, ou code-barres de la boîte." busy={flow.busy} disabled={wh.readOnly} onScan={flow.submit} />
+        <ScanInput prompt="Scanner le colis, la paire ou le code-barres de la boîte" hint="Numéro de colis StockX / UPS / DHL, étiquette d'une paire, ou code-barres de la boîte." busy={flow.busy} queued={flow.waiting} disabled={wh.readOnly} onScan={onScan} />
         <FeedbackBanner feedback={flow.feedback} />
 
         {mode.kind === "surplus" ? <SurplusCard key={`${mode.code}-${mode.seq}`} code={mode.code} verdict={mode.verdict} onClose={() => setMode({ kind: "idle" })} onDone={() => void today.reload()} /> : null}
@@ -297,8 +399,8 @@ export default function ReceptionPage() {
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-blue-400 bg-blue-50 p-4 text-blue-950 dark:bg-blue-950 dark:text-blue-100">
             <div className="text-lg font-bold">{mode.words}</div>
             <span className="flex gap-2">
-              <Link href="/warehouse/emballage" className="inline-flex min-h-[44px] items-center rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700">
-                Ouvrir Emballage
+              <Link href={packUrl(mode.code)} className="inline-flex min-h-[44px] items-center rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700">
+                Emballer cette paire
               </Link>
               <Btn onClick={() => setMode({ kind: "idle" })}>Fermer</Btn>
             </span>
@@ -331,9 +433,7 @@ export default function ReceptionPage() {
             onCancel={() => setMode({ kind: "idle" })}
             onDone={(r, words) => {
               setMode({ kind: "idle" });
-              setLastDone({ r, words });
-              flow.notify("ok", `${words} : paire ${r.unit.shortRef.toUpperCase()} enregistrée.`, doneWords(r));
-              void today.reload();
+              told(r, words);
             }}
           />
         ) : null}
@@ -342,7 +442,10 @@ export default function ReceptionPage() {
           <div className="flex flex-wrap items-center gap-3 rounded-xl border-2 border-[#02C73A] bg-white p-4 dark:bg-slate-900">
             <Thumb src={lastDone.r.unit.itemImageUrl} size={56} />
             <div className="min-w-0 flex-1">
-              <div className="font-semibold text-slate-900 dark:text-slate-100">{lastDone.words}</div>
+              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                {lastDone.words}
+                {lastDone.nth && lastDone.nth > 1 ? ` · ${lastDone.nth}e paire` : ""}
+              </div>
               <div className="text-sm text-slate-600 dark:text-slate-300">
                 Paire <span className="font-mono font-semibold">{lastDone.r.unit.shortRef.toUpperCase()}</span> · lot {lastDone.r.batch.reference} · <b className={lastDone.r.place ? "text-green-700 dark:text-green-400" : ""}>{doneWords(lastDone.r)}</b>
               </div>
@@ -354,6 +457,9 @@ export default function ReceptionPage() {
                 Ouvrir l&apos;étiquette (PDF)
               </a>
             )}
+            <Btn size="sm" disabled={flow.busy || wh.readOnly} onClick={() => void undo()}>
+              Scannée deux fois : annuler
+            </Btn>
           </div>
         ) : null}
         {mode.kind === "idle" ? (

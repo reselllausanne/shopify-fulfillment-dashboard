@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { getPutawayBacklog, type PutawayBacklog } from "./boxRules";
 import { itemFamilyOnSite } from "./familyFilter";
-import { BOXES_FAMILY, familyLabel } from "./productFamily";
+import { BOXES_FAMILY, familyLabel, levelFamiliesFor } from "./productFamily";
 import { reservationTtlMinutes } from "./config";
 import { knownHoleSql, levelCapacitySql } from "./levelRoom";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
@@ -66,14 +66,23 @@ async function reserveSlotTx(
   tx: WarehouseTx,
   input: { siteId: string; itemId: string; excludeLocationIds: string[]; asBox?: boolean }
 ): Promise<Slot | null> {
+  // A box is put away as one, on a level reserved for boxes; a pair never goes on one (W-54).
+  const family = input.asBox ? BOXES_FAMILY : await itemFamilyOnSite(tx, input.siteId, input.itemId);
+  for (const levels of levelFamiliesFor(family)) {
+    const slot = await reserveOnFamilyTx(tx, { ...input, family: levels });
+    if (slot) return slot;
+  }
+  return null;
+}
+
+/** The same choice among the levels of one family. */
+async function reserveOnFamilyTx(tx: WarehouseTx, input: { siteId: string; itemId: string; excludeLocationIds: string[]; family: string }): Promise<Slot | null> {
   const exclude = input.excludeLocationIds.length
     ? Prisma.sql`AND l."id" NOT IN (${Prisma.join(input.excludeLocationIds)})`
     : Prisma.empty;
-  // A box is put away as one, on a level reserved for boxes; a pair never goes on one (W-54).
-  const family = input.asBox ? BOXES_FAMILY : await itemFamilyOnSite(tx, input.siteId, input.itemId);
   // Room = the size a person gave, else (shoe levels) the size of the biggest level of the row: see levelRoom.ts.
   const free = Prisma.sql`
-    l."productFamily" = ${family} AND l."siteId" = ${input.siteId} AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."kind" = 'LEVEL'
+    l."productFamily" = ${input.family} AND l."siteId" = ${input.siteId} AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."kind" = 'LEVEL'
     AND l."occupiedCount" + l."reservedCount" < ${levelCapacitySql("l")} AND l."manuallyFull" = false ${exclude}`;
   const reserve = async (candidate: Prisma.Sql, skipLocked: boolean) =>
     tx.$queryRaw<Slot[]>(Prisma.sql`
@@ -359,7 +368,7 @@ async function assertFamilyFits(tx: WarehouseTx, loc: LocRow, itemId: string, as
     });
   }
   const family = await itemFamilyOnSite(tx, loc.siteId, itemId);
-  if (family === loc.productFamily) return;
+  if ((levelFamiliesFor(family) as string[]).includes(loc.productFamily)) return;
   throw conflict("FAMILY_MISMATCH", `${loc.shortCode} est réservé à « ${familyLabel(loc.productFamily)} » : cet article va dans « ${familyLabel(family)} ».`, {
     locationFamily: loc.productFamily,
     itemFamily: family,

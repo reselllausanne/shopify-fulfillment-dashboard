@@ -1,5 +1,5 @@
 import { dedicatedFamilies, effectiveFamily } from "./familyFilter";
-import { familyLabel, type FamilyFacts } from "./productFamily";
+import { familyLabel, levelFamiliesFor, type FamilyFacts } from "./productFamily";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import {
@@ -367,9 +367,12 @@ export async function getPutawayBacklog(conn: WarehouseConn, siteId: string): Pr
   for (const t of tasks) {
     if (!isBoxProfile(t.profile) || t.pending + t.reserved === 0) continue;
     const family = effectiveFamily(t, dedicated);
-    const free = left.get(family) ?? 0;
-    const placeable = Math.min(free, t.pending);
-    left.set(family, free - placeable);
+    let placeable = 0;
+    for (const level of levelFamiliesFor(family)) {
+      const taken = Math.min(left.get(level) ?? 0, t.pending - placeable);
+      left.set(level, (left.get(level) ?? 0) - taken);
+      placeable += taken;
+    }
     const acc = byProfile.get(t.profile) ?? { waiting: 0, placed: 0, noRoom: 0, full: new Set<string>() };
     acc.waiting += t.pending;
     acc.placed += t.reserved;

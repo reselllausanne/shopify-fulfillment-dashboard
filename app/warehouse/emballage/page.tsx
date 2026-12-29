@@ -884,6 +884,19 @@ export default function PackingPage() {
     inTurn(code, turns.take(), () => orderScan(row, null, awb, "AWB", rowsRef.current));
   };
 
+  // Sent here by the reception desk (?code=): that pair is scanned once the orders are read. The address forgets it, a
+  // page reloaded never packs it a second time.
+  const sentHere = useRef(false);
+  useEffect(() => {
+    if (!d || sentHere.current) return;
+    sentHere.current = true;
+    const code = new URLSearchParams(window.location.search).get("code");
+    if (!code || wh.readOnly) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    onScan(code);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [d]);
+
   /** Remember the barcode for this model and size, then scan it again: the engine takes the oldest order of the pair. */
   const learnBarcode = async (row: ShippingRow) => {
     const code = unknownCode;
