@@ -208,9 +208,16 @@ export default function PackingPage() {
       return next;
     });
 
+  /** Only a pair of the stock is "packed" in the book: a pair bought for the order keeps its purchase state until the label. */
+  const isBooked = (e: PackEntry) => Boolean(e.unitId && linked) || isPicked(e.row);
+  /** Out of its parcel, nothing sent: the book has the pair in hand again. */
+  const markOut = (list: PackEntry[]) => {
+    for (const e of list) if (isBooked(e)) void markBook(e.row, "PICKED", { note: `Retirée du colis (${e.parcelLabel}).` });
+  };
+
   /** A pair taken out of its parcel by hand. A pair of another station's carton or parcel asks first: it is left open there. */
   const removeEntry = (e: PackEntry) => {
-    const failed = (r: { ok: boolean; message?: string }) => (r.ok ? undefined : flow.notify("warn", "Paire non retirée.", r.message));
+    const failed = (r: { ok: boolean; message?: string }) => (r.ok ? markOut([e]) : flow.notify("warn", "Paire non retirée.", r.message));
     if (!e.box) {
       const mine = orders.store.getSnapshot().all.find((o) => o.key === e.key && Boolean(o.station) === Boolean(e.station));
       if (!mine) return;
@@ -493,8 +500,7 @@ export default function PackingPage() {
       await closeOrder(parcel);
       return;
     }
-    // Only a pair of the stock is "packed" in the book: a pair bought for the order keeps its purchase state until the label.
-    if ((entry.unitId && linked) || isPicked(entry.row)) void markBook(entry.row, "PACKED", { note: `Mise en colis (${entry.parcelLabel}).` });
+    if (isBooked(entry)) void markBook(entry.row, "PACKED", { note: `Mise en colis (${entry.parcelLabel}).` });
     if (parcel && parcel.kind === "ORDER") {
       const others = siblingsOf(entry.parcel, known, new Set(parcel.entries.map((e) => e.key)), new Set(), parcel.entries.map((e) => e.scanCode ?? "").filter(Boolean));
       // Several open pairs: the person sees where each one is (here, its arrival date, not bought) and ticks the
@@ -953,6 +959,7 @@ export default function PackingPage() {
     if (!window.confirm(`Vider ${parcel.label} (${parcel.entries.length} paire(s)) ? Rien n'est expédié, les paires redeviennent à emballer.`)) return;
     const inside = packing.store.getSnapshot().mine.filter((e) => sessionParcelKey(e) === parcel.key);
     const r = await packing.store.remove(inside);
+    if (r.ok) markOut(boxEntriesOf(inside, rowsRef.current));
     flow.notify(r.ok ? "ok" : "warn", r.ok ? `${parcel.label} vidé.` : "Carton non vidé.", r.ok ? undefined : r.message);
   };
 

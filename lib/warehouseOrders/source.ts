@@ -1,7 +1,8 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { bookTablesExist, listOpenUnits } from "@/lib/orderbook/book";
 import type { UnitState } from "@/lib/orderbook/types";
-import type { LineFate, SaleLineInput, SaleLineSource } from "@/lib/warehouse/saleLines";
+import type { LeftPair, LineFate, SaleLineInput, SaleLineSource } from "@/lib/warehouse/saleLines";
 
 /**
  * The channel side of the sales link, read from the order book: tells the warehouse module which order lines
@@ -72,5 +73,17 @@ export const channelSaleLineSource: SaleLineSource = {
       if (fate) out.push({ channel: l.channel, lineRef: l.lineRef, ...fate });
     }
     return out;
+  },
+  async leftPairs() {
+    if (!(await bookTablesExist(prisma))) return [];
+    return prisma.$queryRaw<LeftPair[]>(Prisma.sql`
+      SELECT * FROM (
+        SELECT DISTINCT ON (a."id") a."id" AS "allocationId", a."channel", a."lineRef", e."closedAt",
+               (SELECT COUNT(*)::int FROM "OrderBookUnit" u WHERE u."channel" = a."channel" AND u."lineRef" = a."lineRef" AND u."state" IN (${Prisma.join([...LEFT])})) AS "gone"
+        FROM "WarehouseSaleAllocation" a
+        JOIN "PackingCartonEntry" e ON e."unitId" = a."unitId"::text AND e."channel" = a."channel" AND e."lineRef" = a."lineRef"
+        WHERE a."status" = 'ACTIVE' AND e."closeReason" = 'SHIPPED' AND e."closedAt" >= a."createdAt"
+        ORDER BY a."id", e."closedAt" DESC
+      ) x WHERE x."gone" > 0 ORDER BY x."closedAt"`);
   },
 };

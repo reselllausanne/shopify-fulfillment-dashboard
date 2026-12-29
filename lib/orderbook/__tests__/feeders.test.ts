@@ -79,6 +79,10 @@ describe("the shop's units", () => {
     expect(units[0]).toMatchObject({ channel: "SHOPIFY", orderRef: "#1001", lineRef: "L1", gtin: "0195866123456", express: true, countryCode: "CH", outTracking: "99.00.1" });
     expect(units[1].outTracking).toBeNull();
   });
+  it("a parcel holding the second pair leaves the first one open, with its purchase", () => {
+    const o = order({ lineItems: { nodes: [item("L1", { currentQuantity: 2, unfulfilledQuantity: 1 })] } });
+    expect(states(shopifyUnits([o], new Map([["L1", link]]), new Map([["L1", [1]]])))).toEqual(["0:OPEN:BOUGHT", "1:CONFIRMED:NONE"]);
+  });
   it("cancels the units of a dead order, drops services and lines that do not ship", () => {
     const dead = order({ cancelledAt: "2026-12-06T00:00:00Z", lineItems: { nodes: [item("L1"), item("L2", { title: "Protection du colis" }), item("L3", { requiresShipping: false })] } });
     const units = shopifyUnits([dead], new Map());
@@ -185,6 +189,14 @@ describe("Galaxus units", () => {
     expect(units[0]).toMatchObject({ channel: "GALAXUS_DIRECT", outTracking: "99.00.7", express: true });
     expect(units[2].supply).toMatchObject({ supplierRef: "03-C", tracking: "1ZC" });
   });
+  it("counts what left on the pair the desk sent, the others stay to ship (219344654: 3 ordered, 2 taken out of the carton, 1 sent)", () => {
+    const o = gOrder({ deliveryType: "warehouse_delivery", lines: [gLine("L1", { quantity: 3 })] });
+    const sent = (shipped: number, reserved = 0) => ({ L1: { ordered: 3, shipped, reserved, remaining: 3 - shipped - reserved } });
+    expect(states(galaxusUnits(o, sent(1), [], null, new Map(), new Map([["L1", [1]]])))).toEqual(["0:OPEN:NONE", "1:CONFIRMED:NONE", "2:OPEN:NONE"]);
+    expect(states(galaxusUnits(o, sent(1, 1), [], null, new Map(), new Map([["L1", [2, 1]]])))).toEqual(["0:OPEN:NONE", "1:LABELLED:NONE", "2:CONFIRMED:NONE"]);
+    // One more left than the desk saw: the first of the others.
+    expect(states(galaxusUnits(o, sent(2), [], null, new Map(), new Map([["L1", [2]]])))).toEqual(["0:CONFIRMED:NONE", "1:OPEN:NONE", "2:CONFIRMED:NONE"]);
+  });
   it("uses a spare StockX purchase of the same barcode, an outside purchase, or names the other supplier", () => {
     const o = gOrder({
       deliveryType: "warehouse_delivery",
@@ -270,6 +282,11 @@ describe("Decathlon units", () => {
     );
     expect(states(units)).toEqual(["0:CONFIRMED:NONE", "1:LABELLED:BOUGHT", "2:OPEN:NONE"]);
     expect(units[0]).toMatchObject({ channel: "DECATHLON", orderRef: "D-1", countryCode: "FR", outTracking: "99.00.3" });
+  });
+  it("counts what left on the pair the desk sent", () => {
+    const o = dOrder("SHIPPING", {}, { quantity: 2, shipmentLines: [{ quantity: 1, shipment: { shippedAt: new Date(), trackingNumber: "99.1" } }] });
+    expect(states(decathlonUnits(o))).toEqual(["0:CONFIRMED:NONE", "1:OPEN:NONE"]);
+    expect(states(decathlonUnits(o, undefined, new Map([["DL1", [1]]])))).toEqual(["0:OPEN:NONE", "1:CONFIRMED:NONE"]);
   });
   it("confirms what the marketplace says left, cancels what it dropped, ignores what is not ours yet", () => {
     expect(states(decathlonUnits(dOrder("RECEIVED")))).toEqual(["0:CONFIRMED:NONE"]);

@@ -71,7 +71,14 @@ export type SaleLineSource = {
   listOpen(): Promise<SaleLineInput[]>;
   /** What became of lines that are no longer listed. Lines without a sure answer are left out. */
   resolveFates(lines: SaleLineRow[]): Promise<LineFate[]>;
+  /**
+   * Reserved pairs whose own label went into a parcel that left, with the number of units of their line that left. Asked
+   * so that the pairs of a line shipped in several parcels leave the stock one by one, each with its own parcel.
+   */
+  leftPairs?(): Promise<LeftPair[]>;
 };
+
+export type LeftPair = { allocationId: string; channel: string; lineRef: string; gone: number };
 
 let source: SaleLineSource | null = null;
 /** Wired once by the application (the route file), like the catalogue lookups and the print sender. */
@@ -238,6 +245,31 @@ export async function settleShippedLines(db: WarehouseDb): Promise<{ shipped: nu
   return { shipped, problems };
 }
 
+/**
+ * A line shipped in several parcels: the pair whose label was in a parcel that left leaves the stock now, without
+ * waiting for the last one. Never more pairs than the units that left: past that number the label and the count
+ * disagree, and a person decides.
+ */
+export async function settleLeftPairs(db: WarehouseDb, pairs: LeftPair[]): Promise<{ shipped: number; problems: SettleProblem[] }> {
+  let shipped = 0;
+  const problems: SettleProblem[] = [];
+  for (const p of pairs) {
+    const [a] = await db.$queryRaw<{ unitId: string; orderRef: string; status: string; out: number }[]>(Prisma.sql`
+      SELECT a."unitId", a."orderRef", a."status",
+             (SELECT COUNT(*)::int FROM "WarehouseSaleAllocation" o WHERE o."channel" = a."channel" AND o."lineRef" = a."lineRef" AND o."status" = 'SHIPPED') AS "out"
+      FROM "WarehouseSaleAllocation" a WHERE a."id" = ${p.allocationId}`);
+    if (!a || a.status !== "ACTIVE" || Number(a.out) >= p.gone) continue;
+    try {
+      await shipReservation(db, { opKey: `settle:${p.allocationId}`, allocationId: p.allocationId, note: `Commande ${a.orderRef} : paire partie, le reste de la ligne suit` }, SYSTEM_ACTOR);
+      shipped += 1;
+    } catch (err) {
+      if (!isWarehouseError(err)) throw err;
+      problems.push({ allocationId: p.allocationId, unitId: a.unitId, channel: p.channel, lineRef: p.lineRef, orderRef: a.orderRef, code: err.code, message: err.message });
+    }
+  }
+  return { shipped, problems };
+}
+
 export type SyncResult = { enabled: boolean; listed: number; recorded: number; closed: number; shipped: number; problems: SettleProblem[]; at: string };
 
 /**
@@ -260,7 +292,8 @@ export async function syncSaleLines(db: WarehouseDb): Promise<SyncResult> {
     closed = (await applyLineFates(db, fates)).closed;
   }
   const settled = await settleShippedLines(db);
-  return { enabled: true, listed: open.length, recorded, closed, shipped: settled.shipped, problems: settled.problems, at };
+  const left = source.leftPairs ? await settleLeftPairs(db, await source.leftPairs()) : { shipped: 0, problems: [] };
+  return { enabled: true, listed: open.length, recorded, closed, shipped: settled.shipped + left.shipped, problems: [...settled.problems, ...left.problems], at };
 }
 
 // ───────────────────────────── Board ─────────────────────────────

@@ -52,6 +52,18 @@ export function decideState(current: { state: UnitState; stateSource: StateSourc
   return { state: proposed, changed: true, note: null };
 }
 
+/**
+ * The units of a line in the order they left. A channel only counts ("1 of 3 left"); the packing desk knows which one.
+ * Taking the first units of the line whatever the desk marked counted one parcel twice: the unit the desk sent, and
+ * the first one, still here (Galaxus 219344654, 2026-12-29: 1 sent, 2 shown as gone). `seen`: the units the desk saw
+ * leaving, oldest first; without it the first units of the line are taken.
+ */
+export function leavingOrder(quantity: number, seen: readonly number[] = []): number[] {
+  const first = [...new Set(seen)].filter((i) => i >= 0 && i < quantity);
+  const known = new Set(first);
+  return [...first, ...Array.from({ length: Math.max(0, quantity) }, (_, i) => i).filter((i) => !known.has(i))];
+}
+
 /** "#8101", "8101 " and "8101" are the same order. */
 export function plainRef(value: unknown): string {
   return String(value ?? "")
