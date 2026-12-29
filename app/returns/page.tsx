@@ -167,7 +167,7 @@ function ReturnLineProductHead({
 }
 
 type ExcludedReturnItem = ReturnableItem & {
-  excludeReason: "PRICE_OVER_LIMIT" | "SALE_OR_PROMO";
+  excludeReason: "PRICE_OVER_LIMIT" | "SALE_OR_PROMO" | "FINAL_SALE";
 };
 
 type FlowStep = 1 | 2 | 3 | 4;
@@ -254,6 +254,7 @@ function PublicReturnsWizard() {
 
   function excludeReasonMessage(reason: ExcludedReturnItem["excludeReason"]): string {
     if (reason === "PRICE_OVER_LIMIT") return copy.excludedPriceOverLimit;
+    if (reason === "FINAL_SALE") return copy.excludedFinalSale;
     return copy.excludedSaleOrPromo;
   }
 

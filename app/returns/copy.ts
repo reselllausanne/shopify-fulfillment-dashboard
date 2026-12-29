@@ -30,6 +30,7 @@ export type ReturnsCopy = {
   excludedTitle: string;
   excludedSaleOrPromo: string;
   excludedPriceOverLimit: string;
+  excludedFinalSale: string;
   returnPolicyExcluded: string;
   /** Delivered in the EU: no exchange, the return for a refund only. */
   euNoExchange: string;
@@ -244,9 +245,10 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     excludedTitle: "Articles non éligibles au retour",
     excludedSaleOrPromo:
       "Article Soldes / promo (prix barré) — retour non accepté en ligne.",
+    excludedFinalSale: "Pièce Luxe : vente finale, ni reprise ni échangée.",
     excludedPriceOverLimit: "Article à plus de CHF 650.– — retour non accepté en ligne.",
     returnPolicyExcluded:
-      "Aucun article de cette commande n'est éligible au retour en ligne (Soldes/promo ou prix > CHF 650).",
+      "Aucun article de cette commande ne peut être repris : les pièces Luxe sont en vente finale.",
     euNoExchange:
       "Commande livrée dans l'Union européenne : nous ne proposons pas d'échange, car la nouvelle taille repasserait la douane. Renvoyez l'article pour être remboursé, puis commandez la taille souhaitée.",
     quantity: "Quantité",
@@ -437,9 +439,10 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     noEligibleProducts: "No returnable items found for this order.",
     excludedTitle: "Items not eligible for return",
     excludedSaleOrPromo: "Sale / promo item (compare-at price) — online return not accepted.",
+    excludedFinalSale: "Luxury piece: final sale, no return or exchange.",
     excludedPriceOverLimit: "Item over CHF 650 — online return not accepted.",
     returnPolicyExcluded:
-      "No item on this order is eligible for an online return (sale/promo or price over CHF 650).",
+      "No item on this order can be returned: luxury pieces are a final sale.",
     euNoExchange:
       "Order delivered in the European Union: we do not offer exchanges, because the new size would go through customs again. Send the item back for a refund, then order the size you want.",
     quantity: "Quantity",
@@ -628,9 +631,10 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     noEligibleProducts: "Keine rückgabefähigen Artikel für diese Bestellung.",
     excludedTitle: "Nicht rückgabefähige Artikel",
     excludedSaleOrPromo: "Sale-/Promo-Artikel (Streichpreis) — Online-Retoure nicht möglich.",
+    excludedFinalSale: "Luxus-Artikel: vom Umtausch und von der Rückgabe ausgeschlossen.",
     excludedPriceOverLimit: "Artikel über CHF 650 — Online-Retoure nicht möglich.",
     returnPolicyExcluded:
-      "Kein Artikel dieser Bestellung ist online rückgabefähig (Sale/Promo oder Preis > CHF 650).",
+      "Kein Artikel dieser Bestellung kann zurückgegeben werden: Luxus-Artikel sind vom Umtausch ausgeschlossen.",
     euNoExchange:
       "Lieferung in die Europäische Union: Wir bieten keinen Umtausch an, da die neue Grösse erneut durch den Zoll ginge. Senden Sie den Artikel gegen Rückerstattung zurück und bestellen Sie anschliessend die gewünschte Grösse.",
     quantity: "Menge",
