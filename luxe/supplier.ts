@@ -25,6 +25,8 @@ export type Fiche = {
   closeups: number[];
   /** Photo positions with white side margins baked in: they are enlarged to fill their tile. */
   bands: number[];
+  /** Position of the photo worn by a model, shown on hover in the list. */
+  worn: number | null;
 };
 
 /** « 2010-2026 » says nothing: a span above ten years is left out. */
@@ -96,7 +98,7 @@ export function titleMaterials(house: string, title: string): string[] {
  * The piece as our page shows it, or the reason it stays out. Nothing is dropped in silence: a mark, a material or an
  * accessory we have no word for keeps the piece out, so a page never hides a flaw the supplier declares.
  */
-export function toFiche(d: SupplierDetail, checked: { house?: string; title?: string; color?: string | null; closeups?: number[]; bands?: number[] } = {}): { fiche: Fiche } | { out: string } {
+export function toFiche(d: SupplierDetail, checked: { house?: string; title?: string; color?: string | null; closeups?: number[]; bands?: number[]; worn?: number | null } = {}): { fiche: Fiche } | { out: string } {
   const condition = CONDITIONS[d.condition ?? ""];
   if (!condition) return { out: `état « ${d.condition ?? "?"} »` };
   if (!d.ready || d.location !== "Netherlands") return { out: `stock : ${d.location || "?"}` };
@@ -142,6 +144,7 @@ export function toFiche(d: SupplierDetail, checked: { house?: string; title?: st
       inclusions: inclusions.known,
       closeups: checked.closeups ?? [],
       bands: checked.bands ?? [],
+      worn: checked.worn ?? null,
     },
   };
 }
