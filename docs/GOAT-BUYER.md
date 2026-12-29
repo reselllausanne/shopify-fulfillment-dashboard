@@ -44,7 +44,7 @@ dollar of the day × 1.081 + 20 CHF, + 4 % for PayPal's exchange fee (`GOAT_PAYP
 
 | GOAT's history | What happens |
 | --- | --- |
-| shows the order | written in the order book (GOAT + order number), StockX line held, phone |
+| shows the order | written in the order book (GOAT + order number), StockX line held, phone; the product is read again at GOAT and our prices follow (the pair taken may have been the last at that price) |
 | does not show it, less than 7 h | nothing: the pair stays kept |
 | does not show it after 7 h | the link is dead, the pair is free, a new link after 12 h |
 | cancelled | the pair is free, phone |

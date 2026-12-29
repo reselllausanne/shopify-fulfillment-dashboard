@@ -300,6 +300,10 @@ async function storeAsks(rows: Array<{ id: string; asks: StoredAsks }>, live: bo
   );
 }
 
+/** Our products linked to one GOAT product. */
+export const linkedByGoatId = (goatId: number): Promise<LinkedProduct[]> =>
+  prisma.$queryRawUnsafe<LinkedProduct[]>(`SELECT "kickdbProductId" AS id, "goatId", "asks", "inUse" FROM "GoatProductLink" WHERE "goatId" = $1::int AND "status" = 'LINKED'`, goatId);
+
 /** GOAT itself for one product: exact price for Switzerland, sizes really on sale. */
 export async function refreshGoatLive(p: LinkedProduct, readLive: (goatId: number) => Promise<Map<string, number>> = fetchGoatLiveAsks): Promise<{ asks: StoredAsks; reprice: boolean }> {
   const live = await readLive(p.goatId);

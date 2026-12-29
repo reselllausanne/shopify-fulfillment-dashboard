@@ -146,6 +146,17 @@ async function styleOfUnit(gtin: string | null): Promise<string | null> {
   return rows[0]?.style ?? null;
 }
 
+/** GOAT itself for one product (1 credit), then our prices and stock of every size, then the feeds. */
+async function rereadGoatPrices(goatId: number): Promise<void> {
+  const [{ linkedByGoatId, refreshGoatLive }, { ingestPcktPricesForProducts }, { flushStxRefreshMarketplaceFeedPush }] = await Promise.all([import("@/pckt/goatPrices"), import("@/pckt/ingest"), import("@/galaxus/ops/stxRefreshFeedPush")]);
+  const products = await linkedByGoatId(goatId);
+  for (const p of products) await refreshGoatLive(p);
+  if (!products.length) return;
+  const r = await ingestPcktPricesForProducts(products.map((p) => p.id));
+  if (r.errors.length) throw new Error(String(r.errors[0]));
+  flushStxRefreshMarketplaceFeedPush();
+}
+
 export function liveBuyDeps(): BuyDeps {
   return {
     taken,
@@ -161,5 +172,6 @@ export function liveBuyDeps(): BuyDeps {
       await hold(job.key, `achetée sur GOAT ${goatOrder}`);
     },
     notify: notifyNtfy,
+    reread: rereadGoatPrices,
   };
 }
