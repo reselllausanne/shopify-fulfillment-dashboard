@@ -20,7 +20,10 @@ import { startSavGorgiasLoop } from "@/lib/sav/gorgiasSyncLoop";
 import { startUnbuyableRefundLoop } from "@/lib/unbuyableRefund/loop";
 import { startElsewhereFillLoop } from "@/lib/orderbook/elsewhereFill";
 import { startBuyerAliveWatchLoop } from "@/lib/stockxBuyer/aliveWatch";
+import { startPriceGuardLoop } from "@/lib/priceGuard/watch";
+import { startTroubleWatchLoop } from "@/lib/stockxBuyer/troubleWatch";
 import { startGoatOrderAlertLoop } from "@/lib/orderbook/goatOrderAlert";
+import { startShopOrderAlertLoop } from "@/lib/orderbook/shopOrderAlert";
 import { startExchangeLoop } from "@/lib/sav/exchangeLoop";
 import { startSavWeeklyLoop } from "@/lib/sav/weekly";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
@@ -89,6 +92,10 @@ async function run() {
   startAlertsLoop();
   // On unless STOCKX_BUYER_ALIVE_WATCH=0: the phone rings when the StockX buyer is off or silent and nobody asked for it.
   startBuyerAliveWatchLoop();
+  // On unless SALE_TROUBLE_WATCH=0: a sold pair the buyer will not buy (too expensive, no seller, never tried) rings the phone, once.
+  startTroubleWatchLoop();
+  // On unless PRICE_GUARD=0: the price stream is alive, and a random sample of what we sell is above today's purchase price.
+  startPriceGuardLoop();
   // Off unless LOST_PARCEL_SCAN=1: shipped parcels silent at La Poste for 3 business days → SAV task.
   startLostParcelLoop();
   // On when the Swiss Post tracking credentials exist: parcels we sent, followed until delivered or back to us
@@ -103,6 +110,8 @@ async function run() {
   startElsewhereFillLoop();
   // On unless GOAT_ORDER_ALERT=0: an order on a pair sold at a GOAT price rings the phone, once (lib/orderbook/goatOrderAlert.ts).
   startGoatOrderAlertLoop();
+  // On unless SHOP_ORDER_ALERT=0: the same for an article of Companys or Tally Weijl (lib/orderbook/shopOrderAlert.ts).
+  startShopOrderAlertLoop();
   // Size exchanges: release the ones checked ok, hand the paid ones to the buyer (lib/sav/exchange.ts).
   startExchangeLoop();
   // Monday morning: what the SAV decided alone in the week (lib/sav/weekly.ts). SAV_WEEKLY=off stops it.

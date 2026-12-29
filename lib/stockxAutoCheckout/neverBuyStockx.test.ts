@@ -91,6 +91,16 @@ describe("NEVER_BUY_STOCKX", () => {
     expect(isNeverBuyStockx({ gtin: "191448538825" }, { directDelivery: true }).blocked).toBe(true);
   });
 
+  it("UGG collaborations are bought, also when the name says Mini or Platform (2026-12-29)", () => {
+    expect(isNeverBuyStockx({ title: "UGG Classic Ultra Mini Boot Palace Navy Camo", sku: "1172071-BCM-42" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ sku: "1172071-BCM-42" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "UGG Classic Ultra Mini Boot Madhappy Calm (Women's)" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "UGG Classic Mini Boot Reese Cooper Black" }).blocked).toBe(false);
+    // A collab word does not open the other rules.
+    expect(isNeverBuyStockx({ title: "Supreme Big Logo Beanie Red" }).blocked).toBe(true);
+    expect(isNeverBuyStockx({ title: "UGG Classic Ultra Mini Boot Black" }).blocked).toBe(true);
+  });
+
   it("keeps other UGG and non-UGG minis buyable", () => {
     expect(isNeverBuyStockx({ title: "UGG Tasman Slipper Chestnut (Women's)" }).blocked).toBe(false);
     expect(isNeverBuyStockx({ title: "Ugg Tazz Slipper Mustard Seed (Women's) (40)" }).blocked).toBe(false);
