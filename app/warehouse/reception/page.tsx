@@ -78,12 +78,13 @@ async function enterPair(ident: Ident, input: { opKey: string; siteId: string; o
 }
 
 /**
- * The order that waits for this model and size, by every barcode known of it (`asked`: the one already checked). The code read on the box may be
- * another one (unknown to the orders), and a pair found by its name was never asked to the order book at all.
+ * The order that waits for this model and size, by every barcode known of it: the code read on the box may be another one
+ * (unknown to the orders), and a pair found by its name was never asked to the order book at all. An order book that does
+ * not answer is an error, never « nobody waits ».
  */
-async function orderWaiting(ident: Ident, asked: string | null): Promise<{ orderRef: string; gtin: string; pairs: number } | null> {
+async function orderWaiting(ident: Ident): Promise<{ orderRef: string; gtin: string; pairs: number } | null> {
   if (ident.step !== "ready") return null;
-  const gtins = [...new Set([ident.gtin, ident.item?.gtin, ident.candidate?.gtin].map((g) => String(g ?? "").trim()).filter((g) => g && g !== asked))];
+  const gtins = [...new Set([ident.gtin, ident.item?.gtin, ident.candidate?.gtin].map((g) => String(g ?? "").trim()).filter(Boolean))];
   for (const gtin of gtins) {
     const { hits } = await whGet<SurplusLookup>("shipping/surplus", { code: gtin });
     const open = hits.filter((h) => h.open && !h.packed);
@@ -108,7 +109,7 @@ function NewPairForm({ gtin, ident, onIdent, onDone, onCancel }: { gtin: string;
   const [opKey] = useState(() => newOpKey("desk"));
   // Every active depositor, with or without a signed deposit agreement (NER, XNT, Malo… hold pairs without one; the
   // server takes a partner pair without agreement too). Our own pseudo-partner « resell_lausanne » is « Mes paires ».
-  const waiting = useLoad(() => orderWaiting(ident, gtin || null), [ident, gtin], { enabled: ident.step === "ready" });
+  const waiting = useLoad(() => orderWaiting(ident), [ident], { enabled: ident.step === "ready" });
   const depositors = (partners.data ?? []).filter((p) => p.active && !/^resell[_ ]?lausanne$/i.test(p.name ?? ""));
 
   const save = async () => {
@@ -282,8 +283,7 @@ export default function ReceptionPage() {
         // Its orders are all served or cancelled: ours, new, in stock at once. No question, no click: the label comes out.
         // Not when every pair ordered is still in an open carton: that box may be one of them, read again.
         if (verdict.reason !== "ALL_PACKED" && ident.step === "ready" && !ident.warning && wh.siteId && !wh.readOnly) {
-          // Asked again to the order book alone, this barcode included: an answer it could not give stops here.
-          const waits = await orderWaiting(ident, null);
+          const waits = await orderWaiting(ident);
           if (waits) {
             setMode({ kind: "order", orderRef: waits.orderRef, words: `La commande ${waits.orderRef} attend cette paire : à emballer, pas à ranger.`, code: waits.gtin });
             flow.notify("warn", `Commande ${waits.orderRef} ouverte pour cette paire.`, "Elle part : la donner à l'emballage.");
