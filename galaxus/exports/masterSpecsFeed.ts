@@ -160,7 +160,7 @@ function pickTrait(traits: any, keys: string[]) {
 }
 
 /** A text the scraper wrote in manualNote: `descriptionText` (Reichelt, Companys, Tally Weijl), `material`. */
-function readNoteText(manualNote: unknown, field: "descriptionText" | "material"): string | null {
+export function readNoteText(manualNote: unknown, field: "descriptionText" | "material"): string | null {
   if (!manualNote || typeof manualNote !== "string") return null;
   try {
     const value = JSON.parse(manualNote)?.[field];

@@ -5,7 +5,7 @@
  * Two lists come from that search and must say the same thing: the articles with their sizes, and the sizes alone.
  */
 import { GALAXUS_SHELF_OVER_NET } from "@/app/lib/companysOffers";
-import { isValidEan13, offerDescription, offeredPieces, type ScrapedOffer } from "@/app/lib/scrapedShop";
+import { germanText, isValidEan13, offerDescription, offeredPieces, type ScrapedOffer } from "@/app/lib/scrapedShop";
 import { galaxusSizes, tallyKind } from "@/app/lib/scrapedShopKinds";
 import { scraperMarginPercent } from "@/app/lib/scraperCheapFloor";
 import { scraperFetchText } from "@/app/lib/scraperProxy";
@@ -340,7 +340,7 @@ function toOffer(p: TallyProduct, s: TallySize, gtin: string, kind: string, size
       shopStock: s.stock,
       shopSize: s.size,
       shopShelf: p.shelves.join(" > ") || null,
-      descriptionText: offerDescription(p.description ?? `${p.title} von Tally Weijl.`, [["Material", p.composition]]),
+      descriptionText: offerDescription(germanText(p.description) ?? `${p.title} von Tally Weijl.`, [["Material", p.composition]]),
       material: p.composition,
       family: p.family,
     }),
