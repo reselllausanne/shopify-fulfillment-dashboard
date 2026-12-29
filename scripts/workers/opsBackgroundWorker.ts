@@ -21,6 +21,7 @@ import { startUnbuyableRefundLoop } from "@/lib/unbuyableRefund/loop";
 import { startElsewhereFillLoop } from "@/lib/orderbook/elsewhereFill";
 import { startBuyerAliveWatchLoop } from "@/lib/stockxBuyer/aliveWatch";
 import { startGoatOrderAlertLoop } from "@/lib/orderbook/goatOrderAlert";
+import { startShopOrderAlertLoop } from "@/lib/orderbook/shopOrderAlert";
 import { startExchangeLoop } from "@/lib/sav/exchangeLoop";
 import { startSavWeeklyLoop } from "@/lib/sav/weekly";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
@@ -100,6 +101,8 @@ async function run() {
   startElsewhereFillLoop();
   // On unless GOAT_ORDER_ALERT=0: an order on a pair sold at a GOAT price rings the phone, once (lib/orderbook/goatOrderAlert.ts).
   startGoatOrderAlertLoop();
+  // On unless SHOP_ORDER_ALERT=0: the same for an article of Companys or Tally Weijl (lib/orderbook/shopOrderAlert.ts).
+  startShopOrderAlertLoop();
   // Size exchanges: release the ones checked ok, hand the paid ones to the buyer (lib/sav/exchange.ts).
   startExchangeLoop();
   // Monday morning: what the SAV decided alone in the week (lib/sav/weekly.ts). SAV_WEEKLY=off stops it.
