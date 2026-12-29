@@ -6,9 +6,10 @@ import { answerShelfCheck, pendingWaitUntil, readShelfChecks, writeShelfChecks, 
 
 describe("pendingWaitUntil", () => {
   const now = Date.parse("2026-12-15T10:00:00Z");
-  it("pending: 5 days after the order at most", () => {
-    const until = pendingWaitUntil({ status: "pending", orderedAt: "2026-12-14T10:00:00Z", deadline: null }, now);
-    expect(until?.toISOString()).toBe("2026-12-19T10:00:00.000Z");
+  it("told: 5 days after the order at most; nobody told yet: two days more", () => {
+    const o = { status: "pending" as const, orderedAt: "2026-12-14T10:00:00Z", deadline: null };
+    expect(pendingWaitUntil({ ...o, notifiedAt: "2026-12-14T11:00:00Z" }, now)?.toISOString()).toBe("2026-12-19T10:00:00.000Z");
+    expect(pendingWaitUntil(o, now)?.toISOString()).toBe("2026-12-21T10:00:00.000Z");
   });
   it("no answer, or answered: nothing to wait for", () => {
     expect(pendingWaitUntil({ status: "no", orderedAt: "2026-12-14T10:00:00Z", deadline: null }, now)).toBeNull();
