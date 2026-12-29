@@ -1,9 +1,10 @@
 /** Public portal: every item is returnable since 23.12 (see resolveReturnExcludeReason); the CHF 650 mark is kept for reporting. */
 export const PUBLIC_RETURN_MAX_UNIT_PRICE_CHF = 650;
 
-export type ReturnExcludeReason = "PRICE_OVER_LIMIT" | "SALE_OR_PROMO";
+export type ReturnExcludeReason = "PRICE_OVER_LIMIT" | "SALE_OR_PROMO" | "FINAL_SALE";
 
 export type ReturnEligibilityInput = {
+  sku?: string | null;
   /** What the customer paid for one unit, after every discount (codes, automatic discounts). */
   unitAmount: number | null;
   /**
@@ -96,15 +97,21 @@ export function isSaleOrPromoItem(input: ReturnEligibilityInput): boolean {
   return false;
 }
 
+/** A Luxe piece: by its article number, which stays on the order whatever happens to the product, or by its tag. */
+export const isFinalSale = (input: Pick<ReturnEligibilityInput, "sku" | "productTags">): boolean =>
+  Boolean(input.sku?.startsWith("LUX-")) || (input.productTags ?? []).some((tag) => tag.trim().toLowerCase() === "luxe");
+
 /**
  * Théo, 23.12: every item can be returned (« on va accepter tous les retours, ça sera plus simple »): soldes, 48 h
  * pairs, our own stock, discounts, prices over CHF 650. Only the 14-day window after delivery applies (returnWindow.ts).
  * The detectors above (sale, struck price, price limit) stay for reporting; they no longer exclude anything.
+ * One exception (Théo, 29.12): the Luxe pieces are a final sale. Only for Swiss deliveries: an EU order never comes
+ * here (createAndOpenReturn, 14-day withdrawal right).
  */
 export function resolveReturnExcludeReason(
-  _input: ReturnEligibilityInput
+  input: ReturnEligibilityInput
 ): ReturnExcludeReason | null {
-  return null;
+  return isFinalSale(input) ? "FINAL_SALE" : null;
 }
 
 export function splitReturnableByEligibility<T extends ReturnEligibilityInput>(

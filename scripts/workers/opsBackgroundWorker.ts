@@ -29,6 +29,7 @@ import { startSavWeeklyLoop } from "@/lib/sav/weekly";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
 import { startGoatBuyerLoop } from "@/lib/goat/buyer";
 import { startGoatFollowLoop } from "@/lib/goat/follow";
+import { startLuxeLoop } from "@/luxe/loop";
 import { startGalaxusPortalLoop } from "@/lib/galaxus/portalDownload";
 import { startPartnerPayoutsLoop } from "@/lib/partnerPayouts/loop";
 import { startVintedMonitorLoop } from "@/lib/vintedMonitor/service";
@@ -74,6 +75,8 @@ async function run() {
   startOrderBookLoop();
   startGalaxusPortalLoop();
   startGoatFollowLoop();
+  // On unless LUXE_WATCH=0: Luxe pieces read at the supplier every 6 h, their orders ring the phone, promo codes kept off them (luxe/loop.ts).
+  startLuxeLoop();
   startGoatBuyerLoop();
   startMailTrackingLoop();
   startStockxSyncLoop();

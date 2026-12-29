@@ -1026,7 +1026,7 @@ function enforcePublicReturnPolicy(lines: ReturnableLine[], options: { euDeliver
   if (excluded.length > 0) {
     throw new ShopifyReturnRequestError(
       "RETURN_POLICY_EXCLUDED",
-      "No returnable items under the return policy (sale/promo or price over limit).",
+      "No returnable items under the return policy (final sale).",
       422,
       {
         excluded: excluded.map((line) => ({
