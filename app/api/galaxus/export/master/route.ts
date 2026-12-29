@@ -33,6 +33,8 @@ import {
   resolveGalaxusDescription,
   resolveGalaxusProductCategoryPath,
 } from "@/galaxus/exports/productClassification";
+import { readNoteText } from "@/galaxus/exports/masterSpecsFeed";
+import { parseSupplierKeyFromVariantId } from "@/galaxus/exports/supplierKey";
 import { extractKickdbClassificationSignals } from "@/galaxus/kickdb/classificationSignals";
 
 export const runtime = "nodejs";
@@ -159,7 +161,9 @@ function buildProductCategory(
   fallbackTitle?: string | null,
   rawJson?: unknown,
   brand?: string | null,
-  sizeRaw?: string | null
+  sizeRaw?: string | null,
+  supplierKey?: string | null,
+  supplierProductType?: string | null
 ): string {
   const signals = extractKickdbClassificationSignals(rawJson);
   return resolveGalaxusProductCategoryPath({
@@ -175,6 +179,8 @@ function buildProductCategory(
     breadcrumbAliases: signals.breadcrumbAliases.length > 0 ? signals.breadcrumbAliases : null,
     brand: brand ?? payload?.brand ?? null,
     sizeRaw: sizeRaw ?? null,
+    supplierKey: supplierKey ?? null,
+    supplierProductType: supplierProductType ?? null,
   });
 }
 
@@ -508,16 +514,21 @@ export async function GET(request: Request) {
     const variantName = fallbackTitle;
     const rawKickdbJson = (product as any)?.rawJson ?? null;
     const brandForClassify = supplierBrand || payload?.brand || product?.brand || null;
+    // Same inputs as the daily file (masterSpecsFeed.ts): without them a skirt of Tally Weijl left here as a shirt.
+    const supplierKey = parseSupplierKeyFromVariantId(String(supplierVariant?.supplierVariantId ?? ""));
+    const supplierProductType = supplierVariant?.supplierProductType ?? null;
     const category = buildProductCategory(
       payload,
       fallbackTitle,
       rawKickdbJson,
       brandForClassify,
-      supplierVariant?.sizeRaw ?? null
+      supplierVariant?.sizeRaw ?? null,
+      supplierKey,
+      supplierProductType
     );
     const signals = extractKickdbClassificationSignals(rawKickdbJson);
     const description = resolveGalaxusDescription({
-      description: payload?.description ?? null,
+      description: payload?.description ?? readNoteText(supplierVariant?.manualNote, "descriptionText") ?? null,
       title: fallbackTitle,
       brand: brandForClassify,
       category: signals.category ?? payload?.category ?? null,
@@ -529,6 +540,8 @@ export async function GET(request: Request) {
           : payload?.breadcrumbs?.map((item) => item.value ?? "").filter(Boolean) ?? null,
       breadcrumbAliases: signals.breadcrumbAliases.length > 0 ? signals.breadcrumbAliases : null,
       sizeRaw: supplierVariant?.sizeRaw ?? null,
+      supplierKey,
+      supplierProductType,
     });
 
     const manufacturerBase =

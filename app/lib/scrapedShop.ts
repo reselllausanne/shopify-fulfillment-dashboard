@@ -33,6 +33,34 @@ export function isValidEan13(value: string): boolean {
   return (10 - (sum % 10)) % 10 === Number(value[12]);
 }
 
+const MODEL_SIZE = /\b(1[5-9]\d|20\d)\s?cm\b|\b1[.,][5-9]\d\s?m\b/i;
+const MODEL_WORD = /\b(model|modell|wear(s|ing)|trägt|träit|treit)\b/i;
+const DIALECT = /\b(isch|dä|dere|eme|mitere|enkli|chasch|chli|nöd|git|uf|jedi|dini|sini|schöni|bequemi|eifach|grössi|sim|üsere|jedem?\s+aalass)\b|(?<!\p{L})[ds][’'\u00b4]\p{Lu}|schtil/iu;
+const FOREIGN = [
+  /\b(the|these|with|and|our|is|are|be|they|this|for|made|from|by|to|when|your|you|a|of|it|has|features|wear(s|ing)?|size)\b/gi,
+  /\b(og|med|til|af|på|som|har|eller|fra|denne|ermer|ærmer|hela|och|størrelse)\b/gi,
+  /\b(le|la|les|un|une|est|et|avec|pour|ce|cette|qui|que|dans|du|ton|tes|sur|sa|ses|il|elle)\b/gi,
+];
+const GERMAN = /\b(und|mit|der|die|das|ist|für|ein|eine[nmrs]?|aus|von|vo[mn]|im|in|zu[mr]?|sich|den|dem|des|dies\w*|sorgt|sowie|auf|am|an|oder|ideal|perfekt)\b/gi;
+
+/**
+ * The sentences of a shop's text a German page can carry, or null. The shop mixes in the size its model wears, and some
+ * texts in Swiss German, English, French or Danish. Sentence by sentence: the rest of the text is good.
+ */
+export function germanText(text: string | null | undefined): string | null {
+  const count = (s: string, words: RegExp) => s.match(words)?.length ?? 0;
+  const kept = String(text ?? "")
+    .split(/\n+|(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => {
+      if (!/\p{L}{2}/u.test(s) || DIALECT.test(s) || (MODEL_SIZE.test(s) && MODEL_WORD.test(s))) return false;
+      const foreign = Math.max(...FOREIGN.map((words) => count(s, words)));
+      const german = count(s, GERMAN);
+      return foreign <= german || (foreign === 1 && s.split(/\s+/).length < 5);
+    });
+  return kept.join(" ") || null;
+}
+
 /** The text of the Galaxus page: the shop's description, then the facts it does not repeat. */
 export function offerDescription(text: string, facts: Array<[string, string | null | undefined]>): string {
   const lines = facts.filter(([, value]) => value?.trim()).map(([name, value]) => `${name}: ${value!.trim().replace(/\.$/, "")}.`);

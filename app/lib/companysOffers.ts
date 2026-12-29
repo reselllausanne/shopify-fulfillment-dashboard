@@ -8,7 +8,7 @@
  */
 import { companysSourcesAgree } from "@/app/lib/companysCatalog";
 import type { CompanysProduct, CompanysSize } from "@/app/lib/companysClient";
-import { offerDescription, isValidEan13, offeredPieces, type ScrapedOffer } from "@/app/lib/scrapedShop";
+import { germanText, offerDescription, isValidEan13, offeredPieces, type ScrapedOffer } from "@/app/lib/scrapedShop";
 import { companysKind, galaxusSizes } from "@/app/lib/scrapedShopKinds";
 import { scraperMarginPercent } from "@/app/lib/scraperCheapFloor";
 
@@ -93,7 +93,7 @@ function toOffer(product: CompanysProduct, size: CompanysSize, kind: string, siz
       shopStock: size.stock,
       shopSize: size.size,
       shopShelf: [product.shopGroup?.label, product.modelGroup].filter(Boolean).join(" > ") || null,
-      descriptionText: offerDescription(product.description ?? `${product.title} von ${product.brand}.`, [
+      descriptionText: offerDescription(germanText(product.description) ?? `${product.title} von ${product.brand}.`, [
         ["Material", product.composition], ["Futter", product.lining], ["Füllung", product.filling], ["Passform", product.fit],
         ["Länge", product.length], ["Ärmel", product.sleeve], ["Pflege", product.care.map((c) => c.replace(/\.$/, "")).join(", ")],
       ]),
