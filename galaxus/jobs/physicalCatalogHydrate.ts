@@ -95,7 +95,7 @@ export async function resolvePhysicalCatalogIdentity(
     const api = await fromKickdbApi(clean);
     if (api) return api;
   } catch (error) {
-    console.warn("[galaxus][physical-recovery] kickdb hydrate failed", {
+    console.warn("[galaxus][catalog-identity] kickdb hydrate failed", {
       gtin: clean,
       error: error instanceof Error ? error.message : String(error),
     });

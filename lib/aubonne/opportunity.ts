@@ -247,7 +247,7 @@ export const loadOpenOrders = cached(SHORT_TTL_MS, async (): Promise<OpenOrder[]
          AND o."cancelledAt" IS NULL AND o."archivedAt" IS NULL
          AND l."warehouseMarkedShippedAt" IS NULL AND COALESCE(l.gtin, '') <> ''
          AND NOT EXISTS (SELECT 1 FROM "GalaxusStockxMatch" m WHERE m."galaxusOrderLineId" = l.id)
-         AND NOT EXISTS (SELECT 1 FROM "GalaxusExternalBuy" e WHERE e."galaxusOrderLineId" = l.id)
+         AND NOT EXISTS (SELECT 1 FROM "GalaxusExternalBuy" e WHERE e."galaxusOrderLineId" = l.id AND e."cancelledAt" IS NULL)
          AND NOT EXISTS (SELECT 1 FROM "ShipmentItem" si WHERE si."orderId" = o.id)`,
       GALAXUS_OPEN_DAYS
     ),

@@ -162,7 +162,7 @@ export function issueOf(u: UnitFacts, now: Date, shelf: ShelfWord = null): TodoI
     if (since >= NO_TRACKING_AFTER_DAYS) return { kind: "NO_TRACKING", text: `Achetée il y a ${since} j${u.supplierName ? ` (${u.supplierName})` : ""}, toujours sans numéro de colis.` };
   }
   if ((u.state === "BOUGHT" || u.state === "IN_TRANSIT") && u.eta && u.eta.getTime() < now.getTime() - DAY) {
-    return { kind: "LATE", text: `Livraison promise le ${day(u.eta)}, pas arrivée.` };
+    return { kind: "LATE", text: `Livraison ${/^goat$/i.test(u.supplierName ?? "") ? "estimée au" : "promise le"} ${day(u.eta)}, pas arrivée.` };
   }
   // Same delay as « Commandes ouvertes »: a row it calls late must offer something to do here.
   if (u.state === "BOUGHT" || u.state === "IN_TRANSIT") {

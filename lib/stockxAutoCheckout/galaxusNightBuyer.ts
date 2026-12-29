@@ -367,7 +367,7 @@ export async function buildNightQueue(opts: {
       select: { galaxusOrderLineId: true, unitIndex: true, stockxOrderNumber: true, stockxStatus: true },
     }),
     (prisma as any).galaxusExternalBuy.findMany({
-      where: { galaxusOrderLineId: { in: lineIds } },
+      where: { galaxusOrderLineId: { in: lineIds }, cancelledAt: null },
       select: { galaxusOrderLineId: true, unitIndex: true },
     }),
   ]);

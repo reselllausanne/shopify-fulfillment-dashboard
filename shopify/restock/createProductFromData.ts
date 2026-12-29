@@ -18,9 +18,8 @@ import {
  * (Nike, ...). No KickDB involved: brand / name / images / GTIN per size come
  * from the page, sell price + stock are typed by the operator.
  *
- * Galaxus: rows are written as `ner:` SupplierVariants (same shape as
- * physicalStockRecovery) so the NEXT regular feed run (02h stock/price, 04h master/specs)
- * picks them up. No push is triggered here.
+ * Galaxus: rows are written as `stx_` SupplierVariants, like a StockX product, so the NEXT regular feed run
+ * (02h stock/price, 04h master/specs) picks them up. No push is triggered here.
  */
 
 const VAT_DIVISOR = 1.081;

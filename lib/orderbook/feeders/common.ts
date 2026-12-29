@@ -49,7 +49,8 @@ export function supplyFromLink(link: PurchaseLink | null | undefined): Supply {
   const tracking = text(link.tracking);
   return {
     stage: stage === "SUPPLIER_CANCELLED" ? "CANCELLED" : stage === "ARRIVED" ? "ARRIVED" : tracking ? "IN_TRANSIT" : "BOUGHT",
-    supplierName: "STOCKX",
+    // A purchase made on GOAT keeps the same record, its number says so (lib/goat/link.ts).
+    supplierName: /^GOAT-/i.test(String(link.stockxOrderNumber ?? "")) ? "GOAT" : "STOCKX",
     supplierRef: text(link.stockxOrderNumber),
     tracking,
     eta: stage === "BOUGHT" ? (link.eta ?? null) : null,

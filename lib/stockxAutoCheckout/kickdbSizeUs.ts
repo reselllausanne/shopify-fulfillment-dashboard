@@ -64,9 +64,9 @@ export function sizeVerdictFromVariants(
   if (!tokens.size && hits.every((h) => !String(h.sizeUs ?? "").trim())) {
     return { kind: "eu_only", eu: normalizeEuLabel(String(hits[0]!.sizeEu)) };
   }
-  // Plain "US 13" is ambiguous only on kids charts, and no kids size reaches EU 41
-  // (#8236 NB 9060 EU 47.5): the gender-aware brand chart and the EU tile pick the size.
-  if (!tokens.size && Number(eu) >= 41 && hits.every((h) => /^US\s*\d{1,2}(?:\.5)?$/i.test(String(h.sizeUs ?? "").trim()))) {
+  // Plain "US 13" is ambiguous only on kids charts, and no kids chart reaches EU 41 (#8236 NB 9060 EU 47.5, #8357 the same
+  // shoe in 39.5): on a chart that does, the gender-aware brand chart and the EU tile pick the size.
+  if (!tokens.size && Number(eu) >= 16 && withEu.some((v) => parseFloat(normalizeEuLabel(String(v.sizeEu))) >= 41) && hits.every((h) => /^US\s*\d{1,2}(?:\.5)?$/i.test(String(h.sizeUs ?? "").trim()))) {
     return { kind: "eu_only", eu: normalizeEuLabel(String(hits[0]!.sizeEu)) };
   }
   return {

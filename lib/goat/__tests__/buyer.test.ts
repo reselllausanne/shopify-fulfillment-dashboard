@@ -3,10 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GoatCostModel } from "@/lib/stockxBuyer/goatWatch";
-import { draftCostChf, draftProblem, mayWrite, payGate, readDraft, readPayAnswer, type GoatDraft } from "../buyRules";
-import { buyOnGoat, dueJobs, settleCrashed, type BuyDeps, type GoatJob } from "../buyer";
-import type { PayResult } from "../checkout";
-import { goatHalt, listClaims, oneAtATime, pairKeyOf, readClaim, REFUSED_MS, spentToday, STALE_MS, takenByGoat, writeClaim, type Claim } from "../claims";
+import { draftCostChf, draftProblem, mayWrite, PAYPAL_PATH, paypalGate, readDraft, readPaypalAnswer, type GoatDraft, type PaypalAnswer } from "../buyRules";
+import { buyOnGoat, dueJobs, settleWaiting, type BuyDeps, type GoatJob } from "../buyer";
+import { LINK_MS, listClaims, oneAtATime, pairKeyOf, readClaim, REFUSED_MS, spentToday, STALE_MS, takenByGoat, writeClaim, type Claim } from "../claims";
 
 const model: GoatCostModel = { usdChf: 0.8, shipUsd: 50, vat: 0.081, importFeeChf: 20, minSavingChf: 30, minSavingPct: 0.12 };
 const ADDRESS = 103838673;
@@ -24,16 +23,18 @@ const want = { goatId: 674123, sizeUs: "10", saleChf: 230, channel: "GALAXUS" as
 const limits = { addressId: ADDRESS, spentTodayChf: 0, model };
 
 const job = (o: Partial<GoatJob> = {}): GoatJob => ({ ...want, key: "galaxus:line1:0", unitId: "u1", orderRef: "212881326", title: "Jordan 1 High FlyEase", slug: "aj1", url: "https://www.goat.com/sneakers/aj1", ...o });
-const deps = (o: { taken?: BuyDeps["taken"]; pay?: () => Promise<PayResult>; draft?: GoatDraft; record?: BuyDeps["record"]; checkout?: BuyDeps["checkout"] } = {}) => {
-  const pay = vi.fn(o.pay ?? (async () => ({ kind: "paid" }) as PayResult));
+const LINK = "https://www.paypal.com/checkoutnow?token=0AB12345CD678901E";
+const deps = (o: { taken?: BuyDeps["taken"]; ask?: () => Promise<PaypalAnswer>; draft?: GoatDraft; record?: BuyDeps["record"]; checkout?: BuyDeps["checkout"]; history?: Array<[string, string | null]> } = {}) => {
+  const ask = vi.fn(o.ask ?? (async () => ({ kind: "link", url: LINK }) as PaypalAnswer));
   const d = {
     taken: vi.fn(o.taken ?? (async () => null)),
-    checkout: vi.fn(o.checkout ?? (async (_w, fn) => fn({ draft: o.draft ?? draft(), pay }))) as BuyDeps["checkout"],
+    checkout: vi.fn(o.checkout ?? (async (_w, fn) => fn({ draft: o.draft ?? draft(), ask }))) as BuyDeps["checkout"],
     model: async () => model,
+    history: vi.fn(async () => new Map(o.history ?? [])),
     record: vi.fn(o.record ?? (async () => {})),
     notify: vi.fn(async () => true),
   };
-  return { ...d, pay };
+  return { ...d, ask };
 };
 const at = { now: () => NOW };
 
@@ -43,7 +44,7 @@ beforeEach(() => {
 
 describe("what may be paid", () => {
   it("the right pair, new, to the warehouse, with a margin", () => {
-    expect(draftCostChf(draft(), model)).toBeCloseTo(175 * 0.8 * (1.081 + 0.02) + 20, 2);
+    expect(draftCostChf(draft(), model)).toBeCloseTo(175 * 0.8 * (1.081 + 0.04) + 20, 2);
     expect(draftProblem(draft(), want, limits)).toBeNull();
   });
   it.each([
@@ -56,9 +57,17 @@ describe("what may be paid", () => {
     ["over 500 CHF", draft({ finalPriceCents: 60000, pricingBreakdown: { total: { localizedAmount: { amountUsdCents: 60000 } } } }), { saleChf: 2000 }, {}, /500 CHF par paire/],
     ["over 1000 CHF in the day", draft(), {}, { spentTodayChf: 900 }, /1000 CHF par jour/],
     ["over the person's limit", draft(), {}, { maxChf: 150 }, /limite donnée/],
-    ["at a loss once the card fee is counted", draft(), { saleChf: 178 }, {}, /à perte/],
+    ["at a loss once the exchange fee is counted", draft(), { saleChf: 178 }, {}, /à perte/],
     ["an unknown sale price", draft(), { saleChf: null }, {}, /inconnu/],
   ])("not %s", (_n, d, w, l, why) => expect(draftProblem(d, { ...want, ...w }, { ...limits, ...l })).toMatch(why));
+  it("a person's own limit accepts a loss, never above that limit nor above the caps", () => {
+    const cost = draftCostChf(draft(), limits.model);
+    const at = (maxChf: number | null, spentTodayChf = 0) => draftProblem(draft(), { ...want, saleChf: 50 }, { ...limits, spentTodayChf, maxChf });
+    expect(at(null)).toMatch(/à perte/);
+    expect(at(Math.ceil(cost))).toBeNull();
+    expect(at(Math.floor(cost) - 1)).toMatch(/limite donnée/);
+    expect(at(Math.ceil(cost), 1000)).toMatch(/par jour/);
+  });
   it("a small loss only when the order has waited: 25 CHF, 15 % of the sale at most", () => {
     const at = (saleChf: number, stuck: boolean) => draftProblem(draft(), { ...want, saleChf, stuck }, limits);
     expect(at(165, false)).toMatch(/à perte/);
@@ -81,48 +90,50 @@ describe("what may leave the browser", () => {
     expect(mayWrite("POST", "/checkout-api/v1/addresses", "{}")).toBe(false);
     expect(mayWrite("PUT", "/checkout-api/v1/orders/1/buy/card", '{"finalPriceCents":17500}')).toBe(false);
   });
-  it("the payment passes once, for this order and this total", () => {
-    const g = payGate("789", 17500);
-    const p = "/checkout-api/v1/orders/789/buy/card";
-    expect(g.allow("PUT", p, '{"finalPriceCents":17600}')).toBe(false);
-    expect(g.allow("PUT", "/checkout-api/v1/orders/790/buy/card", '{"finalPriceCents":17500}')).toBe(false);
-    expect(g.allow("PUT", "/checkout-api/v1/orders/789/buy/klarna", '{"finalPriceCents":17500}')).toBe(false);
-    expect(g.passed()).toBe(0);
-    expect(g.allow("PUT", p, '{"finalPriceCents":17500}')).toBe(true);
-    expect(g.allow("PUT", p, '{"finalPriceCents":17500}')).toBe(false);
-    expect(g.allow("PUT", p, '{"finalPriceCents":17500,"paymentIntentId":"pi_1"}')).toBe(false);
-    g.bankAsked();
-    expect(g.allow("PUT", p, '{"finalPriceCents":17500}')).toBe(false);
-    expect(g.allow("PUT", p, '{"finalPriceCents":17500,"paymentIntentId":"pi_1"}')).toBe(true);
-    expect(g.allow("PUT", p, '{"finalPriceCents":17500,"paymentIntentId":"pi_1"}')).toBe(false);
+  it("PayPal is asked once, for this order; the saved card never pays", () => {
+    const g = paypalGate("789");
+    expect(g.allow("POST", PAYPAL_PATH, '{"orderNumber":"790"}')).toBe(false);
+    expect(g.allow("PUT", "/checkout-api/v1/orders/789/buy/card", '{"finalPriceCents":17500}')).toBe(false);
+    expect(g.allow("POST", "/checkout-api/v1/alipay", '{"orderNumber":"789"}')).toBe(false);
+    expect(g.allow("POST", PAYPAL_PATH, '{"orderNumber":"789","countryCode":"CH"}')).toBe(true);
+    expect(g.allow("POST", PAYPAL_PATH, '{"orderNumber":"789"}')).toBe(false);
+    expect(mayWrite("POST", PAYPAL_PATH, '{"orderNumber":"789"}')).toBe(false);
   });
-  it("only a clear answer counts", () => {
-    expect(readPayAnswer(200, "{}").kind).toBe("paid");
-    expect(readPayAnswer(422, '{"error_code":"three_d_secure_required"}').kind).toBe("bank");
-    expect(readPayAnswer(422, '{"message":"Your card was declined."}')).toEqual({ kind: "refused", reason: "GOAT refuse : Your card was declined." });
-    expect(readPayAnswer(422, '{"message":"Billing verification required."}').kind).toBe("refused");
-    expect(readPayAnswer(502, "<html>").kind).toBe("unknown");
-    expect(readPayAnswer(409, "{}").kind).toBe("unknown");
+  it("only PayPal's own page counts as a link", () => {
+    expect(readPaypalAnswer(200, JSON.stringify(LINK))).toEqual({ kind: "link", url: LINK });
+    for (const url of ["https://paypal.evil.com/checkoutnow?token=AB", "http://www.paypal.com/checkoutnow?token=AB", "https://www.paypal.com/checkoutnow?token=AB&x=https://evil"]) expect(readPaypalAnswer(200, JSON.stringify(url)).kind).toBe("refused");
+    expect(readPaypalAnswer(422, '{"message":"Order is not available."}')).toEqual({ kind: "refused", reason: "GOAT ne donne pas le lien PayPal : Order is not available." });
+    expect(readPaypalAnswer(502, "<html>")).toMatchObject({ kind: "refused", reason: expect.stringContaining("502") });
   });
 });
 
 describe("one purchase", () => {
-  it("claims, pays, writes it down and rings", async () => {
+  it("claims, asks PayPal, sends the link to the phone, and keeps the pair", async () => {
     const seen: string[] = [];
-    const d = deps({ taken: async () => (seen.push((readClaim("galaxus:line1:0") as Claim).status), null), pay: async () => (seen.push((readClaim("galaxus:line1:0") as Claim).status), { kind: "paid" }) });
-    expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "bought", goatOrder: "789855779" });
-    expect(seen).toEqual(["busy", "busy", "paying"]);
-    expect(d.record).toHaveBeenCalledWith(expect.objectContaining({ unitId: "u1" }), "789855779", expect.closeTo(174.14, 1));
+    const see = () => void seen.push((readClaim("galaxus:line1:0") as Claim).status);
+    const d = deps({ taken: async () => (see(), null), ask: async () => (see(), { kind: "link", url: LINK }) });
+    expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "link", goatOrder: "789855779", usd: 175, url: LINK });
+    expect(seen).toEqual(["busy", "busy", "busy"]);
+    expect(readClaim("galaxus:line1:0")).toMatchObject({ status: "waiting", payUrl: LINK });
+    expect(d.notify).toHaveBeenCalledTimes(1);
+    expect(d.notify).toHaveBeenCalledWith(expect.objectContaining({ click: LINK, message: expect.stringContaining("175 USD") }));
+    // Not paid yet: nothing in the book, but StockX leaves the pair and the day's cap counts it.
+    expect(d.record).not.toHaveBeenCalled();
     expect(takenByGoat("galaxus:line1:0")).toBe(true);
-    expect(spentToday(listClaims(), NOW)).toBeCloseTo(174.14, 1);
-    // Never twice.
+    expect(spentToday(listClaims(), NOW)).toBeCloseTo(176.94, 1);
     expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "skipped" });
-    expect(d.pay).toHaveBeenCalledTimes(1);
+    expect(d.ask).toHaveBeenCalledTimes(1);
+  });
+  it("the same GOAT order never serves two customers", async () => {
+    const d = deps();
+    await buyOnGoat(job(), d, at);
+    expect(await buyOnGoat(job({ key: "galaxus:line2:0", orderRef: "211105460" }), d, at)).toMatchObject({ kind: "refused", reason: expect.stringContaining("212881326") });
+    expect(d.ask).toHaveBeenCalledTimes(1);
   });
   it("a quote pays nothing and leaves nothing behind", async () => {
     const d = deps();
     expect(await buyOnGoat(job(), d, { ...at, quoteOnly: true })).toMatchObject({ kind: "quote", usd: 175, problem: null });
-    expect(d.pay).not.toHaveBeenCalled();
+    expect(d.ask).not.toHaveBeenCalled();
     expect(listClaims()).toEqual([]);
   });
   it("the StockX buyer on it: left alone, silently", async () => {
@@ -136,7 +147,7 @@ describe("one purchase", () => {
     let n = 0;
     const d = deps({ taken: async () => (n++ ? { why: "déjà achetée" } : null) });
     expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "refused" });
-    expect(d.pay).not.toHaveBeenCalled();
+    expect(d.ask).not.toHaveBeenCalled();
   });
   it("a mail says a person bought it: told once, not bought", async () => {
     const d = deps({ taken: async () => ({ why: "un mail d'achat GOAT existe déjà", tell: true }) });
@@ -145,7 +156,7 @@ describe("one purchase", () => {
     expect(d.notify).toHaveBeenCalledTimes(1);
   });
   it("refused by GOAT: StockX may have the pair, the GOAT buyer waits 12 h", async () => {
-    const d = deps({ pay: async () => ({ kind: "refused", reason: "GOAT refuse" }) });
+    const d = deps({ ask: async () => ({ kind: "refused", reason: "GOAT refuse" }) });
     expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "refused" });
     expect(takenByGoat("galaxus:line1:0")).toBe(false);
     expect(spentToday(listClaims(), NOW)).toBe(0);
@@ -156,39 +167,79 @@ describe("one purchase", () => {
   it("at a loss: not bought, and the phone stays quiet", async () => {
     const d = deps();
     expect(await buyOnGoat(job({ saleChf: 150 }), d, at)).toMatchObject({ kind: "refused", reason: expect.stringContaining("à perte") });
-    expect(d.pay).not.toHaveBeenCalled();
+    expect(d.ask).not.toHaveBeenCalled();
     expect(d.notify).not.toHaveBeenCalled();
   });
-  it.each([
-    ["no clear answer", async () => ({ kind: "unknown", reason: "GOAT n'a pas répondu" }) as PayResult],
-    ["the browser dies after the click", async () => { throw new Error("Target closed"); }],
-  ])("%s: kept from StockX, counted, everything stops, a person is called", async (_n, pay) => {
-    const d = deps({ pay });
-    expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "unknown" });
-    expect(takenByGoat("galaxus:line1:0")).toBe(true);
-    expect(goatHalt()).toContain("212881326");
-    expect(spentToday(listClaims(), NOW)).toBeGreaterThan(0);
+  it("the browser dies while asking PayPal: nobody has a link, the pair is free", async () => {
+    const d = deps({ ask: async () => { throw new Error("Target closed"); } });
+    expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "refused" });
+    expect(takenByGoat("galaxus:line1:0")).toBe(false);
     expect(d.record).not.toHaveBeenCalled();
-    expect(d.notify).toHaveBeenCalledTimes(1);
   });
   it("the page does not open: nothing paid, the pair is free", async () => {
     const d = deps({ checkout: async () => { throw new Error("la taille n'apparaît pas"); } });
     expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "refused" });
-    expect(goatHalt()).toBeNull();
     expect(takenByGoat("galaxus:line1:0")).toBe(false);
   });
+});
+
+describe("what became of the link", () => {
+  const sent = async (o: Parameters<typeof deps>[0] = {}) => {
+    const d = deps(o);
+    await buyOnGoat(job(), d, at);
+    d.notify.mockClear();
+    return d;
+  };
+  const after = (ms: number) => new Date(NOW.getTime() + ms);
+
+  it("in GOAT's history: paid, written in the book, said once", async () => {
+    const d = await sent({ history: [["789855779", null]] });
+    expect(await settleWaiting(d, after(600_000))).toEqual([{ orderRef: "212881326", now: "paid" }]);
+    expect(d.record).toHaveBeenCalledWith(expect.objectContaining({ unitId: "u1", key: "galaxus:line1:0" }), "789855779", expect.closeTo(176.94, 1));
+    expect(readClaim("galaxus:line1:0")).toMatchObject({ status: "paid" });
+    expect((readClaim("galaxus:line1:0") as Claim).payUrl).toBeUndefined();
+    expect(await settleWaiting(d, after(1_200_000))).toEqual([]);
+    expect(d.record).toHaveBeenCalledTimes(1);
+    expect(d.notify).toHaveBeenCalledTimes(1);
+  });
+  it("not there yet: kept as long as PayPal may still take it, then free", async () => {
+    const d = await sent();
+    expect(await settleWaiting(d, after(LINK_MS - 1))).toEqual([]);
+    expect(takenByGoat("galaxus:line1:0")).toBe(true);
+    expect(await settleWaiting(d, after(LINK_MS))).toEqual([{ orderRef: "212881326", now: "refused" }]);
+    expect(takenByGoat("galaxus:line1:0")).toBe(false);
+    expect(d.record).not.toHaveBeenCalled();
+    expect(d.notify).not.toHaveBeenCalled();
+  });
+  it("cancelled by GOAT: free again, a person is told", async () => {
+    const d = await sent({ history: [["789855779", "CANCELLED"]] });
+    await settleWaiting(d, after(600_000));
+    expect(takenByGoat("galaxus:line1:0")).toBe(false);
+    expect(d.notify).toHaveBeenCalledTimes(1);
+  });
+  it("an unreadable history changes nothing, even past the hour", async () => {
+    const d = await sent();
+    d.history.mockRejectedValue(new Error("GOAT a répondu 403"));
+    await expect(settleWaiting(d, after(LINK_MS * 2))).rejects.toThrow("403");
+    expect(readClaim("galaxus:line1:0")).toMatchObject({ status: "waiting" });
+  });
   it("paid but not written in the book: still paid, and the phone says it", async () => {
-    const d = deps({ record: async () => { throw new Error("db"); } });
-    expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "bought" });
+    const d = await sent({ history: [["789855779", null]], record: async () => { throw new Error("db"); } });
+    expect(await settleWaiting(d, after(600_000))).toMatchObject([{ now: "paid" }]);
     expect(d.notify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("À noter à la main") }));
+  });
+  it("GOAT is not read when no link is waiting", async () => {
+    const d = deps();
+    expect(await settleWaiting(d, NOW)).toEqual([]);
+    expect(d.history).not.toHaveBeenCalled();
   });
 });
 
 describe("which pairs", () => {
-  it("an old Galaxus order still open is bought; an old shop order is a person's", () => {
+  it("an order still open is bought whatever its age, on both channels", () => {
     const old = new Date(NOW.getTime() - 30 * 86_400_000);
     const jobs = [{ ...job({ key: "shopify:1", channel: "SHOPIFY" }), orderedAt: old }, { ...job(), orderedAt: old }, { ...job({ key: "shopify:2", channel: "SHOPIFY" }), orderedAt: NOW }];
-    expect(dueJobs(jobs, [], NOW).map((j) => j.key)).toEqual(["galaxus:line1:0", "shopify:2"]);
+    expect(dueJobs(jobs, [], NOW).map((j) => j.key)).toEqual(["shopify:1", "galaxus:line1:0", "shopify:2"]);
   });
 });
 
@@ -201,16 +252,12 @@ describe("a pair GOAT is known to sell far above the sale", () => {
 
 describe("after a crash, and side by side", () => {
   const claim = (o: Partial<Claim>): Claim => ({ key: "galaxus:l:0", unitId: "u", orderRef: "1", title: "t", at: NOW.getTime(), status: "busy", ...o });
-  it("a page left open is forgotten; a payment left half-way stops the buyer", async () => {
+  it("a page left open is forgotten", async () => {
     writeClaim(claim({ key: "shopify:1" }));
-    writeClaim(claim({ key: "shopify:2", status: "paying", goatOrder: "9", chf: 100 }));
-    const notify = vi.fn(async () => true);
-    await settleCrashed(notify, new Date(NOW.getTime() + STALE_MS - 1));
-    expect(listClaims().map((c) => c.status).sort()).toEqual(["busy", "paying"]);
-    await settleCrashed(notify, new Date(NOW.getTime() + STALE_MS));
-    expect(listClaims().map((c) => c.status)).toEqual(["unknown"]);
-    expect(goatHalt()).toBeTruthy();
-    expect(notify).toHaveBeenCalledTimes(1);
+    await settleWaiting(deps(), new Date(NOW.getTime() + STALE_MS - 1));
+    expect(listClaims().map((c) => c.status)).toEqual(["busy"]);
+    await settleWaiting(deps(), new Date(NOW.getTime() + STALE_MS));
+    expect(listClaims()).toEqual([]);
   });
   it("a rebuy or an extra unit of the line is the same pair; an unreadable claim counts as claimed", () => {
     expect(pairKeyOf("shopify:12:rebuy:ab:9")).toBe("shopify:12");
