@@ -24,6 +24,9 @@ import {
   vintedCheckoutUrl,
   vintedMarketRef,
   type VintedListing,
+  ringBody,
+  ringTitle,
+  ringsPhone,
 } from "./core";
 
 const RAW = {
@@ -303,5 +306,22 @@ describe("id clock", () => {
     const clock = addClockSample(addClockSample(null, t0 - 4 * 86_400_000, "1"), t0, "11278000000");
     expect(clock.samples).toHaveLength(1);
     expect(estimateListedAt("11279000000", clock, new Date(t0)).getTime()).toBe(t0);
+  });
+});
+
+describe("phone messages of the monitor", () => {
+  const seen = new Date("2026-12-29T18:00:00Z");
+  const old = new Date("2026-12-20T00:00:00Z");
+  it("rings a listing put online less than 3 h before, never the history found by the first check", () => {
+    expect(ringsPhone(new Date("2026-12-29T17:30:00Z"), seen, old)).toBe(true);
+    expect(ringsPhone(new Date("2026-12-29T14:00:00Z"), seen, old)).toBe(false);
+    expect(ringsPhone(new Date("2026-12-29T17:30:00Z"), seen, new Date("2026-12-29T17:55:00Z"))).toBe(false);
+    expect(ringsPhone(null, seen, old)).toBe(false);
+  });
+  it("one message for all searches", () => {
+    const h = (watchName: string, totalPrice: number) => ({ title: `${watchName} boots`, totalPrice, photoUrl: null, watchName });
+    expect(ringTitle([h("Ash", 20), h("Ash", 30)])).toBe("2 nouveaux articles · Ash");
+    expect(ringTitle([h("Ash", 20), h("Ganni", 30)])).toBe("2 nouveaux articles");
+    expect(ringBody([h("Ash", 20), h("Ganni", 12.5), h("Ganni", 30)])).toBe("Ganni 2 · Ash 1\nÀ partir de 12,50 €\n• Ash boots\n• Ganni boots\n• Ganni boots");
   });
 });

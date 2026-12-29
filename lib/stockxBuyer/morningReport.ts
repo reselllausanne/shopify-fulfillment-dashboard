@@ -10,6 +10,10 @@ import type { JobState } from "@/lib/stockxBuyer/policy";
 
 export const MORNING_FILE = path.join(BUYER_DIR, "morning-report.json");
 export const MORNING_HOUR = 8;
+/** Past noon a morning report no longer helps. */
+const MORNING_LAST_HOUR = 12;
+const RETRY_MS = 15 * 60_000;
+let lastTryAt = 0;
 const DAY = 24 * 3600_000;
 const EXPRESS_WAIT_MS = 3 * 3600_000;
 
@@ -73,10 +77,12 @@ export async function maybeMorningReport(states: Iterable<JobState>, now = Date.
     const { day, hour } = zurichDayHour(now);
     if (hour < MORNING_HOUR) return false;
     const last = JSON.parse(await fs.readFile(MORNING_FILE, "utf8").catch(() => "{}")) as { day?: string };
-    if (last.day === day) return false;
-    await fs.writeFile(MORNING_FILE, JSON.stringify({ day, at: now }), "utf8");
-    await notifyNtfy({ ...morningReport(states, now), priority: "default", tags: ["sunrise"], dedupeKey: `morning:${day}` });
-    return true;
+    // Only a report that left counts as sent (2026-12-20 → 28: none left, the file said they all had).
+    if (last.day === day || hour >= MORNING_LAST_HOUR || now - lastTryAt < RETRY_MS) return false;
+    lastTryAt = now;
+    const sent = await notifyNtfy({ ...morningReport(states, now), priority: "default", tags: ["sunrise"], dedupeKey: `morning:${day}` });
+    if (sent) await fs.writeFile(MORNING_FILE, JSON.stringify({ day, at: now }), "utf8");
+    return sent;
   } catch {
     return false;
   }

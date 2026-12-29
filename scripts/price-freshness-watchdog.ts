@@ -1,4 +1,7 @@
 /**
+ * Off since 2026-12-07 (server cron removed). lib/priceGuard/watch.ts does the job now, inside the ops background
+ * worker. Kept for a manual look at every link of the chain (without --send).
+ *
  * Price freshness watchdog (run every 15 min by scripts/price-freshness-watchdog-cron.sh).
  *
  * The StockX live stream stopped on 2026-11-28 and nobody noticed for 8 days while

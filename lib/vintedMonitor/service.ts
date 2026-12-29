@@ -8,6 +8,7 @@
  *                                       0.8 pckt credit each). Past it the interval stretches. Her 15 lines (23
  *                                       Vinted searches) every 10 min over 18 h ≈ 2 500 calls ≈ 2 000 credits.
  *   VINTED_PAGE_URL                     link of the notifications that group several listings (default <NEXT_PUBLIC_BASE_URL>/vinted)
+ *   VINTED_PUSH_EVERY_MIN               one phone message at most every N minutes, all searches together (default 10)
  *   VINTED_MONITOR_MIN_INTERVAL_SEC     fastest polling of one watch (default 120)
  *   VINTED_MONITOR_QUIET_HOURS          "1-7" (default): nothing is checked from 01:00 to 07:00, Paris time; "off" = never
  *   VINTED_HISTORY_HOURS                how far back a new search looks, and how old a listing can be to show (default 72)
@@ -33,11 +34,15 @@ import {
   pollIntervalSec,
   refPricesFromStockx,
   refusal,
+  ringBody,
+  ringsPhone,
+  ringTitle,
   vintedMarketRef,
   vintedCheckoutUrl,
   vintedItemUrl,
   zurichDay,
   type IdClock,
+  type RingHit,
   type RefPrices,
   type VintedListing,
 } from "./core";
@@ -182,8 +187,11 @@ function biggerId(a: string | null, b: string): boolean {
   }
 }
 
-async function pushHit(topic: string, watch: VintedWatch, l: VintedListing, profit: number | null, currency: string | null): Promise<boolean> {
+async function pushHit(topic: string, watch: VintedWatch, h: VintedHit): Promise<boolean> {
   try {
+    const l = { ...h, totalPrice: Number(h.totalPrice) };
+    const profit = h.profit === null ? null : Number(h.profit);
+    const currency = h.refCurrency;
     const buy = vintedCheckoutUrl(watch.region, l.itemId);
     const see = vintedItemUrl(watch.region, l.path);
     const gain = profit !== null && currency ? ` · +${Math.round(profit)} ${currency === "EUR" ? "€" : currency}` : "";
@@ -208,26 +216,59 @@ function utf8Header(text: string): string {
 }
 
 /** Several new listings at once: one notification that opens the page, instead of a burst. */
-async function pushSummary(topic: string, watch: VintedWatch, listings: VintedListing[]): Promise<boolean> {
+async function pushSummary(topic: string, listings: RingHit[]): Promise<boolean> {
   try {
-    const cheapest = listings.reduce((m, l) => (l.totalPrice < m ? l.totalPrice : m), Infinity);
     const headers: Record<string, string> = {
-      Title: utf8Header(`${listings.length} nouveaux articles · ${watch.name}`),
+      Title: utf8Header(ringTitle(listings)),
       Click: pageUrl(),
       Tags: "shopping_bags",
       Actions: `view, Voir, ${pageUrl()}`,
     };
     const photo = listings.find((l) => l.photoUrl)?.photoUrl;
     if (photo) headers.Attach = photo;
-    const body = `À partir de ${cheapest.toFixed(2).replace(".", ",")} €\n${listings.slice(0, 3).map((l) => `• ${l.title}`).join("\n")}`;
-    const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, { method: "POST", headers, body, signal: AbortSignal.timeout(8000) });
+    const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, { method: "POST", headers, body: ringBody(listings), signal: AbortSignal.timeout(8000) });
+    if (!res.ok) console.warn("[vinted-monitor] push refused", res.status);
     return res.ok;
   } catch {
     return false;
   }
 }
 
-export type PollResult = { ok: boolean; seen: number; kept: number; fresh: number; notified: number; error?: string };
+/** Minutes between two phone messages, all searches together. */
+export function pushEveryMin(): number {
+  const n = Number(process.env.VINTED_PUSH_EVERY_MIN ?? 10);
+  return Number.isFinite(n) && n >= 5 && n <= 240 ? n : 10;
+}
+
+let nextPushAt = 0;
+
+/**
+ * The phone message of the monitor: everything new since the last one, in one message, every 10 minutes at most.
+ * ntfy.sh takes 250 messages a day from this server, shared with the alerts of the business. One message per listing
+ * used them all between 18:12 and 19:40 UTC every day until 2026-12-28: she got nothing the rest of the day, and Théo's
+ * alerts (Aubonne, orders not bought) were refused. Grouped, it is about 100 a day and covers the whole day.
+ */
+export async function flushPushes(now = new Date()): Promise<number> {
+  if (now.getTime() < nextPushAt) return 0;
+  const settings = await getSettings();
+  if (!settings.ntfyTopic) return 0;
+  const rows = await prisma.vintedHit.findMany({
+    where: { notifiedAt: null, status: "NEW", firstSeenAt: { gte: new Date(now.getTime() - 2 * 3_600_000) }, watch: { notify: true, enabled: true } },
+    include: { watch: true },
+    orderBy: { firstSeenAt: "desc" },
+    take: 500,
+  });
+  const ring = rows.filter((h) => ringsPhone(h.listedAt, h.firstSeenAt, h.watch.createdAt));
+  if (!ring.length) return 0;
+  nextPushAt = now.getTime() + pushEveryMin() * 60_000;
+  const one = ring.length === 1 ? ring[0]! : null;
+  const sent = one ? await pushHit(settings.ntfyTopic, one.watch, one) : await pushSummary(settings.ntfyTopic, ring.map((h) => ({ title: h.title, totalPrice: Number(h.totalPrice), photoUrl: h.photoUrl, watchName: h.watch.name })));
+  if (!sent) return 0;
+  await prisma.vintedHit.updateMany({ where: { id: { in: ring.map((h) => h.id) } }, data: { notifiedAt: now } });
+  return ring.length;
+}
+
+export type PollResult = { ok: boolean; seen: number; kept: number; fresh: number; error?: string };
 
 /**
  * One Vinted search for one watch. Listings that pass the filters (and the profit, when the watch has a price
@@ -235,7 +276,7 @@ export type PollResult = { ok: boolean; seen: number; kept: number; fresh: numbe
  */
 export async function pollWatch(watchId: string): Promise<PollResult> {
   const watch = await prisma.vintedWatch.findUnique({ where: { id: watchId } });
-  if (!watch) return { ok: false, seen: 0, kept: 0, fresh: 0, notified: 0, error: "recherche introuvable" };
+  if (!watch) return { ok: false, seen: 0, kept: 0, fresh: 0, error: "recherche introuvable" };
   const now = new Date();
   try {
     const settings = await countPoll(now);
@@ -316,10 +357,7 @@ export async function pollWatch(watchId: string): Promise<PollResult> {
       ? new Set((await prisma.vintedHit.findMany({ where: { watchId: watch.id, itemId: { in: kept.map((k) => k.l.itemId) } }, select: { itemId: true } })).map((h) => h.itemId))
       : new Set<string>();
     const toCreate = kept.filter((k) => !known.has(k.l.itemId));
-    // New article = newer than the last check and put online in the last 3 hours (not an old listing pushed up).
-    const ring = toCreate.filter((k) => k.isNew && !k.l.promoted && now.getTime() - k.listedAt.getTime() < 3 * 3_600_000);
-    // Stored first, notified after: only the rows this check really inserted ring (a concurrent check of the same
-    // search, page reload + loop, stores nothing twice and rings nothing twice).
+    // Stored here, told by flushPushes: a concurrent check of the same search (page reload + loop) stores nothing twice.
     const inserted = toCreate.length
       ? await prisma.vintedHit.createManyAndReturn({
           data: toCreate.map((k) => ({
@@ -348,35 +386,15 @@ export async function pollWatch(watchId: string): Promise<PollResult> {
           select: { id: true, itemId: true },
         })
       : [];
-    const rowOf = new Map(inserted.map((r) => [r.itemId, r.id]));
-    const toRing = ring.filter((k) => rowOf.has(k.l.itemId));
-    let notified = 0;
-    const notifiedRows: string[] = [];
-    if (watch.notify && settings.ntfyTopic && toRing.length > 0) {
-      if (toRing.length > 3) {
-        if (await pushSummary(settings.ntfyTopic, watch, toRing.map((k) => k.l))) {
-          notified = 1;
-          notifiedRows.push(...toRing.map((k) => rowOf.get(k.l.itemId)!));
-        }
-      } else {
-        for (const k of toRing) {
-          if (await pushHit(settings.ntfyTopic, watch, k.l, k.est.profit, k.est.refCurrency)) {
-            notified += 1;
-            notifiedRows.push(rowOf.get(k.l.itemId)!);
-          }
-        }
-      }
-      if (notifiedRows.length) await prisma.vintedHit.updateMany({ where: { id: { in: notifiedRows } }, data: { notifiedAt: new Date() } });
-    }
     await prisma.vintedWatch.update({
       where: { id: watch.id },
       data: { lastItemId: top, lastPolledAt: now, lastOkAt: now, lastError: null, pollCount: { increment: 1 } },
     });
-    return { ok: true, seen: listings.length, kept: kept.length, fresh: inserted.length, notified };
+    return { ok: true, seen: listings.length, kept: kept.length, fresh: inserted.length };
   } catch (err) {
     const message = String((err as Error)?.message ?? err).slice(0, 300);
     await prisma.vintedWatch.update({ where: { id: watch.id }, data: { lastPolledAt: now, lastError: message } }).catch(() => undefined);
-    return { ok: false, seen: 0, kept: 0, fresh: 0, notified: 0, error: message };
+    return { ok: false, seen: 0, kept: 0, fresh: 0, error: message };
   }
 }
 
@@ -465,6 +483,11 @@ export function startVintedMonitorLoop(): void {
             console.info("[vinted-monitor] poll", { watch: r.polled, ...r.result });
           }
         }
+        const told = await flushPushes().catch((err) => {
+          console.warn("[vinted-monitor] push failed", String((err as Error)?.message ?? err));
+          return 0;
+        });
+        if (told) console.info("[vinted-monitor] told the phone", { listings: told });
         // Listings she neither kept nor bought leave once past the history (a day of margin).
         if (Math.random() < 0.01) {
           await prisma.vintedHit.deleteMany({ where: { status: { in: ["NEW", "HIDDEN"] }, listedAt: { lt: new Date(Date.now() - (historyHours() + 24) * 3_600_000) } } });
