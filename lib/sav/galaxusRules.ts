@@ -150,10 +150,13 @@ type UnitView = { line: GalaxusLineFacts; unit: GalaxusUnitFacts | null; status:
 function unitViews(f: GalaxusFacts): UnitView[] {
   const out: UnitView[] = [];
   for (const line of f.lines) {
+    // Galaxus' count says how many left, the order book says which: a unit it saw leaving is in that count already.
+    let uncounted = line.shipped - line.units.filter((u) => LEFT.has(u.state)).length;
     for (let i = 0; i < Math.max(1, line.quantity); i++) {
       const unit = line.units.find((u) => u.index === i) ?? null;
       let status: UnitView["status"];
-      if (i < line.shipped || (unit && LEFT.has(unit.state))) status = "SHIPPED";
+      if (unit && LEFT.has(unit.state)) status = "SHIPPED";
+      else if (uncounted-- > 0) status = "SHIPPED";
       else if (f.cancelledAt || line.closedAt || (unit && DEAD.has(unit.state))) status = "CANCELLED";
       else if (unit && HERE.has(unit.state)) status = "HERE";
       else if (unit && COMING.has(unit.state)) status = "COMING";

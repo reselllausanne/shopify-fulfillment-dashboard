@@ -1,4 +1,5 @@
 import { equivalentGtins } from "@/lib/barcodeAlias";
+import { listSeenLeaving } from "@/lib/orderbook/book";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { awbLookupCandidates } from "@/app/lib/stockxInboundHomeRoutes";
@@ -11,6 +12,7 @@ import {
 import {
   awbAlreadyInPackingSession,
   filterGalaxusLinesForAwbPin,
+  unitForScan,
   type AwbGalaxusPin,
 } from "@/app/api/scan-awb/packing-session/awbGalaxusPin";
 import {
@@ -392,6 +394,15 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
       delrShipmentIds
     );
 
+    // Lines sent in part: which of their units left. Asked for those only, so an ordinary scan waits for nothing.
+    const inPart = filtered
+      .map((l) => l.id)
+      .filter((id) => coverage[id] && coverage[id].remaining > 0 && coverage[id].shipped + coverage[id].reserved > 0);
+    const seen = await listSeenLeaving(prisma, ["GALAXUS_WAREHOUSE"], inPart).catch((err) => {
+      console.error("[SCAN-AWB][packing-session] units already sent not read:", err);
+      return new Map<string, number[]>();
+    });
+
     // Count in-session assignments per line.
     const sessionCountByLine = new Map<string, number>();
     for (const s of session) {
@@ -419,36 +430,17 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
       const availableAfterSession = cov.remaining - inSession;
       if (availableAfterSession <= 0) continue;
 
-      // Skip indexes already taken in session: an earlier AWB-pinned scan may hold e.g. unit 1,
-      // so shipped+reserved+inSession would collide with it and the client dedup drops the unit.
-      const takenInSession = new Set(
-        session.filter((s) => s.galaxusOrderLineId === line.id).map((s) => s.unitIndex)
-      );
-      let unitIndex = cov.shipped + cov.reserved;
-      while (takenInSession.has(unitIndex)) unitIndex += 1;
-      if (unitIndex >= cov.ordered) {
-        unitIndex = cov.ordered - 1;
-        while (unitIndex >= cov.shipped && takenInSession.has(unitIndex)) unitIndex -= 1;
-        if (unitIndex < cov.shipped) continue;
-      }
-      if (
-        awbPin?.galaxusOrderLineId &&
-        line.id === awbPin.galaxusOrderLineId &&
-        awbPin.unitIndex != null
-      ) {
-        const pinned = awbPin.unitIndex;
-        const pinnedTakenInSession = session.some(
-          (s) => s.galaxusOrderLineId === line.id && s.unitIndex === pinned
-        );
-        if (pinnedTakenInSession) continue;
-        if (pinned < cov.shipped || pinned >= cov.ordered) continue;
-        unitIndex = pinned;
-      }
-      if (linePin) {
-        if (unitPin < cov.shipped + cov.reserved || unitPin >= cov.ordered || takenInSession.has(unitPin)) continue;
-        if (awbPin?.unitIndex != null && unitIndex !== unitPin) continue;
-        unitIndex = unitPin;
-      }
+      // The unit itself: never one already in the session, never one that left (see unitForScan).
+      const unitIndex = unitForScan({
+        ordered: cov.ordered,
+        shipped: cov.shipped,
+        reserved: cov.reserved,
+        seen: seen.get(line.id),
+        inSession: new Set(session.filter((s) => s.galaxusOrderLineId === line.id).map((s) => s.unitIndex)),
+        awbUnit: awbPin?.galaxusOrderLineId && line.id === awbPin.galaxusOrderLineId ? (awbPin.unitIndex ?? null) : null,
+        unitPin: linePin ? unitPin : null,
+      });
+      if (unitIndex === null) continue;
       const gtin = line.gtin ?? null;
       const supplierPid = line.supplierPid ?? line.buyerPid ?? "";
 

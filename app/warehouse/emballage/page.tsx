@@ -21,6 +21,7 @@ import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, Sh
 import { isPicked } from "../prelevement/pick";
 import { isGtinCode, rowForTarget, sameId, siblingForCode, siblingsOf, type Sibling } from "./desk";
 import { whFetch } from "./origin";
+import { SHARED_BOX_CODE_WORDS, isSharedBoxCode } from "@/lib/sharedBoxCodes";
 import { warmQz } from "@/app/lib/printStationClient";
 import { loadA4Printer } from "./print";
 import {
@@ -406,8 +407,10 @@ export default function PackingPage() {
    * A pair enters its Galaxus warehouse carton: reserved line first, otherwise oldest matching order.
    * `quiet`: another channel already took the scan, only a real packing conflict is told (as /scan).
    */
+  const boxRefusal = useRef<string | null>(null);
   const packBox = async (scanCode: string, unitId: string | null, labelCode: string | null, quiet = false, cartons?: ScanSessionEntry[], target: ShippingRow | null = null): Promise<{ entry: PackEntry; boxed: ScanSessionEntry; known: ShippingRow[] } | null> => {
     let known = rowsRef.current;
+    boxRefusal.current = null;
     // Two rounds at most: when another station took the unit the route chose meanwhile, the session is read again
     // and the route is asked once more (it then gives the next unit).
     // The open cartons, read now (or just read by the caller: not read twice for one scan).
@@ -415,6 +418,7 @@ export default function PackingPage() {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const answer = await addToBox(scanCode, current, unitId, target);
       if (!answer.ok) {
+        boxRefusal.current = answer.reason;
         if (!quiet || /already|assigned|packed|remaining/i.test(answer.reason)) flow.notify(quiet ? "warn" : "error", boxRejectWords(answer.reason));
         return null;
       }
@@ -741,6 +745,7 @@ export default function PackingPage() {
     const scan = (await res.json().catch(() => ({ ok: false, status: "ERROR", awb: code, match: null }))) as ScanResult;
     const actions = planScan(scan, { allowAutoActions: auto });
     let acted = false;
+    boxRefusal.current = null;
     for (const a of actions) {
       switch (a.kind) {
         case "DEMO":
@@ -787,6 +792,9 @@ export default function PackingPage() {
         }
       }
     }
+    // The carton refused it as already packed, and said so. The same parcel read twice: nothing to add.
+    const alreadyPacked = !acted && /already in the packing box|already packed/i.test(boxRefusal.current ?? "");
+    if (alreadyPacked && !isGtinCode(code)) return;
     if (!acted) {
       // Nothing left: say why (shipped, cancelled, not linked, unknown), from the scan and from the order book, and
       // when the pair in hand has no order any more (cancelled, double buy, buy without order), the card that puts it in stock.
@@ -805,7 +813,7 @@ export default function PackingPage() {
           setUnknownCode(verdict.identity.gtin);
           setSearch("");
         }
-      } else {
+      } else if (!alreadyPacked) {
         const explanation = explainNothing(scan, code, registry);
         setWhy({ explanation, scan });
         flow.notify("warn", explanation.title, explanation.lines[0]);
@@ -851,6 +859,7 @@ export default function PackingPage() {
     const last = lastScan.current;
     if (last && last.code === code && now - last.at < 500) return;
     lastScan.current = { code, at: now };
+    if (isSharedBoxCode(code)) return flow.notify("warn", SHARED_BOX_CODE_WORDS.title, SHARED_BOX_CODE_WORDS.detail);
     if (inLine.current.has(code)) return flow.notify("info", "Déjà scanné : recherche en cours.");
     const row = surplus?.verdict.needsBarcode ? null : rowOfParcel(index, rows, code);
     if (!row) return inTurn(code, turns.take(), () => treatScan(code));

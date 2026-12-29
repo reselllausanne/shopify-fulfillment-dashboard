@@ -12,6 +12,8 @@ import { prisma } from "@/app/lib/prisma";
 import { HALT_FILE, ON_FILE, STATUS_FILE, readJson } from "@/lib/stockxBuyer/ledger";
 import { readCardAlert } from "@/lib/stockxBuyer/cardAlert";
 import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
+import { listSeenLeaving } from "@/lib/orderbook/book";
+import { leavingOrder } from "@/lib/orderbook/rules";
 import { jobKey } from "@/lib/stockxBuyer/policy";
 import { orderIsBuyable } from "@/lib/stockxBuyer/shopifyQueue";
 import { isLocalOrManualStockxRef } from "@/galaxus/orders/localStockMatch";
@@ -554,6 +556,9 @@ async function galaxusDrafts(now: number, last: Map<string, VerdictRow>, warehou
   const isStx = (l: { providerKey: string | null; supplierPid: string | null; supplierVariantId: string | null }) =>
     /^stx_/i.test(l.providerKey ?? "") || /^stx_/i.test(l.supplierPid ?? "") || /^stx_/i.test(l.supplierVariantId ?? "");
 
+  const inPart = orders.flatMap((o) => o.lines.filter((l) => { const c = coverage[l.id]; return c && c.remaining > 0 && c.remaining < c.ordered; }).map((l) => l.id));
+  const seen = await listSeenLeaving(prisma, ["GALAXUS_WAREHOUSE", "GALAXUS_DIRECT"], inPart).catch(() => new Map<string, number[]>());
+
   const drafts: Draft[] = [];
   for (const o of orders) {
     const channel: OpsChannel = o.deliveryType === "warehouse_delivery" ? "galaxus_wh" : "galaxus_dd";
@@ -567,14 +572,14 @@ async function galaxusDrafts(now: number, last: Map<string, VerdictRow>, warehou
       const ownedHere = owned ? ownedStockBlocks(owned, { gtin: l.gtin, sku: l.supplierSku }) : false;
       const matchByUnit = new Map(l.stockxMatches.map((m) => [m.unitIndex, m]));
       const extUnits = new Set(l.externalBuys.map((b) => b.unitIndex));
-      const shippedUnits = qty - remaining;
+      const leaving = new Set(leavingOrder(qty, seen.get(l.id)).slice(0, qty - remaining));
       for (let u = 0; u < qty; u += 1) {
         const lineKey = jobKey("galaxus", { orderRef: o.galaxusOrderId, lineId: l.id, unitIndex: u });
         const m = matchByUnit.get(u) ?? null;
         const local = m ? isLocalOrManualStockxRef(m.stockxOrderNumber) || m.matchType === "LOCAL_STOCK" : false;
         const v = last.get(lineKey) ?? null;
-        // Units already shipped are the matched ones first (best effort for partial shipments).
-        const shipped = shippedUnits > 0 && u < shippedUnits && (m != null || extUnits.has(u));
+        // Units already shipped: the ones the desk sent, else the matched ones first (best effort for partial shipments).
+        const shipped = leaving.has(u) && (m != null || extUnits.has(u));
         const decision = decideLine(
           {
             channel,

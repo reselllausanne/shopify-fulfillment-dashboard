@@ -486,7 +486,8 @@ export type SeenLeaving = ReadonlyMap<string, number[]>;
  * For the lines of several units: the ones a scan or a person last put in a parcel that left. Read BEFORE the channel is
  * asked: a parcel closed in between is then in the channel's count and not yet here, never the other way round.
  */
-export async function listSeenLeaving(db: BookDb, channels: Channel[]): Promise<SeenLeaving> {
+export async function listSeenLeaving(db: BookDb, channels: Channel[], lineRefs?: string[]): Promise<SeenLeaving> {
+  if (lineRefs && !lineRefs.length) return new Map();
   const rows = await db.$queryRaw<Array<{ lineRef: string; unitIndex: number }>>(Prisma.sql`
     SELECT u."lineRef", u."unitIndex"
     FROM "OrderBookUnit" u
@@ -496,6 +497,7 @@ export async function listSeenLeaving(db: BookDb, channels: Channel[]): Promise<
       ORDER BY e."at" DESC LIMIT 1
     ) last ON true
     WHERE u."channel" IN (${Prisma.join(channels)})
+      ${lineRefs ? Prisma.sql`AND u."lineRef" IN (${Prisma.join(lineRefs)})` : Prisma.empty}
       AND last."toState" IN (${Prisma.join([...LEFT_STATES])})
       AND EXISTS (SELECT 1 FROM "OrderBookUnit" v WHERE v."channel" = u."channel" AND v."lineRef" = u."lineRef" AND v."unitIndex" <> u."unitIndex")
     ORDER BY last."at", u."unitIndex"`);

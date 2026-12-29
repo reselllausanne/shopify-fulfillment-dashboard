@@ -128,6 +128,17 @@ describe("where a Galaxus order stands", () => {
   });
 });
 
+describe("a line sent in part", () => {
+  it("the pair still here is not said shipped when the desk sent the second one (217174475)", () => {
+    const f = facts({ lines: [line({ quantity: 2, shipped: 1, units: [unit("ARRIVED"), unit("CONFIRMED", { index: 1 })] })] });
+    const all = JSON.stringify(assessGalaxusOrder(f, NOW));
+    expect(all).toContain("chez nous, part sous 1 jour ouvrable");
+    // The book is late by one: Galaxus' count still speaks.
+    const late = facts({ lines: [line({ quantity: 1, shipped: 1, units: [unit("PACKED")] })] });
+    expect(JSON.stringify(assessGalaxusOrder(late, NOW))).not.toContain("chez nous, part sous");
+  });
+});
+
 describe("credit notes", () => {
   it("nothing invoiced: nothing to credit", () => {
     const f = facts({ cancelledAt: "2026-12-10T00:00:00Z" });
