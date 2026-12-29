@@ -84,6 +84,8 @@ describe("shelf check (Galaxus line waits for a person's answer)", () => {
       deadline: deadlineInDays == null ? null : new Date(Date.now() + deadlineInDays * DAY).toISOString(),
       at: new Date().toISOString(),
       answeredAt: null,
+      // Told when the order came in.
+      notifiedAt: new Date(Date.now() - orderedDaysAgo * DAY).toISOString(),
     },
   });
 
@@ -98,6 +100,12 @@ describe("shelf check (Galaxus line waits for a person's answer)", () => {
     const e = order(5.5);
     expect(await aubonneWaitCheck([e], undefined, pending(5.5))).toBeTypeOf("function");
     expect((await aubonneWaitCheck([e], undefined, pending(5.5)))(e)).toBeNull();
+  });
+
+  it("nobody could be told (phone quota): two days more, then the buyer takes it", async () => {
+    const untold = (d: number) => ({ [lineId]: { ...pending(d)[lineId]!, notifiedAt: null } });
+    expect((await aubonneWaitCheck([order(5.5)], undefined, untold(5.5)))(order(5.5))).toBeInstanceOf(Date);
+    expect((await aubonneWaitCheck([order(7.5)], undefined, untold(7.5)))(order(7.5))).toBeNull();
   });
 
   it("stops waiting 10 days before the delivery deadline", async () => {
