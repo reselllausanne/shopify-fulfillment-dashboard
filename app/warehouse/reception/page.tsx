@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import type { DeskGrade, DeskReceiveResult, ReceivedToday } from "@/lib/warehouse/receptionDesk";
+import { SHARED_BOX_CODE_WORDS, isSharedBoxCode } from "@/lib/sharedBoxCodes";
 import { surplusWords } from "@/lib/warehouse/surplus";
 import type { BoxCondition } from "@/lib/warehouse/types";
 import type { ScanResolution } from "@/lib/warehouse/units";
@@ -203,6 +204,7 @@ export default function ReceptionPage() {
         );
       return;
     }
+    if (isSharedBoxCode(code)) return flow.notify("warn", SHARED_BOX_CODE_WORDS.title, SHARED_BOX_CODE_WORDS.detail);
     if (isGtinCode(code)) {
       const gtin = code.replace(/\D/g, "");
       // The search failing (timeout, source down) is said, never shown as « unknown ».

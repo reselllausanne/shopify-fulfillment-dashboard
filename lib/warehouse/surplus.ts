@@ -11,13 +11,15 @@ import { invalid } from "./errors";
  * fallback: that fallback may link the buy to an open order.
  */
 
-export type SurplusReason = "ORDER_CANCELLED" | "ALREADY_SHIPPED" | "NO_ORDER";
+export type SurplusReason = "ORDER_CANCELLED" | "ALREADY_SHIPPED" | "ALL_PACKED" | "NO_ORDER";
 
 /** What the order book knows of one unit the code names. `open`: still to prepare; `left`: the parcel went out. */
 export type SurplusBookHit = {
   open: boolean;
   left: boolean;
   cancelled: boolean;
+  /** Still open, and its pair is already in an open carton: it waits for no other. */
+  packed?: boolean;
   orderRef: string;
   gtin?: string | null;
   sku?: string | null;
@@ -88,13 +90,16 @@ const gtinOf = (code: string): string | null => {
 function identityOf(code: string, input: SurplusInput, hit: SurplusBookHit | null): SurplusIdentity {
   const f = input.facts ?? NO_FACTS;
   const codeGtin = gtinOf(code);
+  // A box barcode names a model: the purchase and the parcel of an order it found are another pair's. Kept, they made
+  // two surplus pairs of one size a single entry (the parcel number is the action key).
+  const own = codeGtin ? null : hit;
   return {
     gtin: str(hit?.gtin) ?? str(f.buy?.gtin) ?? str(f.barcode?.gtin) ?? codeGtin ?? str(input.catalogGtin),
     sku: str(hit?.sku) ?? str(f.inbound?.sku),
     size: str(hit?.sizeLabel) ?? str(f.inbound?.size),
     name: str(hit?.productName) ?? str(f.inbound?.productName) ?? str(f.barcode?.productName),
-    stockxOrderNumber: str(f.buy?.stockxOrderNumber) ?? str(f.live?.stockxOrderNumber) ?? str(f.inbound?.stockxOrderNumber) ?? str(hit?.supplierRef),
-    awb: str(f.buy?.awb) ?? str(f.inbound?.awb) ?? str(hit?.tracking) ?? (codeGtin ? null : str(f.awb) ?? str(code)),
+    stockxOrderNumber: str(f.buy?.stockxOrderNumber) ?? str(f.live?.stockxOrderNumber) ?? str(f.inbound?.stockxOrderNumber) ?? str(own?.supplierRef),
+    awb: str(f.buy?.awb) ?? str(f.inbound?.awb) ?? str(own?.tracking) ?? (codeGtin ? null : str(f.awb) ?? str(code)),
   };
 }
 
@@ -107,8 +112,13 @@ export function judgeSurplus(code: string, input: SurplusInput): SurplusVerdict 
   };
 
   // 1. The order book: an open unit anywhere means the pair is wanted.
-  const open = hits.find((h) => h.open);
-  if (open) return { surplus: false, why: "OPEN_ORDER", orderRef: open.orderRef };
+  const open = hits.find((h) => h.open && !h.packed) ?? hits.find((h) => h.open);
+  if (open) {
+    // Every pair ordered is in a carton already: one more box of that barcode is one too many. A parcel number is one
+    // pair, so read again it is the pair in the carton.
+    if (open.packed && gtinOf(code)) return verdict("ALL_PACKED", "BOOK", open.orderRef, open);
+    return { surplus: false, why: "OPEN_ORDER", orderRef: open.orderRef };
+  }
   if (hits.length) {
     // Every unit the code names is closed: the most recent one says why.
     const [h] = hits;
@@ -146,6 +156,8 @@ export function surplusWords(v: Extract<SurplusVerdict, { surplus: true }>): { t
       return { title: `Commande${ref} annulée : cette paire n'a plus de client.`, detail: "Ne pas l'expédier. Elle rentre en stock, à vendre." };
     case "ALREADY_SHIPPED":
       return { title: `Achat en double : la commande${ref} est déjà partie.`, detail: "Cette paire est en trop. Elle rentre en stock, à vendre." };
+    case "ALL_PACKED":
+      return { title: "Toutes les paires commandées de ce modèle sont déjà dans un carton.", detail: "Même paire scannée deux fois : rien à faire. Autre paire : elle est en trop, elle rentre en stock." };
     default:
       return v.evidence === "NONE"
         ? { title: "Aucune commande n'attend ce code-barres.", detail: "Si la boîte porte un autre code que la commande, chercher le modèle dans la liste. Sinon la paire rentre en stock." }
