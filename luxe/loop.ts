@@ -61,14 +61,17 @@ async function watchTick(now: Date): Promise<void> {
   await fs.writeFile(STATE_FILE, JSON.stringify(state, null, 1));
 }
 
+/** Unit → messages tried since the start: at most three, then the phone has it (or a person sees « À acheter »). */
+const rung = new Map<string, number>();
+
 async function orderTick(now: Date): Promise<void> {
   if (!inAlertHours(now)) return;
   const [{ prisma }, { listOpenUnits }] = await Promise.all([import("@/app/lib/prisma"), import("@/lib/orderbook/book")]);
   const units = luxeToBuy(await listOpenUnits(prisma, { channels: ["SHOPIFY"], states: ["ORDERED"] }), now);
-  for (const u of units) {
+  for (const u of units.filter((x) => (rung.get(x.id) ?? 0) < 3)) {
     const piece = (await luxePieces(`sku:${u.sku}`)).find((p) => p.sku === u.sku) ?? null;
     const reading = piece ? await supplierReader()(piece.source.handle).catch(() => null) : null;
-    await notifyNtfy(luxeOrderMessage(u, piece, reading));
+    rung.set(u.id, (await notifyNtfy(luxeOrderMessage(u, piece, reading))) ? 3 : (rung.get(u.id) ?? 0) + 1);
   }
 }
 
