@@ -85,11 +85,13 @@ export function kindOf(a: Pick<MissingArticle, "name" | "sizeLabel" | "brand">):
   if (/\bsocks?\b|chaussette|\bsocken\b/.test(text)) return "socks";
   // A size range (« 38-42 », « EU 43-46 ») is a sock size.
   if (/^(EU\s*)?\d{2}(?:[.,]\d)?\s*-\s*\d{2}(?:[.,]\d)?$/i.test(size)) return "socks";
-  if (/pok[eé]mon|trading card|booster|\btcg\b|display|elite trainer|collection box|coffret/.test(text)) return "cards";
+  // « display » as a word of its own: a booster display is a box of cards, a DisplayPort cable is not.
+  if (/pok[eé]mon|trading card|booster|\btcg\b|\bdisplays?\b|elite trainer|collection box|coffret/.test(text)) return "cards";
   // Toys, games and electronics: a shelf label like « 19.1 » must not turn a LEGO set into a sneaker page.
   if (/\b(lego|puzzle|board ?games?|jeu de soci[eé]t[eé]|brettspiel|dice|sleeves|plush|peluche|toys?|jouets?|spielzeug|c[aâ]bles?|kabel|lampe?|adapter|chargeur|charger|headphones?|earbuds?|[eé]couteurs|funkmodul)\b/.test(text)) return "other";
   if (/\b(veste|jacket|jacke|hoodie|hooded|sweat|pullover|t-?shirt|tee|pants?|pantalon|shorts?|parka|doudoune|puffer|vest|gilet|fleece|polaire|beanies?|bonnets?|m[uü]tzen?|caps?|casquettes?|hats?)\b/.test(text)) return "apparel";
-  if (LETTER_SIZE.test(size)) return "apparel";
+  // « US M » is a letter size too: without this a Nike T-shirt fell through to the footwear-brand rule below.
+  if (LETTER_SIZE.test(size.replace(/^(?:EU|US)\s*/i, ""))) return "apparel";
   if (euSizeOf(a as MissingArticle) || parseUsSize(size)) return "shoes";
   if (/\b(sneakers?|shoes?|chaussures?|schuhe|baskets?|buty|trainers?|boots?|runners?)\b/.test(text)) return "shoes";
   // A footwear brand with nothing saying otherwise is a shoe, even when the shelf label lost the size (« Unique »):
@@ -108,6 +110,10 @@ const KIND_PATH: Record<ArticleKind, string[]> = {
 
 function apparelPath(name: string): string[] {
   const t = name.toLowerCase();
+  // Headwear is an accessory in the shop's categories: that is what puts it in the caps and beanies collection.
+  if (/\b(beanies?|bonnets?|m[uü]tzen?)\b/.test(t)) return ["accessories", "headwear", "beanies"];
+  if (/\b(caps?|casquettes?)\b/.test(t)) return ["accessories", "headwear", "caps"];
+  if (/\bhats?\b/.test(t)) return ["accessories", "headwear"];
   if (/veste|jacket|jacke|parka|doudoune|puffer|coat|manteau/.test(t)) return ["apparel", "outerwear", "jackets-and-coats"];
   if (/\bvest\b|gilet/.test(t)) return ["apparel", "outerwear", "vest"];
   if (/hoodie|hooded|sweat|pullover|crewneck/.test(t)) return ["apparel", "tops", "hoodies-and-sweatshirts"];
