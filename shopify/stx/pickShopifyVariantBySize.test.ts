@@ -52,4 +52,19 @@ describe("pickShopifyVariantBySize", () => {
     expect(pickShopifyVariantBySize(variants, "38 2/3", "6")).toBe(variants[1]);
     expect(pickShopifyVariantBySize(variants, "EU 41 1/3", "8")).toBe(variants[2]);
   });
+
+  it("pairs clothing by its letter when the page has no US size, as for every M (2026-12-30)", () => {
+    const variants = [
+      { title: "S", sku: "a", usSize: { value: "S" } },
+      { title: "M", sku: "b", usSize: null },
+      { title: "XXL", sku: "c", usSize: null },
+      { title: "/L", sku: "d", usSize: null },
+    ];
+    expect(pickShopifyVariantBySize(variants, null, "US S")).toBe(variants[0]);
+    expect(pickShopifyVariantBySize(variants, null, "US M")).toBe(variants[1]);
+    expect(pickShopifyVariantBySize(variants, null, "US 2XL")).toBe(variants[2]);
+    expect(pickShopifyVariantBySize(variants, null, "US M/L")).toBe(variants[3]);
+    expect(pickShopifyVariantBySize(variants, null, "US L")).toBeNull();
+    expect(pickShopifyVariantBySize(variants, null, "US 9")).toBeNull();
+  });
 });
