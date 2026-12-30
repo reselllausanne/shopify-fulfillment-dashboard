@@ -445,7 +445,8 @@ export async function addToBox(
 
 type BoxShipment = { ok?: boolean; error?: string; sourceOrderDbIds?: string[]; trackingNumber?: string | null; ssccUrl?: string | null; packingSlipUrl?: string | null; labelUrl?: string | null };
 
-export type BoxResult = { ok: boolean; shadow: boolean; message: string; printed: string | null; shipments: { orderDbIds: string[]; tracking: string | null }[]; documents: { url: string; doc: DocKind; title: string }[] };
+/** `unprinted`: the papers of the shipment that did not come out. */
+export type BoxResult = { ok: boolean; shadow: boolean; message: string; printed: string | null; unprinted?: string[]; shipments: { orderDbIds: string[]; tracking: string | null }[]; documents: { url: string; doc: DocKind; title: string }[] };
 
 /** The carton is closed: one shipment, its SSCC, delivery note and Swiss Post label, made by the scan screen's route, then printed. */
 export async function closeBox(units: BoxUnit[]): Promise<BoxResult> {
@@ -461,6 +462,7 @@ export async function closeBox(units: BoxUnit[]): Promise<BoxResult> {
     const done = results.filter((r) => r.ok);
     const documents: BoxResult["documents"] = [];
     const words: string[] = [];
+    const unprinted: string[] = [];
     // SSCC → delivery note → Swiss Post label (warehouse UI order).
     for (const r of done) {
       const ref = `galaxus-box:${(r.sourceOrderDbIds ?? []).join("+") || "carton"}`;
@@ -472,12 +474,14 @@ export async function closeBox(units: BoxUnit[]): Promise<BoxResult> {
       for (const [url, doc, title] of docs) {
         if (!url) continue;
         documents.push({ url, doc, title });
-        words.push(printWords(title, await printUrl(doc, url, title, ref)));
+        const paper = await printUrl(doc, url, title, ref);
+        words.push(printWords(title, paper));
+        if (!paper.printed) unprinted.push(title);
       }
     }
     const shipments = done.map((r) => ({ orderDbIds: r.sourceOrderDbIds ?? [], tracking: r.trackingNumber ?? null }));
     const printed = words.join(" ") || null;
-    if (res.ok && d.ok && results.length > 0 && done.length === results.length) return { ok: true, shadow: false, message: "Envoi Galaxus créé.", printed, shipments, documents };
+    if (res.ok && d.ok && results.length > 0 && done.length === results.length) return { ok: true, shadow: false, message: "Envoi Galaxus créé.", printed, unprinted, shipments, documents };
     return { ok: false, shadow: false, message: results.find((r) => !r.ok)?.error || d.error || `Échec (${res.status}).`, printed, shipments, documents };
   } catch (err) {
     return { ok: false, shadow: false, message: (err as Error)?.message || "Erreur réseau.", printed: null, shipments: [], documents: [] };
