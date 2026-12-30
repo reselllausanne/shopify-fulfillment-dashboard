@@ -18,7 +18,7 @@
 #   GALAXUS_OPS_IMAGE_SYNC_WAIT_SEC default 5400
 #   GALAXUS_OPS_IMAGE_SYNC_BLOCK_FEEDS default 0
 #   GALAXUS_OPS_SNAPSHOT_WAIT_SEC     default 4500
-#   GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS default 12
+#   GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS default 6
 #
 set -euo pipefail
 
@@ -320,10 +320,16 @@ run_snapshot_rebuild() {
   snapshot_started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # Survive deploys: plain docker run labelled resell-oneshot (compose run on
   # project=resell gets SIGKILL when worker-ops-background is rebuilt).
+  # GALAXUS_FEED_HEAP_SCAN: every table read once, in disk order (galaxus/exports/feedHeapScan.ts). Page by page the
+  # rebuild took 3 to 6 hours a night. Only here, never in .env: the web server has too little memory for it.
   if ! bash scripts/vps-ops-oneshot-run.sh feed-snap-rebuild \
-    npx tsx scripts/run-feed-snapshot-rebuild.ts; then
-    log "WARN: rebuild-feed-snapshots tsx failed — continuing with best-available snapshots"
-    return 0
+    env GALAXUS_FEED_HEAP_SCAN="${GALAXUS_FEED_HEAP_SCAN_NIGHTLY:-1}" npx tsx scripts/run-feed-snapshot-rebuild.ts; then
+    log "WARN: rebuild-feed-snapshots failed — trying once more page by page"
+    if ! bash scripts/vps-ops-oneshot-run.sh feed-snap-rebuild \
+      env GALAXUS_FEED_HEAP_SCAN=0 npx tsx scripts/run-feed-snapshot-rebuild.ts; then
+      log "WARN: rebuild-feed-snapshots tsx failed — continuing with best-available snapshots"
+      return 0
+    fi
   fi
   log "DONE rebuild-feed-snapshots"
 }
@@ -404,10 +410,10 @@ run_master_specs_copy_push() {
   log "DONE master-specs COPY dump + SFTP"
 }
 
-# Skip snap rebuild when meta is fresh. Rebuild takes ~5h and meta stamps its END (~09:00 UTC), so the next 04:00 run sees ~19h.
-# Threshold must stay <19h or the nightly rebuild is skipped every other day (portal shows stale stamps).
+# Skip snap rebuild when meta is fresh. The rebuild takes about 30 minutes (9 h before 30.12.2026) and meta stamps its END.
+# The threshold must stay well under a day: a second run in the afternoon must not cancel the one of the next night.
 master_specs_snapshot_is_fresh() {
-  local max_hours="${GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS:-12}"
+  local max_hours="${GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS:-6}"
   docker compose exec -T web node -e "
 const {PrismaClient}=require('@prisma/client');
 const p=new PrismaClient();
@@ -453,7 +459,7 @@ case "$ACTION" in
     # aborting with zero push left Galaxus on stale portal stamps for days.
     rebuild_ok=1
     if master_specs_snapshot_is_fresh; then
-      log "SKIP master/specs snapshot rebuild — meta fresh (<${GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS:-12}h)"
+      log "SKIP master/specs snapshot rebuild — meta fresh (<${GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS:-6}h)"
     elif ! run_master_specs_snapshot_rebuild; then
       rebuild_ok=0
       log "WARN: snapshot rebuild failed — falling back to last-good CSV SFTP"
