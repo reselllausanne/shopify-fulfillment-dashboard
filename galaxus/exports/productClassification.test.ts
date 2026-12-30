@@ -20,3 +20,16 @@ describe("classifyGalaxusProductKind — Pokémon", () => {
     ).not.toBe("tradingcard");
   });
 });
+
+describe("classifyGalaxusProductKind — squishies", () => {
+  it("a NeeDoh filed under StockX « toys » or « collectibles » is a fidget toy, not LEGO nor a card", () => {
+    const needoh = { title: "NeeDoh Teenie Funky Pups Squishy Fidget Toy Set of 3 Multicolor", brand: "NeeDoh", supplierKey: "stx" };
+    expect(classifyGalaxusProductKind({ ...needoh, breadcrumbAliases: ["toys"] })).toBe("fidget_toy");
+    expect(classifyGalaxusProductKind({ ...needoh, breadcrumbAliases: ["collectibles"] })).toBe("fidget_toy");
+  });
+
+  it("real LEGO and other toys keep their kind", () => {
+    expect(classifyGalaxusProductKind({ title: "LEGO Fidget Spinner Set", brand: "LEGO", breadcrumbAliases: ["toys"], supplierKey: "stx" })).toBe("lego");
+    expect(classifyGalaxusProductKind({ title: "NeeDoh Nice Cube Display Case (12 Needoh Nice Cubes)", brand: "NeeDoh", breadcrumbAliases: ["toys"], supplierKey: "stx" })).toBe("lego");
+  });
+});
