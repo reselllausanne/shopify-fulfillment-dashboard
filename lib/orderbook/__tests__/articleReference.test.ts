@@ -47,6 +47,17 @@ describe("an offer that carries our reference", () => {
     expect(exactOffers([{ ...o, sameRef: undefined }], want)).toHaveLength(0);
     expect(exactOffers([o], { gtin: "4068811334116", name: want.name })).toHaveLength(0);
   });
+  it("a shop closed to robots is a page to open, never a proof", async () => {
+    const fetcher = async (url: string) => {
+      const u = new URL(url);
+      if (u.host !== "serpapi.com") return new Response("Access Denied", { status: 403 });
+      const web = u.searchParams.get("engine") === "google" ? { organic_results: [{ link: "https://www.shop.example/p/JR4743.html", source: "Shop", title: "Megaride S2" }, { link: "https://other.example/p/JR5743.html", source: "Other", title: "Megaride" }] } : { shopping_results: [] };
+      return new Response(JSON.stringify(web), { status: 200 });
+    };
+    const r = await findBuyableOffers({ gtin: null, name: "adidas Megaride S2", sizeLabel: "43 1/3", sku: "JR4743-43 1/3" }, { fetch: fetcher, serpKey: "k", rates: { CHF: 1 } });
+    expect(r.offers).toHaveLength(1);
+    expect(r.offers[0]).toMatchObject({ seller: "Shop", verdict: "UNVERIFIED", price: null, sameRef: true });
+  });
   it("Google is asked for the reference, spaced and glued, and its page is read", async () => {
     const asked: string[] = [];
     const answer = (body: unknown, type = "application/json") => new Response(typeof body === "string" ? body : JSON.stringify(body), { status: 200, headers: { "content-type": type } });
@@ -62,7 +73,7 @@ describe("an offer that carries our reference", () => {
       return answer(`<html><script src="https://cdn.shopify.com/a.js"></script>Shopify.currency = {"active":"CHF"}</html>`, "text/html");
     };
     const r = await findBuyableOffers({ gtin: null, name: want.name, sizeLabel: "42", sku: "75731900NAE9051-42" }, { fetch: fetcher, serpKey: "k", rates: { CHF: 1 } });
-    expect(asked).toEqual([`"757319 00NAE 9051" OR "75731900NAE9051"`]);
+    expect(asked).toEqual([`"757319 00NAE 9051"`, "Saint Laurent 757319 00NAE 9051", `"75731900NAE9051"`]);
     expect(r.offers[0]).toMatchObject({ seller: "Shop", sameRef: true, verdict: "SIZE_IN_STOCK", price: 624 });
   });
 });

@@ -521,7 +521,7 @@ export function jsonLdMatch(offers: LdOffer[], want: Want): LdMatch | null {
 
 // ───────────────────────────── Hosts and links ─────────────────────────────
 
-const NOISE = /(^|\.)(google\.[a-z.]+|gstatic\.com|googleusercontent\.com|stockx\.com|ebay\.[a-z.]+|amazon\.[a-z.]+|aliexpress\.[a-z.]+|alibaba\.com|wish\.com|temu\.com|vinted\.[a-z]+|ricardo\.ch|tutti\.ch|anibis\.ch|facebook\.com|instagram\.com|pinterest\.[a-z.]+|youtube\.com|tiktok\.com|reddit\.com|wikipedia\.org|twitter\.com|x\.com|klarna\.com|idealo\.[a-z]+|toppreise\.ch|geizhals\.[a-z]+|pricerunner\.[a-z]+|shopping\.com|gs1\.[a-z]+|upcitemdb\.com|barcodelookup\.com|ean-search\.org|go-upc\.com|barcodespider\.com|ean-db\.com|eandata\.com|kickscrew\.com|goat\.com|klekt\.com|grailed\.com)$/i;
+const NOISE = /(^|\.)(google\.[a-z.]+|gstatic\.com|googleusercontent\.com|stockx\.com|ebay\.[a-z.]+|amazon\.[a-z.]+|aliexpress\.[a-z.]+|alibaba\.com|wish\.com|temu\.com|vinted\.[a-z]+|ricardo\.ch|tutti\.ch|anibis\.ch|facebook\.com|instagram\.com|pinterest\.[a-z.]+|youtube\.com|tiktok\.com|reddit\.com|wikipedia\.org|twitter\.com|x\.com|klarna\.com|idealo\.[a-z]+|toppreise\.ch|geizhals\.[a-z]+|pricerunner\.[a-z]+|shopping\.com|gs1\.[a-z]+|upcitemdb\.com|barcodelookup\.com|ean-search\.org|go-upc\.com|barcodespider\.com|ean-db\.com|eandata\.com|kickscrew\.com|goat\.com|klekt\.com|grailed\.com|danawa\.com|gmarket\.co\.kr|shinsegaetvshopping\.com|buyma\.com|kream\.co\.kr|lazada\.[a-z.]+|joom\.[a-z]+|heureka\.[a-z]+|allegro\.[a-z]+|shein\.com|judge\.me|sneakerjagers\.com|sneakers123\.com|vipavenue\.ru)$/i;
 const SELF = /resell[-\s]?lausanne/i;
 /** Shops never proposed (Théo 2026-12-12: same pairs as ours, nothing to buy there). */
 const BLOCKED = /hyped[-\s]?stuff/i;
@@ -691,6 +691,10 @@ async function verifyPage(f: Fetcher, c: Candidate, want: Want, timeoutMs: numbe
   const page = await fetchPage(f, c.url, timeoutMs);
   if (!page || page.status >= 400 || !page.text) {
     log?.(`${host}: page unreadable (${page?.status ?? "no answer"})`);
+    // A shop closed to robots (YOOX, adidas.ch) that Google knows by our reference: a person opens it. Never a proof.
+    if (page && [401, 403, 429].includes(page.status) && hasReference(`${c.url} ${c.title ?? ""}`, want.refs ?? [])) {
+      return { fetched: false, offer: { seller: c.seller ?? host, title: c.title, url: c.url, checkoutUrl: null, direct: false, verdict: "UNVERIFIED", price: null, currency: null, sizeSeen: null, evidence: "même référence, page fermée aux robots : taille et stock à vérifier", sameRef: true, isSelf: SELF.test(host) } };
+    }
     return { offer: null, fetched: false };
   }
   const origin = new URL(page.url).origin;
@@ -770,6 +774,18 @@ async function verifyPage(f: Fetcher, c: Candidate, want: Want, timeoutMs: numbe
 }
 
 /**
+ * Pure: what Google is asked about a reference, three searches at most: the reference as shops write it, exactly;
+ * the brand with it, unquoted (it brings the shops that split it over the page); glued, when it differs.
+ */
+export function referenceQueries(name: string, refs: readonly string[]): string[] {
+  if (!refs.length) return [];
+  const [first] = refs;
+  const spaced = spacedReference(first);
+  const brand = name.split(" ").slice(0, 2).join(" ");
+  return [...new Set([refs.slice(0, 3).map((r) => `"${spacedReference(r)}"`).join(" OR "), `${brand} ${spaced}`, ...(first !== spaced ? [`"${first}"`] : [])])];
+}
+
+/**
  * The whole search: candidates from Google Shopping (name), Google web (exact barcode) and the shops we know;
  * each shop page read; sure offers first. Budget: SerpAPI calls in parallel, pages in parallel, four at a time.
  */
@@ -778,7 +794,6 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
   const key = opts.serpKey === undefined ? SERPAPI_KEY ?? null : opts.serpKey;
   const serpTimeout = opts.serpTimeoutMs ?? 10_000;
   const pageTimeout = opts.pageTimeoutMs ?? 8_000;
-  const maxHosts = opts.maxHosts ?? ((opts.countries?.length ?? 1) > 1 ? 20 : 10);
   const deadline = Date.now() + (opts.budgetMs ?? 32_000);
   const log = opts.log;
   const notes: string[] = [];
@@ -787,6 +802,7 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
   const gtinDigits = gtinKey(input.gtin) ? String(input.gtin).replace(/\D/g, "") : null;
   const refs = referencesOf(input.sku, size);
   const want: Want = { gtin: gtinDigits, name, size, refs };
+  const maxHosts = opts.maxHosts ?? ((opts.countries?.length ?? 1) > 1 ? 20 : 10) + (refs.length ? 10 : 0);
   const home = MARKET_COUNTRY.toLowerCase();
   const countries = [...new Set((opts.countries?.length ? opts.countries : [home]).map((c) => c.toLowerCase()))];
   const ratesP = opts.rates ? Promise.resolve(opts.rates) : chfRates(f as typeof fetch);
@@ -798,9 +814,7 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
     ? Promise.all(countries.map(async (gl) => ({ gl, res: await fetchJsonAt<SerpShoppingResponse>(f, serpIn(gl, { engine: "google_shopping", q: name, ...(gl === home ? { currency: "CHF" } : {}) }), serpTimeout) })))
     : Promise.resolve([]);
   const webP: Promise<SerpWebResponse | null> = key && gtinDigits ? fetchJsonAt<SerpWebResponse>(f, serp({ engine: "google", q: `"${gtinDigits}"`, num: "10" }), serpTimeout) : Promise.resolve(null);
-  // The maker's reference, as shops write it and glued: one search, the answers hardly change with the country.
-  const refSpellings = [...new Set(refs.slice(0, 3).flatMap((r) => [spacedReference(r), r]))];
-  const refP: Promise<SerpWebResponse | null> = key && refSpellings.length ? fetchJsonAt<SerpWebResponse>(f, serp({ engine: "google", q: refSpellings.map((r) => `"${r}"`).join(" OR "), num: "20" }), serpTimeout) : Promise.resolve(null);
+  const refP: Promise<Array<SerpWebResponse | null>> = Promise.all(key ? referenceQueries(name, refs).map((q) => fetchJsonAt<SerpWebResponse>(f, serp({ engine: "google", q, num: "20" }), serpTimeout)) : []);
   const shops = [...new Set([...(opts.shops ?? []), ...envShops()])];
   const suggestP = Promise.all(
     gtinDigits
@@ -866,7 +880,7 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
   };
   for (const c of suggested.flat()) add(c.url, c.seller, c.title);
   // First: a page Google knows by the reference is our article, where a name only looks like it.
-  for (const r of byRef?.organic_results ?? []) add(r.link, r.source ?? null, r.title ?? null);
+  for (const r of byRef.flatMap((res) => res?.organic_results ?? [])) add(r.link, r.source ?? null, r.title ?? null);
   for (const r of kept) add(r.link, r.source ?? null, r.title ?? null);
   // Google's stores behind the cheapest listings that look like the article (one call each, in parallel).
   if (key && opts.deep !== false) {
