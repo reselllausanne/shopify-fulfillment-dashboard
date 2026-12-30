@@ -9,6 +9,33 @@ export function normalizeEuLabel(raw: string): string {
     .replace(/,/g, ".");
 }
 
+/**
+ * "EU 41 1/3", "41⅓", "44,5" → 41.333…, 44.5. Null when it is not an EU shoe number (16 to 60): letters,
+ * US numbers in an EU column and one-size never count. Number("41 1/3") is NaN: thirds were skipped by
+ * every size check until 2026-12-30.
+ */
+export function euSizeNumber(raw: string | null | undefined): number | null {
+  const s = normalizeEuLabel(String(raw ?? "")).replace(/\s*⅓/, " 1/3").replace(/\s*⅔/, " 2/3");
+  const m = s.match(/^(\d{1,2}(?:\.\d+)?)(?:\s+([12])\/3)?$/);
+  if (!m) return null;
+  const n = Number(m[1]) + (m[2] ? Number(m[2]) / 3 : 0);
+  return n >= 16 && n < 60 ? n : null;
+}
+
+/** Pure. Both are EU shoe numbers and they are not the same size. */
+export function euSizesDiffer(a: string | null | undefined, b: string | null | undefined): boolean {
+  const x = euSizeNumber(a);
+  const y = euSizeNumber(b);
+  return x != null && y != null && Math.abs(x - y) > 0.05;
+}
+
+/** Pure. The EU size StockX prints under the product name on its /buy page ("Taille :" then "EU 41 1/3"). */
+export function checkoutPageSizeEu(body: string): string | null {
+  const m = String(body ?? "").match(/(?:^|\n)[^\S\n]*(?:Taille|Size|Größe|Grösse|Taglia)\s*[:：]\s*EU\s+([^\n|]+)/i);
+  const size = m?.[1]?.trim() ?? "";
+  return euSizeNumber(size) != null ? size : null;
+}
+
 export type KickdbSizeVerdict =
   | { kind: "exact"; us: string }
   /** EU-only chart (Moon Boot "39/41"): no US label exists, pick the EU tile itself. */

@@ -5,6 +5,7 @@ import {
   labelFromChartToken,
   galaxusBuySizeEuOrOs,
   galaxusTitleMatchesProductName,
+  pickRowForSoldSize,
   sizeEuFromGalaxusLine,
 } from "@/lib/stockxAutoCheckout/galaxusBuyCandidates";
 
@@ -164,5 +165,31 @@ describe("labelFromChartToken", () => {
     expect(stockxSizeQueryFromKickdbLabel(labelFromChartToken("9.5W"))).toBe("9.5W");
     expect(stockxSizeQueryFromKickdbLabel(labelFromChartToken("6Y"))).toBe("6Y");
     expect(stockxSizeQueryFromKickdbLabel(labelFromChartToken("13.5C"))).toBe("13.5C");
+  });
+});
+
+describe("sizes in thirds and barcodes on two sizes (2026-12-30, Hoka Bondi 9 order 219329350)", () => {
+  it("reads a size in thirds in the Galaxus title", () => {
+    expect(sizeEuFromGalaxusLine({ size: null, productName: "Hoka Bondi 9 - 67911 (41 1/3)" })).toBe("41 1/3");
+    expect(sizeEuFromGalaxusLine({ productName: "adidas Samba OG (EU 40 2/3)" })).toBe("40 2/3");
+    expect(sizeEuFromGalaxusLine({ productName: "Nike Dunk Low (44)" })).toBe("44");
+  });
+  it("a third is a size like another in the disagreement check", () => {
+    expect(codeSizeDisagrees("43 1/3", "41 1/3")).toBe(true);
+    expect(codeSizeDisagrees("EU 41 1/3", "41 1/3")).toBe(false);
+    expect(codeSizeDisagrees("41 1/3", "41")).toBe(true);
+  });
+  const rows = [
+    { gtin: "0197634742465", sizeEu: "43 1/3", sizeUs: "US W 10.5" },
+    { gtin: "197634742465", sizeEu: "41 1/3", sizeUs: "US W 9" },
+  ];
+  it("the sold size wins, whatever the order of the rows and the way the barcode is written", () => {
+    expect(pickRowForSoldSize(rows, { gtin: "197634742465", sizeEu: "41 1/3" })?.sizeUs).toBe("US W 9");
+    expect(pickRowForSoldSize([...rows].reverse(), { gtin: "0197634742465", sizeEu: "41 1/3" })?.sizeUs).toBe("US W 9");
+  });
+  it("no sold size: the barcode written exactly as sold, else the first row", () => {
+    expect(pickRowForSoldSize(rows, { gtin: "197634742465", sizeEu: null })?.sizeUs).toBe("US W 9");
+    expect(pickRowForSoldSize(rows, { gtin: "00197634742465", sizeEu: null })?.sizeUs).toBe("US W 10.5");
+    expect(pickRowForSoldSize([], { gtin: "1", sizeEu: null })).toBeNull();
   });
 });
