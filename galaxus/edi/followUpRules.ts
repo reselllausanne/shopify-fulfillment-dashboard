@@ -1,8 +1,35 @@
 import { toGtin14 } from "@/galaxus/orders/gtinKey";
+import { galaxusLineWarehouseStockHint, isGalaxusStxSupplierLine } from "@/galaxus/warehouse/lineInventorySource";
 
 /** Pure rules of the EDI follow-ups (CANR / EOLN / ORDR updates), kept apart from prisma and the SFTP for the tests. */
 
-export const EOLN_UNBUYABLE_STATUSES = new Set(["no_sellers", "not_stockx", "too_expensive"]);
+/**
+ * Verdicts that mean "the pair cannot be had": no seller left, or far too expensive.
+ *
+ * `not_stockx` is NOT one of them. It only says the buyer does not buy this line on StockX: partner stock (NER_,
+ * GLD_), our own shelf (WHS_), a pair we already hold, a never-buy rule. Those lines are delivered another way.
+ * A dry run on 2026-12-30 with it in the set listed 141 live orders to cancel, 143 of their 147 lines being NER
+ * partner lines waiting for their normal shipment.
+ */
+export const EOLN_UNBUYABLE_STATUSES = new Set(["no_sellers", "too_expensive"]);
+
+type EolnLineKeys = {
+  supplierPid?: string | null;
+  supplierVariantId?: string | null;
+  providerKey?: string | null;
+  supplierSku?: string | null;
+  gtin?: string | null;
+  productName?: string | null;
+  description?: string | null;
+};
+
+/**
+ * The buyer's verdicts speak only for lines the StockX buyer serves. Partner stock, our shelf, Golden and lines with
+ * a buy-source override are never cancelled on them, whatever the verdicts say.
+ */
+export function eolnLineServedByStockxBuyer(line: EolnLineKeys): boolean {
+  return isGalaxusStxSupplierLine(line) && !galaxusLineWarehouseStockHint(line);
+}
 
 export type VerdictReading = { status: string; decidedAt: Date };
 
