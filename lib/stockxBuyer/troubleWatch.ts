@@ -15,7 +15,8 @@ import { BUYER_DIR } from "@/lib/stockxBuyer/ledger";
  * the morning report…), each once, in the buyer's own codes: a message missed was a pair forgotten. Now:
  * - a new pair to decide rings once, the same day, with the reason and both prices;
  * - every morning one message lists all that still waits, and it comes back until the list is empty.
- * Every 20 minutes, 08:00–22:00 in Zurich. Lots of 4 and more are handled by hand and stay out. Nothing is bought here.
+ * Every 20 minutes, 08:00–22:00 in Zurich. Lots of 4 and more are handled by hand: the morning list only counts them.
+ * Nothing is bought here.
  *
  *   on by default      SALE_TROUBLE_WATCH=0 stops it
  */
@@ -104,15 +105,31 @@ function goatWords(c: GoatClaim | undefined): string | null {
   return loss ? `GOAT ${loss[1]}` : /ne répond pas|n'apparaît pas/.test(c.reason) ? "en vente sur GOAT, achat automatique raté" : null;
 }
 
+const stillToBuy = (u: TroubleUnit) => (u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED") && !u.oversold;
+
+/** Pure: how many pieces of each order line are open. */
+function piecesPerLine(units: readonly TroubleUnit[]): Map<string, number> {
+  const n = new Map<string, number>();
+  for (const u of units) n.set(u.lineRef, (n.get(u.lineRef) ?? 0) + 1);
+  return n;
+}
+
+export type Lots = { lines: number; pieces: number };
+
+/** Pure: what is left to buy of the lots `troublesOf` leaves out, counted so that the list never looks complete without them. */
+export function lotsOf(units: readonly TroubleUnit[]): Lots {
+  const perLine = piecesPerLine(units);
+  const left = units.filter((u) => stillToBuy(u) && perLine.get(u.lineRef)! >= LOT);
+  return { lines: new Set(left.map((u) => u.lineRef)).size, pieces: left.length };
+}
+
 /** Pure: the pairs that need a decision now, newest order first. `quiet` = lines already waiting for another answer (Aubonne). */
 export function troublesOf(units: readonly TroubleUnit[], now: number, quiet: ReadonlySet<string> = new Set(), claims: readonly GoatClaim[] = []): Trouble[] {
-  const perLine = new Map<string, number>();
-  for (const u of units) perLine.set(u.lineRef, (perLine.get(u.lineRef) ?? 0) + 1);
+  const perLine = piecesPerLine(units);
   const goat = new Map(claims.map((c) => [c.unitId, c]));
   const out: Trouble[] = [];
   for (const u of units) {
-    if (u.issue.kind !== "TO_BUY" && u.issue.kind !== "SUPPLIER_CANCELLED") continue;
-    if (u.oversold || quiet.has(u.lineRef) || (perLine.get(u.lineRef) ?? 0) >= LOT) continue;
+    if (!stillToBuy(u) || quiet.has(u.lineRef) || perLine.get(u.lineRef)! >= LOT) continue;
     const claim = goat.get(u.id);
     // On its way on GOAT: PayPal's link has its own message.
     if (claim && claim.status !== "refused") continue;
@@ -200,13 +217,14 @@ export function troubleMessage(list: readonly Trouble[]): NtfyMessage {
 export type Bought = { count: number; chf: number };
 
 /** Pure: the morning list: all that still waits, whether it was already said or not. Null when there is nothing to say. */
-export function morningList(open: readonly Trouble[], bought: Bought): NtfyMessage | null {
+export function morningList(open: readonly Trouble[], bought: Bought, lots: Lots = { lines: 0, pieces: 0 }): NtfyMessage | null {
   const recent = open.filter((t) => !t.old);
   const old = linesIn(open) - linesIn(recent);
-  if (!open.length && !bought.count) return null;
+  if (!open.length && !bought.count && !lots.lines) return null;
   const n = linesIn(recent);
   const parts = [
     troubleSections(recent, 7),
+    lots.lines ? `Lots de ${LOT} pièces et plus, à acheter par toi : ${lots.lines} (${lots.pieces} pièces), dans « À acheter ».` : "",
     old ? `Et ${old} ${old > 1 ? "anciennes" : "ancienne"} de plus de 45 jours, dans « À acheter ».` : "",
     `Achetées depuis hier : ${bought.count}${bought.count ? ` (${chf(bought.chf)} CHF)` : ""}.`,
     n ? "Cette liste revient chaque matin tant qu'il reste des paires." : "",
@@ -245,7 +263,7 @@ export async function runTroubleWatch(deps: TroubleDeps, now = Date.now()): Prom
   const at = new Date(now).toISOString();
   const day = zurichDay(now);
   const listDue = Boolean(state) && state?.listDay !== day && zurichParts(new Date(now)).hour >= 8;
-  const list = listDue ? morningList(open, await deps.bought()) : null;
+  const list = listDue ? morningList(open, await deps.bought(), lotsOf(units)) : null;
   const ring = list ?? (fresh.some((t) => !t.old) && state ? troubleMessage(fresh.filter((t) => !t.old)) : null);
   if (ring && !(await deps.notify(ring))) return { open: open.length, told: 0, first: false, list: false };
   for (const t of fresh) told[t.key] = at;

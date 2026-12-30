@@ -164,7 +164,7 @@ order id), `until-include.txt` (orders allowed past `UNTIL`), `stockx-never-buy.
 - a pair that a person must handle rings once, the day it happens, with its reason in words and what to do: too expensive
   (sale, price seen), no seller, by hand, forgotten;
 - **every morning from 08:00, the whole list again**, until each pair is bought, refunded or closed. A message missed or not
-  understood comes back the next day. Orders older than 45 days are only counted. The touch opens « À acheter »;
+  understood comes back the next day. Orders older than 45 days and lots of 4 pieces and more are only counted. The touch opens « À acheter »;
 - « Trouvée dans une autre boutique » only for the same barcode (`lib/unbuyableRefund/elsewhere.ts`).
 
 The separate alerts (stuck, review, late Express, supplier refund, morning report) are gone: they said the same thing in five ways.

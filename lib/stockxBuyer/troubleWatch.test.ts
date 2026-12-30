@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { morningList, priceSeen, runTroubleWatch, troubleLine, troubleMessage, troublesOf, type TroubleState, type TroubleUnit } from "./troubleWatch";
+import { lotsOf, morningList, priceSeen, runTroubleWatch, troubleLine, troubleMessage, troublesOf, type TroubleState, type TroubleUnit } from "./troubleWatch";
 
 const NOW = Date.parse("2026-12-29T10:00:00Z");
 const unit = (o: Partial<TroubleUnit> & { id: string }, code = "margin_abort", sell: number | null = 126, buy: number | null = 218): TroubleUnit => ({
@@ -72,6 +72,15 @@ describe("the words", () => {
     expect(m.message).toContain("Et 1 ancienne de plus de 45 jours");
     expect(m.message).toContain("Achetées depuis hier : 30 (4639 CHF).");
     expect(morningList([], { count: 0, chf: 0 })).toBeNull();
+  });
+});
+
+describe("lotsOf", () => {
+  it("counts what is left to buy of the lots the list leaves out, never a small line", () => {
+    const lot = [1, 2, 3, 4].map((i) => unit({ id: `l${i}`, lineRef: "lot", ...(i === 1 ? { issue: { kind: "LATE" as const } } : {}) }));
+    const lots = lotsOf([...lot, unit({ id: "a" })]);
+    expect(lots).toEqual({ lines: 1, pieces: 3 });
+    expect(morningList([], { count: 0, chf: 0 }, lots)!.message).toContain("Lots de 4 pièces et plus, à acheter par toi : 1 (3 pièces)");
   });
 });
 
