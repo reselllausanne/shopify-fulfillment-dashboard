@@ -396,7 +396,8 @@ export default function PackingPage() {
     await packing.store.close(left, left[0]?.boxKey);
     const words = [result.message, result.printed].filter(Boolean).join(" ");
     if (result.ok) {
-      flow.notify("ok", `${parcel.label} · carton fermé`, `${gone.length} ${gone.length > 1 ? "paires" : "paire"}. ${words}`);
+      const out = result.unprinted ?? [];
+      flow.notify(out.length ? "error" : "ok", out.length ? `${parcel.label} · carton fermé, pas imprimé : ${out.join(", ")}. « Réimprimer » plus bas.` : `${parcel.label} · carton fermé`, `${gone.length} ${gone.length > 1 ? "paires" : "paire"}. ${words}`);
       remember({ label: `Carton ${parcel.label}`, message: `${gone.length} paire(s). ${words}`, tone: "ok", tracking: result.shipments[0]?.tracking ?? null, shadow: false, reprint: result.documents.length ? { kind: "URLS", docs: result.documents } : null });
     } else flow.notify("error", `${parcel.label} : carton non fermé.`, words);
     void board.reload();

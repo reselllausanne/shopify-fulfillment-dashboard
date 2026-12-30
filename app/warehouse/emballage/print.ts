@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { blobToBase64, openLabelPrintDialog, toBlobFromBase64, type BrowserPrintConfig } from "@/app/lib/labelPresent";
 import { findA4Printer, listQzPrinters, loadPrintStationConfig, qzPrintPdfOnPrinter, tryStationAutoPrint } from "@/app/lib/printStationClient";
+import { askAgain } from "../_lib/again";
 import { autoPrints, queuePdf } from "../_lib/autoPrint";
 import { whFetch } from "./origin";
 
@@ -232,7 +233,7 @@ export async function printDoc(d: {
 /** A document of the app (same origin): fetched, then printed like any other. */
 export async function printUrl(kind: DocKind, url: string, title: string, ref: string): Promise<PrintTry> {
   try {
-    const res = await whFetch(url, { credentials: "same-origin", cache: "no-store" });
+    const res = await askAgain(() => whFetch(url, { credentials: "same-origin", cache: "no-store" }));
     if (!res.ok) return { printed: false, how: "tray", note: `${title} : introuvable (${res.status}).` };
     const blob = await res.blob();
     const base64 = await blobToBase64(blob);
