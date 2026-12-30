@@ -41,6 +41,7 @@ export type TroubleUnit = Pick<TodoUnit, "id" | "channel" | "orderRef" | "lineRe
   issue: Pick<TodoUnit["issue"], "kind">;
   gtin?: string | null;
   sku?: string | null;
+  unitIndex?: number;
   supplier?: { cancelledAt: string | null };
   task: { code: string; reason: string; sellChf: number | null; bestBuyChf: number | null; history?: History[] } | null;
 };
@@ -68,6 +69,8 @@ const BY_HAND: Record<string, string> = {
   paid_no_number: "peut-être déjà payée, à vérifier sur StockX",
   inflight_possible_buy: "peut-être déjà payée, à vérifier sur StockX",
   suspect_cheap: "prix StockX anormalement bas",
+  user_manual: "tu as choisi de l'acheter toi-même",
+  user_skip: "mise de côté à ta demande",
 };
 /** His own rules (neverBuyStockx.ts): the buyer leaves these alone on purpose. */
 const RULES: Record<string, string> = {
@@ -77,6 +80,7 @@ const RULES: Record<string, string> = {
   ugg_stock_managed: "UGG de notre stock",
   classic_ultra_mini: "UGG de notre stock",
   lowmel_sand_38_39: "UGG de notre stock",
+  in_stock_fixed_price: "article de notre stock",
 };
 const UNTRIED = new Set(["", "never_tried", "pending", "warehouse_out_of_queue", "non_stockx", "not_stockx", "never_buy_stockx"]);
 
@@ -161,6 +165,14 @@ export function troublesOf(units: readonly TroubleUnit[], now: number, quiet: Re
 function ruleOf(u: TroubleUnit): string | null {
   const r = isNeverBuyStockx({ title: u.productName, gtin: u.gtin, sku: u.sku }, { directDelivery: u.channel === "GALAXUS_DIRECT" });
   return r.blocked ? (RULES[r.label ?? ""] ?? "article jamais acheté sur StockX") : null;
+}
+
+/** Pure: a Galaxus pair the console calls « never tried » while the buyer's own file knows why (212288068, « bought by hand »). */
+export function withOwnWord(units: readonly TroubleUnit[], own: Readonly<Record<string, { reason?: string | null } | undefined>>): TroubleUnit[] {
+  return units.map((u) => {
+    const reason = u.task && UNTRIED.has(bare(u.task.code)) ? own[`${u.lineRef}:${u.unitIndex ?? 0}`]?.reason : null;
+    return reason ? { ...u, task: { ...u.task!, code: reason } } : u;
+  });
 }
 
 const chf = (n: number) => String(Math.round(n));
@@ -275,11 +287,11 @@ export async function runTroubleWatch(deps: TroubleDeps, now = Date.now()): Prom
 function liveDeps(): TroubleDeps {
   return {
     units: async () => {
-      const [{ prisma }, { buildTodo }] = await Promise.all([import("@/app/lib/prisma"), import("@/lib/orderbook/todo")]);
+      const [{ prisma }, { buildTodo }, { loadState }] = await Promise.all([import("@/app/lib/prisma"), import("@/lib/orderbook/todo"), import("@/lib/stockxAutoCheckout/galaxusNightBuyer")]);
       const r = await buildTodo(prisma, new Date(), { elsewhere: false });
       // Without the buyer's verdicts every pair would look forgotten.
       if (r.warnings.length && r.units.every((u) => !u.task)) throw new Error(r.warnings[0]);
-      return r.units;
+      return withOwnWord(r.units, await loadState());
     },
     quiet: async () => {
       const { pendingWaitUntil, readShelfChecks } = await import("@/lib/aubonne/shelfStore");

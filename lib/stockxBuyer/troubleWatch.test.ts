@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { lotsOf, morningList, priceSeen, runTroubleWatch, troubleLine, troubleMessage, troublesOf, type TroubleState, type TroubleUnit } from "./troubleWatch";
+import { lotsOf, morningList, priceSeen, runTroubleWatch, troubleLine, troubleMessage, troublesOf, type TroubleState, type TroubleUnit, withOwnWord } from "./troubleWatch";
 
 const NOW = Date.parse("2026-12-29T10:00:00Z");
 const unit = (o: Partial<TroubleUnit> & { id: string }, code = "margin_abort", sell: number | null = 126, buy: number | null = 218): TroubleUnit => ({
@@ -72,6 +72,15 @@ describe("the words", () => {
     expect(m.message).toContain("Et 1 ancienne de plus de 45 jours");
     expect(m.message).toContain("Achetées depuis hier : 30 (4639 CHF).");
     expect(morningList([], { count: 0, chf: 0 })).toBeNull();
+  });
+});
+
+describe("withOwnWord", () => {
+  it("never says « jamais essayée » of a pair he chose to buy himself (212288068)", () => {
+    const u = unit({ id: "a", unitIndex: 0, orderedAt: "2026-12-20T07:00:00Z" }, "never_tried");
+    const [t] = troublesOf(withOwnWord([u], { "line-a:0": { reason: "user_manual" } }), NOW);
+    expect([t!.kind, t!.why]).toEqual(["BY_HAND", "tu as choisi de l'acheter toi-même"]);
+    expect(withOwnWord([u], {})[0]).toBe(u);
   });
 });
 
