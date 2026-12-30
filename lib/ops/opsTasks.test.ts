@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupSystemAlerts, latestRebuyVerdict } from "./opsTasks";
+import { groupSystemAlerts, isSupplied, latestRebuyVerdict, leftWithAnotherLine } from "./opsTasks";
 
 describe("latestRebuyVerdict", () => {
   it("matches old and new rebuy key formats and keeps the latest", () => {
@@ -12,6 +12,18 @@ describe("latestRebuyVerdict", () => {
     ]);
     expect(latestRebuyVerdict(last, "shopify:1", "abcdefgh-1111-2222")?.n).toBe(3);
     expect(latestRebuyVerdict(last, "shopify:2", "abcdefgh-1111-2222")).toBeNull();
+  });
+});
+
+describe("an order sent in two parts", () => {
+  it("the parcel of one pair does not hide the pair nobody bought (#8013, #8047)", () => {
+    expect(isSupplied({ supplierSource: "STOCKX", stockxOrderNumber: "03-A", stockxStatus: "BUYER_RECEIVED" })).toBe(true);
+    expect(isSupplied({ supplierSource: "STOCKX", stockxOrderNumber: "03-B", stockxStatus: "CANCELLED" })).toBe(false);
+    const sent = new Set(["592"]);
+    expect(leftWithAnotherLine(sent, "560", false)).toBe(true);
+    expect(leftWithAnotherLine(sent, "592", true)).toBe(false);
+    // The only line known of the order: the parcel is its own.
+    expect(leftWithAnotherLine(undefined, "560", false)).toBe(false);
   });
 });
 
