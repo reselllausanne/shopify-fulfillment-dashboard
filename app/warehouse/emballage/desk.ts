@@ -79,7 +79,7 @@ export function siblingsOf(parcelKey: string, rows: ShippingRow[], inParcel: Rea
     if (row.step === "PICK" && row.pair) return { row, state: "SHELF", here: true, words: `Dans l'entrepôt, à prendre avec : ${locationLabel(row.pair)} (scanner son étiquette).` };
     if (row.tracking && scanned.some((c) => sameTracking(c, row.tracking))) return { row, state: "SAME_PARCEL", here: true, words: "Dans le même colis entrant : à prendre avec." };
     if (row.step === "ARRIVED") return { row, state: "ARRIVED", here: true, words: `Arrivée${row.tracking ? ` (${row.tracking})` : ""} : à prendre avec.` };
-    if (row.step === "ON_THE_WAY") return { row, state: "ON_THE_WAY", here: false, words: `En route${row.tracking ? ` · suivi ${row.tracking}` : ""}${row.eta ? ` · livraison prévue ${day(row.eta)}` : ""}.` };
+    if (row.step === "ON_THE_WAY") return { row, state: "ON_THE_WAY", here: false, words: `En route${row.eta ? ` · livraison prévue ${day(row.eta)}` : ""}${row.tracking ? ` · suivi ${row.tracking}` : ""}.` };
     if (row.step === "TO_BUY") return { row, state: "TO_BUY", here: false, words: "Pas encore là." };
     if (row.step === "SUPPLIER_CANCELLED") return { row, state: "CANCELLED", here: false, words: "Pas encore là (achat annulé)." };
     return { row, state: "OTHER", here: false, words: row.note ?? "Autre source." };
