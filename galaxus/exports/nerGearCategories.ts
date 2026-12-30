@@ -56,6 +56,7 @@ const RULES: Array<[string, RegExp]> = [
   [`${BIKE} > Veloausrüstung > Velohelm Zubehör`, /\bhelmet ?(?:covers?|pads?|visors?|bag|liner|light|mount|cheek|spare)\b|\b(?:mousses?|visi[èe]re|coussinets?|garniture|jugulaire|housse)\b.*\bcasques?\b|\bcheek pads?\b|\bvisors?$|^visi[èe]re\b/i],
   ["Sport > Wintersport > Wintersport Schutzausrüstung > Skihelm", /\bcasques? (?:de )?ski\b|\bski ?helm\w*\b|\bsnow(?:board)? helmet\b/i],
   [`${CLIMB} > Kletterhelm`, /\bcasques? (?:d['’ ]?)?(?:escalade|alpinisme)\b|\bcasque\b.*\b(?:petzl|black diamond|simond|mammut|camp|edelrid|grivel)\b|\bclimbing helmet\b/i],
+  [`${BIKE} > Veloausrüstung > Velohelm`, /^(?:kask|lazer|met|giro|poc|abus|smith|uvex|bell|limar|rudy project|hjc|ekoi|catlike)\b.*\(\d{2} ?- ?\d{2} ?cm\)/i],
   ["Sport > Weitere Sportarten > Reitsport > Reitbekleidung > Reithelm", /\breithelm\w*\b|\briding helmet\b/i],
   ["Baumarkt + Garten > Fahrzeug > Motorradausrüstung > Motorradbekleidung > Motorradhelm", /\bmoto(?:rcycle|cross|rrad)?\b.*\bhelme?t?s?\b|\bcasque moto\b/i],
   [`${BIKE} > Veloausrüstung > Velohelm`, /^casques?\b(?! (?:audio|casquette|d.ecoute))|\bhelmets?\b|\b(?:fahrrad|velo|rad|mtb)helme?\b/i],
@@ -186,6 +187,7 @@ const RULES: Array<[string, RegExp]> = [
   ["IT + Multimedia > Peripherie > Stromversorgung > Ladegeräte > USB Kabel", /\bc[âa]bles? (?:de charge|usb)|\busb[- ]?c?\b.*\b(?:cable|câble)\b|\bcharging cable\b/i],
   ["IT + Multimedia > Peripherie > Stromversorgung > Powerbank", /\bpower ?banks?\b/i],
   ["Wohnen > Deko + Accessoires > Raumduft > Duftkerzen", /\bcandles?\b|^(?:woodwick|yankee candle)\b|\b(?:medium|large|small) jar\b/i],
+  ["Sport > Ballsport > Fussball > Fussbälle", /\b(?:flash (?:duro|junior)|spiel|trainings|light|mini)?-?ball\b(?! ?(?:cap|gown|sock))/i],
   ["Beauty + Gesundheit > Körperpflege > Maniküre + Pediküre > Handcreme", /\bhand cream\b/i],
   ["Spielzeug > Figuren + Puppen > Sammelfigur", /\bbe@rbrick\b|\bbearbrick\b/i],
   ["Sport > Ballsport > Volleyball > Volleybälle", /\bvolleyball\b/i],
@@ -212,6 +214,17 @@ export function nerGearCategoryPath(input: { title?: string | null; brand?: stri
   for (const [path, re] of RULES) if (re.test(title) || re.test(plain)) return path;
   if (FOOD_BRANDS.test(String(input.brand ?? "").trim())) return `${FOOD} > Sportgel + Sportsnacks`;
   return null;
+}
+
+/** Gear that comes in S, M, L or 54. Other words are a detail of a garment there: "Odlo Active Light", "Carhartt Loose Plaid". */
+const GEAR_IN_GARMENT_SIZES = new Set([
+  "Bandage", "Protektoren", "Schienbeinschoner", "Velohelm", "Skihelm", "Kletterhelm", "Reithelm", "Motorradhelm", "Velohelm Zubehör", "Neoprenanzug",
+  "Schwimmweste", "Bademantel", "Klettergurt", "Schlafsack", "Zubehör Running", "Reisezubehör", "Fussbälle",
+  "Tasche", "Velotasche", "Rucksack Zubehör", "Reisehandtuch", "Schutzblech", "Veloanhänger", "Veloglocke", "Flossen",
+]);
+export function isNerGearInGarmentSize(input: { title?: string | null; brand?: string | null }): boolean {
+  if (/^bucketz$/i.test(String(input.brand ?? "").trim())) return false; // "Bucketz Ball Park Sleeveless" is a shirt
+  return GEAR_IN_GARMENT_SIZES.has(nerGearCategoryPath(input)?.split(" > ").pop() ?? "");
 }
 
 /** For the test: every path must exist in the official list. */

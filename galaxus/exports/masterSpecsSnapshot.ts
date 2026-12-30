@@ -13,6 +13,7 @@ import {
   scanSlimMasterSpecsWinnersInHeapOrder,
   type FeedExportCandidate,
 } from "@/galaxus/exports/feedMappingLoader";
+import { leavesGalaxusProductFile } from "@/galaxus/exports/assortmentPolicy";
 import { filterExportCandidates } from "@/galaxus/exports/gtinSelection";
 import {
   buildGalaxusAlternativeMasterRows,
@@ -37,7 +38,19 @@ import {
   loadPhysicalMirrorStockByGtin,
   type PhysicalStockMap,
 } from "@/shopify/inventory/physicalAvailability";
+import { loadGalaxusPhysicalStockByGtin } from "@/lib/warehouseChannelStock/feedOverlay";
 import type { SlimGtinWinner } from "@/galaxus/exports/gtinSelection";
+
+const candidateGtin = (c: FeedExportCandidate) => String(c?.mapping?.gtin ?? c.gtin ?? "").trim();
+
+/** Provider keys of the NER articles we never sell (leavesGalaxusProductFile); the shelf is read as the price file does. */
+async function nerArticlesNeverSold(candidates: FeedExportCandidate[]): Promise<Set<string>> {
+  const blocked = candidates.filter((c) => leavesGalaxusProductFile(c, 0));
+  if (blocked.length === 0) return new Set();
+  const gtins = Array.from(new Set(blocked.map(candidateGtin).filter(Boolean)));
+  const shelf = await withTransientDbRetry("never-sold-shelf", () => loadGalaxusPhysicalStockByGtin(gtins));
+  return new Set(blocked.filter((c) => leavesGalaxusProductFile(c, shelf.get(candidateGtin(c))?.qty ?? 0)).map((c) => c.providerKey));
+}
 
 const SNAPSHOT_META_ID = "default";
 const UPSERT_CHUNK_SIZE = 3000;
@@ -312,6 +325,7 @@ export async function rebuildMasterSpecsSnapshot(params?: {
   let masterRowCount = 0;
   let specsRowCount = 0;
   let criticalGtinIssues = 0;
+  let neverSoldLeftOut = 0;
   const invalidSupplierVariantIds: string[] = [];
   let materializeChunks = 0;
 
@@ -337,8 +351,11 @@ export async function rebuildMasterSpecsSnapshot(params?: {
     if (specsFiltered.invalidSupplierVariantIds.length > 0) {
       invalidSupplierVariantIds.push(...specsFiltered.invalidSupplierVariantIds);
     }
-    const masterCandidates = masterFiltered.valid as FeedExportCandidate[];
-    const specsCandidates = specsFiltered.valid as FeedExportCandidate[];
+    const elected = [...masterFiltered.valid, ...specsFiltered.valid] as FeedExportCandidate[];
+    const neverSold = await nerArticlesNeverSold(elected);
+    const masterCandidates = (masterFiltered.valid as FeedExportCandidate[]).filter((c) => !neverSold.has(c.providerKey));
+    const specsCandidates = (specsFiltered.valid as FeedExportCandidate[]).filter((c) => !neverSold.has(c.providerKey));
+    neverSoldLeftOut += masterFiltered.valid.length - masterCandidates.length;
 
     // The disk-order reading brings the product payload with the row.
     const hydrated = mappings.every((m) => !m?.kickdbVariant?.product || "rawJson" in m.kickdbVariant.product);
@@ -540,6 +557,7 @@ export async function rebuildMasterSpecsSnapshot(params?: {
     blockedWelPokemon: welPokemonKeys.size,
     blockedStxGate: stxGateKeys.size,
     criticalGtinIssues,
+    neverSoldLeftOut,
     materializeChunks,
     ms: Date.now() - startedAt,
   });

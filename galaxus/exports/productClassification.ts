@@ -13,7 +13,7 @@ import { classifySnowleaderCategoryLabel } from "@/app/lib/snowleaderGalaxusCate
 import { classifyReicheltGalaxusKind } from "@/app/lib/reicheltGalaxusCategories";
 import { classifyNewsoleGalaxusKind } from "@/app/lib/newsoleGalaxusCategories";
 import { classifyXntGalaxusKind } from "@/app/lib/xntGalaxusCategories";
-import { nerGearCategoryPath } from "@/galaxus/exports/nerGearCategories";
+import { isNerGearInGarmentSize, nerGearCategoryPath } from "@/galaxus/exports/nerGearCategories";
 import { classifyNerGalaxusKind, isNerSizeNeverAShoe, nerKindFromSize, nerSportShoeKind } from "@/app/lib/nerGalaxusCategories";
 import { buildLightingDescriptionBits } from "@/galaxus/exports/lightingSpecs";
 
@@ -284,7 +284,8 @@ const NER_GARMENT_SIZE_RE =
 /** A garment size without a noun: clothes, except the packs Osprey sells in S/M and tights in "20 DEN". */
 function nerGarmentKind(input: ClassificationInput): GalaxusProductKind {
   const kind = nerKindFromSize(input);
-  return kind === "backpack" || kind === "hosiery" ? kind : "apparel";
+  if (kind === "unknown") return isNerGearInGarmentSize({ title: input.title, brand: input.brand }) ? "unknown" : "apparel";
+  return kind === "sneakers" ? "apparel" : kind;
 }
 
 /** UGG seasonal footwear — STX/NER via StockX, not generic sneakers path. */

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { classifyNerGalaxusKind } from "@/app/lib/nerGalaxusCategories";
 import { classifyGalaxusProductKind, resolveGalaxusDescription, resolveGalaxusProductCategoryPath } from "@/galaxus/exports/productClassification";
 import { buildGalaxusSizeSpecRow } from "@/galaxus/exports/sizeSpecifications";
-import { galaxusAssortmentBlockReason } from "@/galaxus/exports/assortmentPolicy";
+import { galaxusAssortmentBlockReason, leavesGalaxusProductFile } from "@/galaxus/exports/assortmentPolicy";
 
 describe("classifyNerGalaxusKind", () => {
   it.each([
@@ -333,5 +333,63 @@ describe("NER articles that are not shoes (sent as Sneakers until 30.12.2026)", 
     const row = { title: "PUMA Herren Fußballschuhe Ultra 6", brand: "PUMA", sizeRaw: "42.5", supplierKey: "ner", providerKey: "NER_1" };
     expect(galaxusAssortmentBlockReason(row)).toBeNull();
     expect(galaxusAssortmentBlockReason({ ...row, title: "Tommy hilfiger AM0AM14791 wallet", sizeRaw: "OS" })).not.toBeNull();
+  });
+});
+
+describe("NER articles blocked because the filter read French and English only (30.12.2026)", () => {
+  const row = (title: string, brand: string, sizeRaw: string) => ({ title, brand, sizeRaw, supplierKey: "ner", providerKey: "NER_1" });
+
+  it.each([
+    ["PUMA teamRISE Poly Trainingsjacke Kids Grün F05", "PUMA", "110-116CM", "pullover"],
+    ["JAKO Base Poloshirt Kids Rot F01", "JAKO", "164", "tshirt"],
+    ["Erima Stutzenstrumpf Gelb", "Erima", "3(41-43)", "sport_socks"],
+    ["Fjällräven Kånken", "Fjällräven", "OS", "backpack"],
+    ["Reusch Hope R-tex XT", "Reusch", "8.5", "gloves"],
+    ["MAIER SPORTS Herren Skihose Majelletta 2.0", "MAIER SPORTS", "54(KURZ)", "outdoor_pants"],
+    ["DU/ER Performance Denim Athletic Taper", "DU/ER", "33W32L", "trousers"],
+    ["Falke Wool-Tech Light", "Falke", "M", "apparel"],
+    ["Carhartt Hubbard Loose Plaid", "Carhartt", "LREGULAR", "apparel"],
+    ["Bucketz Ball Park Sleeveless", "Bucketz", "L", "apparel"],
+    ["Trespass Qikpac poncho", "Trespass", "M", "rain_jacket"],
+    ["JAKO One S Tasche Rot F100", "JAKO", "M", "unknown"],
+    ["Liewood Yanni Grow Printed SS Bodystocking 2-pack", "Liewood", "5 0/56", "apparel"],
+    ["CMP Poly Mid", "CMP", "3 9/42", "sport_socks"],
+  ] as const)("%s (%s, %s) is on sale as %s", (title, brand, size, expected) => {
+    expect(classifyGalaxusProductKind({ title, brand, sizeRaw: size, supplierKey: "ner" })).toBe(expected);
+    expect(galaxusAssortmentBlockReason(row(title, brand, size))).toBeNull();
+  });
+
+  it("a bag sold in S, M, L goes out as a bag", () => {
+    expect(resolveGalaxusProductCategoryPath({ title: "JAKO One S Tasche Rot F100", brand: "JAKO", sizeRaw: "M", supplierKey: "ner" })).toMatch(/ > Tasche$/);
+  });
+
+  it("a shoe comes back with a European size only: « 7 » alone is a US or a UK size", () => {
+    expect(galaxusAssortmentBlockReason(row("Haglöfs Rosson FG Proof Mid", "Haglöfs", "7"))).toBe("ner_not_apparel");
+    expect(galaxusAssortmentBlockReason(row("Shimano RC703", "Shimano", "WIDE41"))).toBeNull();
+  });
+
+  it.each([
+    ["Bauerfeind Sports Knee Support", "Bauerfeind", "M"],
+    ["Otso Running running belt", "Otso", "M"],
+    ["Cocoon Packing Cubes Ultralight", "Cocoon", "L"],
+  ])("%s stays blocked", (title, brand, size) => expect(galaxusAssortmentBlockReason(row(title, brand, size))).not.toBeNull());
+});
+
+describe("leavesGalaxusProductFile", () => {
+  const candidate = (id: string, title: string, sizeRaw: string) => ({
+    providerKey: id.replace(":", "_").toUpperCase(),
+    gtin: "4006381333931",
+    sellPriceExVat: 20,
+    mapping: { supplierKey: id.split(/[:_]/)[0], gtin: "4006381333931" },
+    variant: { supplierVariantId: id, supplierProductName: title, supplierBrand: "Topeak", sizeRaw },
+  });
+  it("a bike basket nobody can buy leaves the file, unless we have it on the shelf", () => {
+    expect(leavesGalaxusProductFile(candidate("ner:1", "Topeak Aero Wedge saddle bag", "OS"), 0)).toBe(true);
+    expect(leavesGalaxusProductFile(candidate("ner:1", "Topeak Aero Wedge saddle bag", "OS"), 2)).toBe(false);
+  });
+  it("what we sell stays, and so do StockX rows and price blocks", () => {
+    expect(leavesGalaxusProductFile(candidate("ner:1", "adidas Kit 3 Stripes hoodie", "L"), 0)).toBe(false);
+    expect(leavesGalaxusProductFile({ ...candidate("ner:1", "adidas Kit 3 Stripes hoodie", "L"), sellPriceExVat: 900 }, 0)).toBe(false);
+    expect(leavesGalaxusProductFile(candidate("stx_1", "Topeak Aero Wedge saddle bag", "OS"), 0)).toBe(false);
   });
 });

@@ -389,6 +389,26 @@ function xxsFor2xs(value: string): string {
 
 const GARMENT_SIZE_KEYS = new Set([GALAXUS_CLOTHING_SIZE_KEY, "Trouser size", "Swimming trunks size", "Bikini size", "Suit size", "Workwear size"]);
 
+/**
+ * Shoe sizes the NER shops write their own way, some 2,200 of them on sale on 30.12.2026: "WIDE41" and "W43WIDE" are 41 and 43,
+ * "462/3(12)" is 46 2/3 (US 12), "3 3/34" is the double size 33-34.
+ */
+export function cleanNerShoeSize(raw?: string | null): string {
+  const size = String(raw ?? "").replace(/\s+/g, " ").trim();
+  const wide = /^(?:WIDE ?(\d{2}(?:[.,]5)?)|W(\d{2})WIDE)$/i.exec(size);
+  if (wide) return (wide[1] ?? wide[2])!;
+  const youth = /^((?:1[6-9]|[2-4]\d)(?:[.,]5)?)Y$/i.exec(size); // Hoka children "38Y"
+  if (youth) return youth[1]!;
+  const third = /^(\d{2}) ?([12])\/3(?:\([\d.,]+\))?Y?$/i.exec(size);
+  if (third) return `${third[1]} ${third[2]}/3`;
+  const double = /^([1-5]) (\d)\/(\d{2})$/.exec(size);
+  if (double) {
+    const from = Number(`${double[1]}${double[2]}`);
+    if (Number(double[3]) - from === 1) return `${from}-${double[3]}`;
+  }
+  return size;
+}
+
 /** NER sizes carry a French-sizing suffix ("34FR", "38FR"). */
 function normalizeNerSizeValue(value: string): string {
   return value.replace(/^(\d{1,3}(?:[.,]\d)?)\s*FR$/i, "$1");
@@ -425,8 +445,9 @@ export function buildGalaxusSizeSpecRow(input: {
   });
   if (!requiresSizeSpec) return null;
 
+  const nerShoe = String(input.supplierKey ?? "").toLowerCase() === "ner" && isFootwearKind(kind);
   const sizeValue =
-    formatGalaxusSizeSpecValue(input.sizeRaw, kind, input.brand, input.supplierTitle ?? input.kickdbTitle) ??
+    formatGalaxusSizeSpecValue(nerShoe ? cleanNerShoeSize(input.sizeRaw) : input.sizeRaw, kind, input.brand, input.supplierTitle ?? input.kickdbTitle) ??
     formatGalaxusSizeSpecValue(input.sizeNormalized, kind, input.brand, input.supplierTitle ?? input.kickdbTitle);
   if (!sizeValue) return null;
   const isNer = String(input.supplierKey ?? "").toLowerCase() === "ner";

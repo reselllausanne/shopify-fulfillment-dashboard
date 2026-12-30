@@ -1,4 +1,4 @@
-import { nerGearCategoryPath } from "@/galaxus/exports/nerGearCategories";
+import { isNerGearInGarmentSize, nerGearCategoryPath } from "@/galaxus/exports/nerGearCategories";
 import type { GalaxusProductKind } from "@/galaxus/exports/galaxusCategoryPaths";
 
 /**
@@ -243,7 +243,7 @@ const EN_TAIL_RULES: NerRule[] = [
   { pattern: /\bwristbands?$/i, kind: (t) => (/\b(vulkan|floky|bauerfeind|support|tension)\b/i.test(t) ? NOT_FASHION : "wristband") },
   { pattern: /\bleather\b.*\bbuckle$/i, kind: "belt" },
   { pattern: /\bbeanies?$/i, kind: "beanie" },
-  { pattern: /\b(?:hats?|berets?|bucket)$/i, kind: "hat" },
+  { pattern: /\b(?:hats?|berets?|(?<!folding )bucket)$/i, kind: "hat" },
   { pattern: /\bscar(?:f|ves)$/i, kind: "scarf" },
   { pattern: /\bheadbands?$/i, kind: "headband" },
   { pattern: /\b(?:dress(?:es)?|skirts?|skorts?)$/i, kind: "dress" },
@@ -300,6 +300,11 @@ const DE_RULES: NerRule[] = [
   { pattern: /[a-zäöü-]*(?:polo|trainings|lauf|sleeve|langarm|kurzarm|kletter|zip|t-?)-?shirts?\b/i, kind: "tshirt" },
   { pattern: /[a-zäöü-]*(?:stutzen(?:strumpf)?|socken?|strümpfe)\b/i, kind: "sport_socks" },
   { pattern: /[a-zäöü-]*(?:trainings|jogging|sweat|polyester)hosen?\b/i, kind: "trousers" },
+  { pattern: /[a-zäöü-]*(?:trainings|torwart|sport|lauf|beach)-?shorts?\b/i, kind: "shorts" },
+  { pattern: /[a-zäöü-]*(?:trainingstop|ziptop|tracktop)\b/i, kind: "pullover" },
+  { pattern: /[a-zäöü-]*(?:unterzieh|funktionsunter)-?shirts?\b/i, kind: "base_layer_top" },
+  { pattern: /[a-zäöü-]*(?:wintermantel|steppmantel|daunenmantel)\b/i, kind: "winter_jacket" },
+  { pattern: /\b(?:power|function|compression|elemental|long)? ?tights?\b(?= (?:kids|damen|herren|kurz|lang))/i, kind: "trousers" },
   { pattern: /[a-zäöü-]*(?:badehosen?|badeshorts?)\b/i, kind: "swim_trunks" },
   { pattern: /[a-zäöü-]*badeanz(?:ug|üge)/i, kind: "swimsuit" },
   { pattern: /[a-zäöü-]*(?:unterhosen?|boxershorts?)\b/i, kind: "underwear" },
@@ -435,7 +440,7 @@ function oneSizeKindByMaker(title: string, brand: string): GalaxusProductKind | 
   if (/\btrolleys?\b/i.test(name)) return "suitcase";
   if (EAR_WORDS.test(name)) return "headband";
   if (/\b(?:suspenders|hosenträger|bretelles)\b/i.test(name)) return "belt";
-  if (PACK_WORDS.test(name)) return "backpack";
+  if (PACK_WORDS.test(name) && !/\b(?:kits?|protections?|sets?|cubes?|sleeves?|covers?|units?)\b/i.test(name)) return "backpack";
   if (CAP_WORDS.test(name)) return "cap";
   if (HAT_WORDS.test(name)) return "hat";
   if (BAG_WORDS.test(name)) return "bag";
@@ -478,6 +483,13 @@ function kindBySizeWriting(size: string, title: string, brand: string): GalaxusP
   if (/^[4-6] [02468]\/[4-6][02468]$/.test(size) && CLOTHES_ONLY_BRANDS.has(brand)) return "apparel"; // Löffler "5 4/56"
   if (/^W\d{2}(?: ?L\d{2}|REGULAR|SHORT|LONG|TALL)$/i.test(size)) return "trousers"; // "W48L32", "W40REGULAR"
   if (/^\d{1,2}(?:TLL|SHT|REG)$/i.test(size)) return "trousers"; // Carhartt women: "16TLL"
+  if (/^\d{1,2}(?:REGULAR|SHORT|LONG|TALL)$/i.test(size)) return "outdoor_pants"; // Craghoppers "40SHORT", Carhartt "12REGULAR": waist and leg
+  if (brand === "victoria" && /\b(?:gorr[ao]|balaclava)\b/i.test(title)) return /balaclava/i.test(title) ? "ski_mask" : /gorra/i.test(title) ? "cap" : "beanie"; // "D58": head, cm
+  if (/\bponchos?\b/i.test(title) && GARMENT_ONLY_SIZE_RE.test(size)) return /^(?:dkny|redgreen)$/.test(brand) ? "apparel" : "rain_jacket";
+  if (/\bbalaclava\b/i.test(title) || (/\bmask\b/i.test(title) && /^(?:ziener|uyn|montura)$/.test(brand))) return "ski_mask";
+  if (brand === "pinewood" && /^[CD]\d{2,3}$/i.test(size)) return "outdoor_pants"; // Pinewood "C52", "D100"
+  if (/^\d{2,3}[A-H]$/i.test(size)) return "sport_bra"; // Odlo "90B"
+  if (brand === "barts" && /^(?:4[5-9]|5\d|6[0-2])(?:-\d{2})?$/.test(size)) return /clava/i.test(title) ? "ski_mask" : "beanie"; // round the head, cm
   if (/^\d\((?:[2-4]\d)-(?:[2-5]\d)\)$/.test(size) || /^\d{2}-\d{2}W\d$|^CALF\d$/i.test(size)) return "sport_socks"; // "3(39-42)", "43-46W3"
   if (/\btights?\b/i.test(title) && !/^(?:3\d|4\d)$/.test(size) && !ONE_SIZE_RE.test(size)) return "trousers";
   if (brand === "cep" && /^(?:I{1,3}|IV|VI?|\d{2}-\d{2}CM\w*)$/i.test(size)) return /\bsleeves?\b/i.test(title) ? "arm_warmers" : "sport_socks";
@@ -488,6 +500,13 @@ function kindBySizeWriting(size: string, title: string, brand: string): GalaxusP
   if (/^(?:XS|S|M|L|XL)\d{2}[A-H]$/i.test(size)) return "bikini"; // "L40C"
   if (/^\d{2}MM$/i.test(size) && /\bring\b/i.test(title)) return "ring";
   if (/^KXL$/i.test(size) && /\bsleeve\b/i.test(title)) return "sport_socks"; // adidas "Team Sleeve 23": football socks without a foot
+  // "5 6/58" and "4 4/50" are a baby's height; "3 9/42" is 39/42: three sizes in one are socks. "3 3/34" stays a shoe.
+  const span = /^([1-9]) (\d)\/(\d{2})$/.exec(size);
+  if (span) {
+    const [from, to] = [Number(`${span[1]}${span[2]}`), Number(span[3])];
+    if (from >= 44 && to >= 50 && to > from) return "apparel";
+    if (from >= 36 && to - from >= 2 && to > 38) return "sport_socks";
+  }
   if (/^\d (?:\d\/\d{2})$/.test(size) && /\b(?:raggsock\w*|bromm[öo]|sundborn)\b/i.test(title)) return "sport_socks";
   if (/\bearmuffs?|wrist gaiters?\b/i.test(title)) return /wrist/i.test(title) ? "gloves" : "headband";
   return null;
@@ -516,6 +535,8 @@ export function nerKindFromSize(input: { title?: string | null; brand?: string |
     const named = ONE_SIZE_NOUNS.find(([re]) => re.test(title));
     if (named) return named[1];
     if (brand === "oakley") return "sunglasses";
+    if (brand === "osprey" && /\b(?:sleeve|cube|cover|liner|pouch|organi[sz]er|set)\b/i.test(title)) return "bag";
+    if (brand === "osprey" && /\b(?:kit|tuyau|hose)\b/i.test(title)) return "unknown";
     if (brand === "osprey" || /\bdaypack\b/i.test(title)) return "backpack";
     // "Basil Portland (25 l)": only bags pass the clothing filter with a volume in the title.
     if (/\b\d{1,3}(?:[.,]\d)? ?l\b/i.test(title)) return "bag";
@@ -540,6 +561,8 @@ export function nerKindFromSize(input: { title?: string | null; brand?: string |
     if (w >= 24 && w <= 46 && l >= 26 && l <= 38 && !(l - w === 1 && !CLOTHES_ONLY_BRANDS.has(brand))) return "trousers";
   }
   if (WAIST_ONLY_RE.test(size)) return "trousers";
+  // "Kask Protone Icon", "Bauerfeind Sports Knee Support" come in M too: the name goes first.
+  if (GARMENT_ONLY_SIZE_RE.test(size) && gear && isNerGearInGarmentSize({ title, brand })) return "unknown";
   if (GARMENT_ONLY_SIZE_RE.test(size)) return brand === "osprey" ? "backpack" : "apparel";
 
   const number = NUMBER_SIZE_RE.exec(size);
