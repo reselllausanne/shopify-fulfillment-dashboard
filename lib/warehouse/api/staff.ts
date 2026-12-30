@@ -951,6 +951,12 @@ const routes: StaffRoute[] = [
     operator: true,
     handler: (c) => putaway.reportLevelFull(c.db, { opKey: reqStr(c.body.opKey, "opKey"), locationId: reqStr(c.body.locationId, "Niveau"), note: str(c.body.note) ?? null }, c.ctx),
   },
+  {
+    method: "POST",
+    path: "putaway/level-room",
+    operator: true,
+    handler: (c) => putaway.setLevelRoom(c.db, { opKey: reqStr(c.body.opKey, "opKey"), locationId: reqStr(c.body.locationId, "Niveau"), free: reqInt(c.body.free, "Places libres") }, c.ctx),
+  },
   { method: "POST", path: "putaway/expire", handler: (c) => putaway.expireReservations(c.db, str(c.body.siteId)) },
 
   // ---- discrepancies ----
