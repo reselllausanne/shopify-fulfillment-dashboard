@@ -25,7 +25,7 @@ import * as ownPrices from "../ownPrices";
 import * as returnIntake from "../returnIntake";
 import * as sales from "../sales";
 import { departure } from "../departureHook";
-import { getShippingBoardSince, reserveForShipping, scanForShipping, searchShipping } from "../shipping";
+import { getShippingBoardSince, releaseCancelledHold, reserveForShipping, scanForShipping, searchShipping } from "../shipping";
 import { getShopStockGaps, toStockScope } from "../shopStock";
 import { surplusLookup } from "../surplus";
 import * as transfers from "../transfers";
@@ -212,6 +212,12 @@ const routes: StaffRoute[] = [
         { opKey: reqStr(c.body.opKey, "opKey"), unitId: reqStr(c.body.unitId, "Paire"), channel: reqStr(c.body.channel, "Canal"), lineRef: reqStr(c.body.lineRef, "Ligne de commande") },
         c.ctx
       ),
+  },
+  {
+    method: "POST",
+    path: "shipping/release-cancelled",
+    operator: true,
+    handler: (c) => releaseCancelledHold(c.db, { opKey: reqStr(c.body.opKey, "opKey"), unitId: reqStr(c.body.unitId, "Paire") }, c.ctx),
   },
   { method: "GET", path: "shop-stock/gaps", handler: (c) => getShopStockGaps(c.db, { scope: toStockScope(c.query.get("scope")), location: str(c.query.get("location")) }) },
   { method: "GET", path: "operations/:opKey", handler: (c) => getOperationResult(c.db, c.params.opKey) },
@@ -950,6 +956,12 @@ const routes: StaffRoute[] = [
     path: "putaway/level-full",
     operator: true,
     handler: (c) => putaway.reportLevelFull(c.db, { opKey: reqStr(c.body.opKey, "opKey"), locationId: reqStr(c.body.locationId, "Niveau"), note: str(c.body.note) ?? null }, c.ctx),
+  },
+  {
+    method: "POST",
+    path: "putaway/level-room",
+    operator: true,
+    handler: (c) => putaway.setLevelRoom(c.db, { opKey: reqStr(c.body.opKey, "opKey"), locationId: reqStr(c.body.locationId, "Niveau"), free: reqInt(c.body.free, "Places libres") }, c.ctx),
   },
   { method: "POST", path: "putaway/expire", handler: (c) => putaway.expireReservations(c.db, str(c.body.siteId)) },
 

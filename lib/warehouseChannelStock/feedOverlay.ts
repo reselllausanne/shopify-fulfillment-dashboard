@@ -119,7 +119,10 @@ export async function loadGalaxusPhysicalStockByGtin(gtins: string[]): Promise<P
   if (!isWarehouseGalaxusMirrorLive() || gtins.length === 0) return base;
   try {
     const entries = await readWarehouseEntries(appQuery, gtins, mirrorMaxAgeMs());
-    if (!entries || entries.size === 0) return base;
+    // Only an untrusted table falls back to the Shopify copy. A trusted table that holds none of the barcodes asked
+    // (a small page of an export) is an answer: in « replace » mode those barcodes have no pair on hand. The fallback
+    // gave them the Shopify copy of every location instead, which the full export never does.
+    if (!entries) return base;
     return overlayWarehouseStock(base, gtins, entries, {
       combine: mirrorCombineMode(),
       route48h: mirror48hEnabled(),

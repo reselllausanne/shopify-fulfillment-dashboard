@@ -27,8 +27,10 @@ export const familyLabel = (v: string): string => (isLevelFamily(v) ? LEVEL_FAMI
  * The levels that take an item of this family, best first. Crocs come in bags and have their own levels (2026-12-29);
  * they are still shoes: with no room left there, or put down by hand, a general shoe level takes them. The reverse never
  * happens: a shoe box is never sent to a Crocs level.
+ * Games and other goods (toys, card boxes, cables) work the same way since 2026-12-30: their own levels first, the
+ * general stock when those are full, as before they had any. Pulls and Pokémon stay strictly on their own levels.
  */
-export const levelFamiliesFor = (family: LevelFamily): LevelFamily[] => (family === "CROCS" ? ["CROCS", "SHOES"] : [family]);
+export const levelFamiliesFor = (family: LevelFamily): LevelFamily[] => (family === "CROCS" || family === "GOODS" ? [family, "SHOES"] : [family]);
 
 export type FamilyFacts = { override?: string | null; brand?: string | null; name?: string | null; sizeLabel?: string | null; sizeEu?: string | null };
 

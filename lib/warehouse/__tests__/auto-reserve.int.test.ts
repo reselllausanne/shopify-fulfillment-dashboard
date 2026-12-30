@@ -173,6 +173,22 @@ d("auto-reserve — an order line takes its pair the moment it arrives", () => {
     expect((await units.getUnitSummary(w.db, a1.unitId)).presence).toBe("PRESENT");
   });
 
+  it("a pair a person gave back is not forced on the line again: the line takes the next pair", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const cheap = await shelved(w, item.id, 0, true, 80);
+    const next = await shelved(w, item.id, 1, true, 120);
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "5501", item.gtin as string)];
+    await pass(w);
+    const [first] = await active(w, ch, "line-5501");
+    const other = first.unitId === cheap.id ? next.id : cheap.id;
+    await sales.releaseReservation(w.db, { opKey: op("rl"), allocationId: first.id, reason: "Boîte abîmée, prendre l'autre" }, w.ctx);
+    await pass(w);
+    expect((await active(w, ch, "line-5501")).map((a) => a.unitId)).toEqual([other]);
+  });
+
   it("never releases a reservation a person made", async () => {
     const w = await makeWorld();
     const item = await makeItem(w.db);

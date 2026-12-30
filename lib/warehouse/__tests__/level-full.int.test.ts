@@ -386,6 +386,69 @@ d("rule of 2026-12-24 — a count is not « full », a shoe level is as big as i
   });
 });
 
+d("« Il reste N places ici » — the size said at the shelf (2026-12-30)", () => {
+  it("gives the level its real size: exactly N places, sure ones, proposed before any estimated room", async () => {
+    const w = await makeWorld({ levelsPerRack: 3, capacity: 20 });
+    const [l1, l2, l3] = w.levels.map((l) => l.id);
+    // l1 comes first in the walk but only has estimated room; l2 was counted at 4 and marked full; l3 is full too.
+    for (let i = 0; i < 2; i += 1) await stored(w, l1);
+    await testDb().$executeRaw`UPDATE "WarehouseLocation" SET "capacity" = 2, "capacityConfirmed" = false WHERE "id" = ${l1}`;
+    for (let i = 0; i < 4; i += 1) await stored(w, l2);
+    await putaway.setLevelFull(w.db, { opKey: op("full"), locationIds: [l2], full: true }, w.ctx);
+    await testDb().$executeRaw`UPDATE "WarehouseLocation" SET "manuallyFull" = true WHERE "id" = ${l3}`;
+    expect(await lvl(w, l2)).toMatchObject({ manuallyFull: true, capacity: 4, freeCount: 0 });
+
+    const said = await putaway.setLevelRoom(w.db, { opKey: op("room"), locationId: l2, free: 2 }, w.ctx);
+    expect(said).toMatchObject({ occupiedCount: 4, capacity: 6, free: 2 });
+    expect(await lvl(w, l2)).toMatchObject({ manuallyFull: false, capacityConfirmed: true, capacity: 6, storedCapacity: 6, freeCount: 2 });
+
+    // The two places a person saw are taken before the room l1 is only estimated to have; the third pair goes to l1.
+    const a = await waiting(w);
+    const b = await waiting(w);
+    const c = await waiting(w);
+    expect(await proposedFor(w, a.batchId, a.unitId)).toBe(l2);
+    expect(await proposedFor(w, b.batchId, b.unitId)).toBe(l2);
+    expect(await proposedFor(w, c.batchId, c.unitId)).toBe(l1);
+    // Said again while two pairs hold a place there: their places are kept, the level is not overbooked.
+    await putaway.setLevelRoom(w.db, { opKey: op("room"), locationId: l2, free: 1 }, w.ctx);
+    expect(await lvl(w, l2)).toMatchObject({ capacity: 7, reservedCount: 2, freeCount: 1 });
+  });
+
+  it("0 is « Plein »: reserved places go back to the queue, and the first pair out opens exactly one", async () => {
+    const w = await makeWorld({ levelsPerRack: 2, capacity: 10 });
+    const [l1, l2] = w.levels.map((l) => l.id);
+    const a = await stored(w, l1);
+    const next = await waiting(w);
+    expect(await proposedFor(w, next.batchId, next.unitId)).toBe(l1);
+    const said = await putaway.setLevelRoom(w.db, { opKey: op("room"), locationId: l1, free: 0 }, w.ctx);
+    expect(said).toMatchObject({ free: 0, releasedReservations: 1 });
+    expect(await lvl(w, l1)).toMatchObject({ manuallyFull: true, capacity: 1, capacityConfirmed: true, reservedCount: 0 });
+    expect(await proposedFor(w, next.batchId, next.unitId)).toBe(l2);
+    await units.markUnitOut(w.db, { opKey: op("out"), unitId: a.unitId, outReason: "SOLD", reason: "Vendu" }, admin);
+    expect(await lvl(w, l1)).toMatchObject({ manuallyFull: false, capacity: 1, freeCount: 1 });
+  });
+
+  it("refuses a number that is not one, and anything but a rack level", async () => {
+    const w = await makeWorld({ levelsPerRack: 1, capacity: 5 });
+    await expectCode(putaway.setLevelRoom(w.db, { opKey: op("room"), locationId: w.levels[0].id, free: -1 }, w.ctx), "INVALID_INPUT");
+    await expectCode(putaway.setLevelRoom(w.db, { opKey: op("room"), locationId: w.levels[0].id, free: 2.5 }, w.ctx), "INVALID_INPUT");
+    await expectCode(putaway.setLevelRoom(w.db, { opKey: op("room"), locationId: w.cart.id, free: 3 }, w.ctx), "WRONG_CODE_TYPE");
+  });
+
+  it("the waiting counter reads the same room as the proposals (estimated room counts, a level without size is open)", async () => {
+    const w = await makeWorld({ levelsPerRack: 2, capacity: 12 });
+    const [l1, l2] = w.levels.map((l) => l.id);
+    // l1 was only counted (3 pairs, size 3): its room is estimated from l2, the biggest of the row.
+    for (let i = 0; i < 3; i += 1) await stored(w, l1);
+    await testDb().$executeRaw`UPDATE "WarehouseLocation" SET "capacity" = 3, "capacityConfirmed" = false WHERE "id" = ${l1}`;
+    await testDb().$executeRaw`UPDATE "WarehouseLocation" SET "manuallyFull" = true WHERE "id" = ${l2}`;
+    const next = await waiting(w);
+    const backlog = await (await import("../boxRules")).getPutawayBacklog(w.db, w.site.id);
+    expect(backlog.noRoomTotal).toBe(0);
+    expect(await proposedFor(w, next.batchId, next.unitId)).toBe(l1);
+  });
+});
+
 d("« Remplir un niveau » — pairs already labelled and on the shelf", () => {
   it("a waiting pair scanned onto a level is recorded there, even full or not the proposal; its task closes", async () => {
     const w = await makeWorld({ levelsPerRack: 2, capacity: 5 });

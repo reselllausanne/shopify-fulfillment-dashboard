@@ -203,7 +203,9 @@ export function setSurplusSource(next: SurplusSource | null): void {
 export async function surplusLookup(input: { code: string; sku?: string | null; size?: string | null }): Promise<SurplusLookup> {
   const code = String(input.code ?? "").trim();
   if (!code) throw invalid("Code requis.");
-  const hits = source ? await source.hitsFor(code).catch(() => [] as SurplusBookHit[]) : [];
+  // An order book that does not answer is an error for the desk, never « nobody waits »: the pair of an open order
+  // would go to stock instead of packing.
+  const hits = source ? await source.hitsFor(code) : [];
   const sku = str(input.sku);
   const catalogGtin = sku && source?.gtinForSku && !hits.some((h) => h.gtin) ? await source.gtinForSku(sku, str(input.size)).catch(() => null) : null;
   return { hits, catalogGtin };

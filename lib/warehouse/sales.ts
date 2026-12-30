@@ -596,6 +596,23 @@ export async function listReturnLocations(conn: WarehouseConn, siteId?: string |
 }
 
 /** The sale side of one pair: its reservation in progress, and the last sale it left for. */
+/** Action keys of the automatic pass (autoReserve.ts): what it reserves or gives back is not a person's gesture. */
+export const AUTO_RESERVE_PREFIX = "auto-reserve:";
+
+/** A person handled the pair since it was reserved: scanned it for the parcel, or moved it. */
+export async function reservationTouched(conn: WarehouseConn, a: { id: string; unitId: string; createdAt: string | Date }): Promise<boolean> {
+  const rows = await conn.$queryRaw<{ n: number }[]>(Prisma.sql`
+    SELECT (
+      (SELECT count(*) FROM "WarehouseOperation" o
+        WHERE o."kind" LIKE 'SALE_%' AND o."result"->>'allocationId' = ${a.id}
+          AND o."opKey" NOT LIKE ${`${AUTO_RESERVE_PREFIX}%`} AND o."opKey" NOT LIKE 'settle%')
+      + (SELECT count(*) FROM "WarehouseMovement" m
+        WHERE m."unitId" = ${a.unitId} AND m."createdAt" > ${new Date(a.createdAt)}
+          AND m."type" NOT IN ('ALLOCATE', 'LABEL_PRINT', 'LABEL_REPRINT', 'LABEL_VERIFIED'))
+    )::int AS n`);
+  return (rows[0]?.n ?? 0) > 0;
+}
+
 export async function getUnitSaleContext(conn: WarehouseConn, unitId: string): Promise<{ active: SaleAllocationView | null; lastSale: SaleAllocationView | null }> {
   const rows = await conn.$queryRaw<any[]>(Prisma.sql`
     ${ALLOCATION_VIEW}

@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as pricing from "../pricing";
 import * as putaway from "../putaway";
+import { applyLineFates } from "../saleLines";
 import * as sales from "../sales";
-import { getShippingBoard, reserveForShipping, scanForShipping, setShippingSource, type ShippingLineInput } from "../shipping";
+import { getShippingBoard, releaseCancelledHold, reserveForShipping, scanForShipping, setShippingSource, type ShippingLineInput } from "../shipping";
 import * as units from "../units";
 import { HAS_DB, admin, closeTestDb, count, expectCode, makeItem, makeReceivingBatch, makeWorld, op, receiveOne, type World } from "./harness";
 
@@ -138,6 +139,29 @@ describe.skipIf(!HAS_DB)("shipping — scan a pair, reserve it for its order", (
     const after = await getShippingBoard(w.db);
     if (!after.available) throw new Error(after.reason);
     expect(after.rows[0].pair).toMatchObject({ unitId: theirs.id, allocationId: done.allocationId });
+  });
+
+  it("a pair still reserved for a cancelled order is named as such, so the desk gives it back at the scan", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const pair = await shelved(w, item.id);
+    const ref = randomUUID().slice(0, 8);
+    lines = [line(item.gtin as string, ref)];
+    const done = await reserveForShipping(w.db, { opKey: op("sh"), unitId: pair.id, channel: "TESTCHANNEL", lineRef: `line-${ref}` }, w.ctx);
+    // An order that still ships keeps its pair: the desk cannot free it.
+    await expectCode(releaseCancelledHold(w.db, { opKey: op("rc"), unitId: pair.id }, w.ctx), "UNIT_STATE_CONFLICT");
+    // The customer cancels: the channel no longer lists the line.
+    lines = [];
+    await applyLineFates(w.db, [{ channel: "TESTCHANNEL", lineRef: `line-${ref}`, fate: "CANCELLED", note: "Commande annulée" }]);
+    const held = await scanForShipping(w.db, pair.labelCode);
+    expect(held.pair?.cancelledHold).toEqual({ allocationId: done.allocationId, orderRef: `#${ref}` });
+    expect(held.pair?.blockers.join(" ")).toContain("réservée pour la commande");
+    expect(await releaseCancelledHold(w.db, { opKey: op("rc"), unitId: pair.id }, w.ctx)).toEqual({ released: true, orderRef: `#${ref}` });
+    expect(await releaseCancelledHold(w.db, { opKey: op("rc"), unitId: pair.id }, w.ctx)).toEqual({ released: false, orderRef: null });
+    const free = await scanForShipping(w.db, pair.labelCode);
+    expect(free).toMatchObject({ kind: "PAIR", message: "Aucune commande n'attend cette paire.", rows: [] });
+    expect(free.pair?.cancelledHold).toBeUndefined();
+    expect(free.pair?.blockers).toEqual([]);
   });
 
   it("refuses a pair of another model, and says when no order waits", async () => {

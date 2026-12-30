@@ -48,6 +48,8 @@ function PutawayInner() {
   const [reasonFor, setReasonFor] = useState<{ unit: UnitSummary } | null>(null);
   const [reassignReason, setReassignReason] = useState("");
   const [proposeNote, setProposeNote] = useState<string | null>(null);
+  // A level scanned with no pair in hand: « combien de places libres ici ? » (the app only knows what was counted).
+  const [roomFor, setRoomFor] = useState<LocationSummary | null>(null);
 
   const zones = useLoad<{ items: LocationSummary[] }>(() => whGet("locations", { siteId, kinds: "RECEIVING,CART", limit: 200 }), [siteId], { enabled: Boolean(siteId) });
   const batches = useLoad<BatchRow[]>(() => whGet<BatchRow[]>("batches", { siteId, status: "OPEN,PAUSED,CLOSED", limit: 50 }), [siteId], { enabled: Boolean(siteId) });
@@ -204,16 +206,18 @@ function PutawayInner() {
         }
         const r = await gesture.send(
           `units/${h.unit.id}/relocate`,
-          { toLocationId: location.id, reason: moveReason.trim() || null, force: opts.force ? true : undefined, acceptProfileMismatch: flags.acceptProfileMismatch ? true : undefined, acceptManualFull: flags.acceptManualFull ? true : undefined, expectedVersion: h.unit.version },
+          { toLocationId: location.id, reason: moveReason.trim() || null, force: opts.force ? true : undefined, acceptProfileMismatch: flags.acceptProfileMismatch ? true : undefined, acceptManualFull: true, expectedVersion: h.unit.version },
           `Déplacement de ${h.unit.shortRef} vers ${location.shortCode}`,
           { prefix: "mov", opKey: opts.opKey }
         );
         if (r) await afterMoved(r, location);
         return;
       }
+      // No question at the shelf (2026-12-30): the person standing there sees the level. Another place than proposed, or a
+      // level the app took for full, is recorded as it is; the banner says so and the level's size follows.
       const r = await gesture.send(
         "putaway/confirm",
-        { unitId: h.unit.id, locationId: location.id, acceptMismatch: flags.acceptMismatch ? true : undefined, acceptProfileMismatch: flags.acceptProfileMismatch ? true : undefined, acceptManualFull: flags.acceptManualFull ? true : undefined },
+        { unitId: h.unit.id, locationId: location.id, acceptMismatch: true, acceptProfileMismatch: flags.acceptProfileMismatch ? true : undefined, acceptManualFull: true },
         `Rangement de ${h.unit.shortRef} en ${location.shortCode}`,
         { prefix: "put", opKey: opts.opKey }
       );
@@ -253,6 +257,18 @@ function PutawayInner() {
     }
   };
 
+  /** « Il reste N places ici »: the real size of the level, said by the person who sees it. Waiting pairs get a place at once. */
+  const saveRoom = async (loc: LocationSummary, free: number) => {
+    const r = await whPost<{ locationCode: string; free: number }>("putaway/level-room", { opKey: newOpKey("rom"), locationId: loc.id, free });
+    setRoomFor(null);
+    if (free > 0) {
+      if (scope) await propose(scope).catch(() => undefined);
+      else if (siteId) await whPost("putaway/propose", { siteId }).catch(() => undefined);
+    }
+    void queue.reload();
+    flow.notify("ok", free === 0 ? `${r.locationCode} : plein.` : `${r.locationCode} : ${plural(free, "place libre", "places libres")}.`, "Niveau suivant : scannez son étiquette. Une paire : scannez-la.");
+  };
+
   async function handleScan(code: string) {
     if (readOnly) {
       flow.notify("error", "Lecture seule : aucun geste n'est enregistré.");
@@ -267,6 +283,13 @@ function PutawayInner() {
     if (gesture.pending) {
       flow.notify("warn", "Une action attend d'être vérifiée : utilisez « Vérifier » avant de scanner.");
       return;
+    }
+    if (roomFor) {
+      // A short number typed after a level is the places seen free there (no label is that short). Any other code
+      // closes the question and is read as the scan it is.
+      const asked = roomFor;
+      if (/^\d{1,3}$/.test(code.trim())) return saveRoom(asked, Number(code.trim()));
+      setRoomFor(null);
     }
     const res = await whGet<ScanResolution>("scan", { code }, { timeoutMs: SCAN_TIMEOUT_MS });
     switch (res.kind) {
@@ -285,6 +308,11 @@ function PutawayInner() {
             setScope({ kind: "cart", id: loc.id, label: loc.code });
             await propose({ kind: "cart", id: loc.id, label: loc.code });
             flow.notify("ok", `Rangement lancé : ${loc.code}. Scannez l'étiquette d'une paire.`);
+            return;
+          }
+          if (loc.kind === "LEVEL") {
+            setRoomFor(loc);
+            flow.notify("info", `${loc.shortCode} : ${plural(loc.occupiedCount, "paire", "paires")} ici. Combien de places libres ?`, "Touchez un nombre ou tapez-le (0 = plein). Pour ranger une paire, scannez d'abord son étiquette.");
             return;
           }
           flow.notify("error", "Scannez d'abord l'étiquette de la paire.", `${loc.code} est un emplacement : il se scanne après la paire.`);
@@ -356,6 +384,8 @@ function PutawayInner() {
   const pendingLeft = queue.data?.counts.pending ?? null;
   const prompt = gesture.pending
     ? "Vérifiez l'action en attente"
+    : roomFor && mode !== "fill"
+      ? `Places libres en ${roomFor.shortCode} : tapez le nombre`
     : mode === "fill"
       ? fill.levelShort
         ? `Scannez les paires posées sur ${fill.levelShort}, à la suite`
@@ -378,6 +408,7 @@ function PutawayInner() {
             onChange={(m) => {
               setMode(m);
               setHeld(null);
+              setRoomFor(null);
               fill.closeLevel();
               flow.clearFeedback();
             }}
@@ -469,6 +500,7 @@ function PutawayInner() {
               disabled={readOnly}
               onScan={flow.submit}
               onEscape={() => {
+                if (roomFor) setRoomFor(null);
                 if (held && !flow.busy) {
                   setHeld(null);
                   flow.notify("info", "Paire reposée : rien n'a été enregistré.");
@@ -477,6 +509,25 @@ function PutawayInner() {
               hint={mode === "fill" ? "Les paires sont déjà sur le rayon : le niveau une fois, puis chaque étiquette, à la suite sans attendre. Les scans partent derrière, dans l'ordre. Rien n'est imprimé. Un autre niveau scanné devient le niveau en cours." : held ? "Le niveau se scanne après la paire. Échap repose la paire." : mode === "move" ? "Étiquette de la paire à déplacer, puis emplacement de destination." : "Étiquette collée sur la boîte (QR), puis étiquette du niveau."}
             />
           </div>
+          {roomFor && mode !== "fill" ? (
+            <Card
+              title={`${roomFor.shortCode} · ${plural(roomFor.occupiedCount, "paire", "paires")} ici`}
+              subtitle="Combien de paires peut-on encore y poser ? Ce nombre devient la vraie taille du niveau."
+              actions={
+                <Btn size="sm" variant="ghost" onClick={() => setRoomFor(null)}>
+                  Fermer
+                </Btn>
+              }
+            >
+              <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
+                {[0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20].map((n) => (
+                  <Btn key={n} size="lg" variant={n === 0 ? "warn" : "primary"} disabled={flow.busy} onClick={() => void flow.run(() => saveRoom(roomFor, n))}>
+                    {n === 0 ? "Plein" : n}
+                  </Btn>
+                ))}
+              </div>
+            </Card>
+          ) : null}
           <FeedbackBanner feedback={flow.feedback} />
           <PendingGestureCard gesture={gesture} />
 
