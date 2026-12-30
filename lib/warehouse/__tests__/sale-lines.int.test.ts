@@ -4,7 +4,7 @@ import * as putaway from "../putaway";
 import * as saleLines from "../saleLines";
 import * as sales from "../sales";
 import * as units from "../units";
-import { HAS_DB, closeTestDb, expectCode, makeItem, makeReceivingBatch, makeWorld, op, randomGtin, receiveOne, type World } from "./harness";
+import { HAS_DB, closeTestDb, count, expectCode, makeItem, makeReceivingBatch, makeWorld, op, randomGtin, receiveOne, type World } from "./harness";
 
 const d = describe.skipIf(!HAS_DB);
 
@@ -257,7 +257,7 @@ d("sale lines — the order lines the stock must serve", () => {
     expect(board.toPrepare[0].shipped.map((a) => a.unitId)).toEqual([first.id]);
   });
 
-  it("reports a reserved pair that cannot leave instead of forcing it", async () => {
+  it("a reserved pair declared missing no longer holds its line: nothing is forced out when the parcel leaves", async () => {
     const w = await makeWorld();
     const item = await makeItem(w.db);
     const unit = await shelved(w, item.id);
@@ -270,10 +270,11 @@ d("sale lines — the order lines the stock must serve", () => {
     src.open = [];
     src.fates = [{ channel: ch, lineRef: "line-7001", fate: "SHIPPED" }];
     const r = await saleLines.syncSaleLines(w.db);
-    expect(r.problems.filter((p) => p.channel === ch).map((p) => p.code)).toEqual(["UNIT_NOT_PRESENT"]);
+    // The reservation was given back with the declaration: the parcel left with another pair, nothing to settle here.
+    expect(r.problems.filter((p) => p.channel === ch)).toEqual([]);
     expect((await unitState(w, unit.id)).presence).toBe("MISSING");
-    const board = mine(await saleLines.getSaleBoard(w.db), ch);
-    expect(board.toName.map((l) => l.orderRef)).toEqual(["#7001"]);
-    expect(board.toName[0].reserved.map((a) => a.unitId)).toEqual([unit.id]);
+    expect(await count(w.db, `"WarehouseSaleAllocation" WHERE "unitId" = $1 AND "status" = 'ACTIVE'`, unit.id)).toBe(0);
+    // No pair of the model is left in the stock: nothing to name either.
+    expect(mine(await saleLines.getSaleBoard(w.db), ch).toName).toEqual([]);
   });
 });

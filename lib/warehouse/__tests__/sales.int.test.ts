@@ -131,13 +131,39 @@ d("sales seam — a pair leaves for an order line and can come back", () => {
     await expectCode(sales.shipUnitForLine(w.db, { opKey: op("sd"), unitId: a.id, ...LINE("6004"), allowStorageOnly: true }, w.ctx), "UNIT_STATE_CONFLICT");
   });
 
-  it("a missing pair cannot be shipped until it is found", async () => {
+  const allocationStatus = async (w: World, id: string) =>
+    (await w.db.$queryRaw<{ status: string }[]>`SELECT "status" FROM "WarehouseSaleAllocation" WHERE "id" = ${id}`)[0].status;
+
+  it("a pair declared missing gives its reservation back: the order takes another pair, and the found pair is free", async () => {
     const w = await makeWorld();
     const item = await makeItem(w.db);
     const unit = await shelved(w, item.id);
+    const twin = await shelved(w, item.id, 1);
     const r = await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: unit.id, ...LINE("7001"), allowStorageOnly: true }, w.ctx);
-    await units.markUnitMissing(w.db, { opKey: op("ms"), unitId: unit.id, reason: "Introuvable au picking" }, w.ctx);
-    await expectCode(sales.shipReservation(w.db, { opKey: op("sh"), allocationId: r.allocationId }, w.ctx), "UNIT_NOT_PRESENT");
+    const missing = await units.markUnitMissing(w.db, { opKey: op("ms"), unitId: unit.id, reason: "Introuvable au picking" }, w.ctx);
+    expect(await allocationStatus(w, r.allocationId)).toBe("RELEASED");
+    // It cannot leave for that order any more, and the order can take the twin on the shelf.
+    await expectCode(sales.shipReservation(w.db, { opKey: op("sh"), allocationId: r.allocationId }, w.ctx), "UNIT_STATE_CONFLICT");
+    await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: twin.id, ...LINE("7001"), allowStorageOnly: true }, w.ctx);
+    // Found again: on its shelf, free, and its « introuvable » alert is closed.
+    expect(await count(w.db, `"WarehouseException" WHERE "id" = $1 AND "status" = 'OPEN'`, missing.exceptionId)).toBe(1);
+    await putaway.relocateUnit(w.db, { opKey: op("mv"), unitId: unit.id, toLocationId: w.levels[2].id, reason: "Retrouvée" }, w.ctx);
+    expect(await count(w.db, `"WarehouseException" WHERE "id" = $1 AND "status" = 'RESOLVED'`, missing.exceptionId)).toBe(1);
+    expect(await count(w.db, `"WarehouseSaleAllocation" WHERE "unitId" = $1 AND "status" = 'ACTIVE'`, unit.id)).toBe(0);
+  });
+
+  it("a pair put in quarantine, or corrected to another article, no longer leaves for the order that held it", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const other = await makeItem(w.db);
+    const damaged = await shelved(w, item.id);
+    const wrongSize = await shelved(w, item.id, 1);
+    const a = await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: damaged.id, ...LINE("7101"), allowStorageOnly: true }, w.ctx);
+    const b = await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: wrongSize.id, ...LINE("7102"), allowStorageOnly: true }, w.ctx);
+    await units.setUnitQcState(w.db, { opKey: op("qc"), unitId: damaged.id, qcState: "QUARANTINE", reason: "Semelle abîmée" }, w.ctx);
+    expect(await allocationStatus(w, a.allocationId)).toBe("RELEASED");
+    await units.correctUnitItem(w.db, { opKey: op("it"), unitId: wrongSize.id, itemId: other.id, reason: "Mauvaise taille à la réception" }, w.ctx);
+    expect(await allocationStatus(w, b.allocationId)).toBe("RELEASED");
   });
 
   it("a customer return brings the sold pair back, to be checked, and it can be sold again", async () => {

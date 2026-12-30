@@ -19,6 +19,7 @@ export async function runScanEngine(code: string): Promise<ScanResult> {
  */
 export async function surplusVerdict(code: string, scan: ScanResult | null): Promise<SurplusVerdict> {
   const facts = factsFromScan(scan);
-  const lookup = await whGet<SurplusLookup>("shipping/surplus", { code, sku: facts.inbound?.sku ?? undefined, size: facts.inbound?.size ?? undefined }).catch((): SurplusLookup => ({ hits: [], catalogGtin: null }));
+  // No answer from the order book stops here (the caller shows the error): « no order » must be a fact, not a silence.
+  const lookup = await whGet<SurplusLookup>("shipping/surplus", { code, sku: facts.inbound?.sku ?? undefined, size: facts.inbound?.size ?? undefined });
   return judgeSurplus(code, { bookHits: lookup.hits, facts, catalogGtin: lookup.catalogGtin });
 }

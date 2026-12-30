@@ -7,7 +7,7 @@ import { reservationTtlMinutes } from "./config";
 import { hasRoomSql, knownHoleSql } from "./levelRoom";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
-import { openExceptionTx } from "./exceptions";
+import { openExceptionTx, resolveNotFoundTx } from "./exceptions";
 import { assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import { isStorageKind, type ActorContext, type LocationKind, type UnitSummary } from "./types";
 import {
@@ -611,6 +611,8 @@ export async function relocateUnit(
       ctx,
       input.opKey
     );
+    // Found again: its « introuvable » alert closes, or the list keeps sending someone after a pair that is on its shelf.
+    if (found) await resolveNotFoundTx(tx, unit.id, "Retrouvée", reason || null);
     if (temporary && !quarantine && unit.qcState !== "QUARANTINE") {
       taskId = await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: loc.siteId, batchId: unit.originBatchId, fromLocationId: loc.id, fromKind: loc.kind }, ctx);
     }

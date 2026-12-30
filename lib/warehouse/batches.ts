@@ -4,7 +4,7 @@ import { countSessionIdleMinutes } from "./config";
 import { normalizeGtin, unitShortRef } from "./codes";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, isUniqueViolation, notFound } from "./errors";
-import { openExceptionTx } from "./exceptions";
+import { openExceptionTx, resolveNotFoundTx } from "./exceptions";
 import { assertSiteInPilot, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import { buildPairLabelPayload, enqueuePrintJobTx, type PrintOutcome } from "./printing";
 import { ensurePutawayTaskTx } from "./putaway";
@@ -1178,6 +1178,7 @@ export async function stockTakeScanUnit(
           input.opKey
         );
       }
+      if (unit.presence === "MISSING") await resolveNotFoundTx(tx, unit.id, "Retrouvée au comptage", null);
       await recordCountScanTx(tx, session, unit.id, "MOVED_HERE");
       if (countedElsewhere[0]) {
         exceptions.push({
@@ -1589,6 +1590,11 @@ export async function voidReceivedScan(
       SET "status" = 'DISMISSED', "resolution" = 'Scan annulé', "resolutionReason" = ${reason.slice(0, 2000)},
           "resolvedAt" = now(), "updatedAt" = now()
       WHERE "unitId" = ${unit.id} AND "status" = 'OPEN'`);
+    // Its label must not come out afterwards: a label of a cancelled pair on a box is a pair nobody can find.
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehousePrintJob"
+      SET "status" = 'CANCELLED', "completedAt" = now(), "lastError" = 'Scan annulé', "updatedAt" = now()
+      WHERE "objectType" = 'UNIT' AND "objectId" = ${unit.id} AND "status" IN ('QUEUED', 'FAILED')`);
     if (unit.caseId) await retireVoidedCaseTx(tx, unit.caseId, unit.originBatchId, input.opKey, ctx);
     return { unit: await getUnitSummary(tx, unit.id), alreadyVoided: false };
   });

@@ -75,6 +75,8 @@ function withAskedSize(c: CatalogCandidate): CatalogCandidate {
   const v = typed.replace(/^EU\s*/i, "").replace(",", ".").replace(/\s*½$/, ".5");
   const n = Number(v);
   if (/^\d{2}(?:\.5)?$/.test(v) && n >= 15 && n <= 52) return { ...c, sizeSystem: "EU", sizeLabel: `EU ${v}`, sizeEu: v };
+  // The next box read by the scanner lands in this prompt: a barcode is not a size, and it would stay on the variant.
+  if (typed.length > 12 || /\d{5,}/.test(typed)) throw new Error(`« ${typed.slice(0, 20)} » n'est pas une pointure : lis-la sur l'étiquette de la boîte.`);
   return { ...c, sizeLabel: typed };
 }
 

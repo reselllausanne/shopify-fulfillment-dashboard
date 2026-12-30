@@ -185,6 +185,7 @@ export async function intakeCustomerReturn(db: WarehouseDb, input: ReturnIntakeI
     return { unitId: unit.id, itemId, siteId: landing.siteId, receivingCode: landing.locationCode, print };
   });
   const r = done as unknown as { unitId: string; itemId: string; siteId: string; receivingCode: string; print: PrintOutcome };
-  const placed = input.ok ? await placeReturnedPair(db, { siteId: r.siteId, unitId: r.unitId, itemId: r.itemId }, ctx) : { place: null, noRoom: null };
+  // Same as the reception desk: the pair is recorded, a place that cannot be reserved now is not an error of the entry.
+  const placed = input.ok ? await placeReturnedPair(db, { siteId: r.siteId, unitId: r.unitId, itemId: r.itemId }, ctx).catch(() => ({ place: null, noRoom: null })) : { place: null, noRoom: null };
   return { ...done, unit: await getUnitSummary(db, r.unitId), print: r.print, place: placed.place, noRoom: placed.noRoom, receivingCode: r.receivingCode } as unknown as OperationResult<ReturnIntakeResult>;
 }

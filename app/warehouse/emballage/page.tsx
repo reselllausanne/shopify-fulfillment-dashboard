@@ -486,14 +486,13 @@ export default function PackingPage() {
     // The shelf pair in hand is reserved for the line it leaves for: the pair the board chose for that line (exact
     // pair, see chooseRow and routeLineTakesPair), never one that merely resembles it.
     const reserved = Boolean(entry.unitId && entry.row.pair?.allocationId && entry.row.pair.unitId === entry.unitId);
-    if (entry.unitId && linked && !reserved) {
-      try {
-        await whGesture("shipping/reserve", { opKey: newOpKey("em"), unitId: entry.unitId, channel: entry.row.channel, lineRef: entry.row.lineRef });
-      } catch (err) {
+    if (entry.unitId && linked) {
+      const refused = await reservePair(entry.unitId, entry.row, reserved);
+      if (refused) {
         // Not reserved: the pair goes back out of the carton or parcel, so no other station finds it held by one that never was.
         if (boxed) await packing.store.remove([boxed]);
         if (parceled) await orders.store.remove([parceled]);
-        flow.notify("error", "Paire non réservée.", errorMessage(err));
+        flow.notify("error", "Paire non réservée.", errorMessage(refused.error));
         return;
       }
     }
@@ -528,6 +527,24 @@ export default function PackingPage() {
   };
 
   /**
+   * Our pair label, read by the warehouse. A pair still reserved for a cancelled order is given back here, by the person
+   * who holds it (it used to answer « ne peut pas partir » with nothing to do, and stayed off sale), then read again:
+   * the next order that waits for it takes it, or it goes back to its place.
+   */
+  const readPairScan = async (code: string): Promise<ShippingScan> => {
+    const scan = await whGet<ShippingScan>("shipping/scan", { code });
+    const hold = scan.kind === "PAIR" ? scan.pair?.cancelledHold : undefined;
+    if (!hold) return scan;
+    // The server alone decides (the order must be cancelled): this desk never frees a reservation by itself.
+    await whGesture("shipping/release-cancelled", { opKey: newOpKey("release"), unitId: scan.pair!.unitId });
+    const again = await whGet<ShippingScan>("shipping/scan", { code });
+    freed.current = { code, title: `Commande ${hold.orderRef} annulée : paire libérée.`, detail: again.pair?.locationCode ? `À remettre en ${again.pair.locationCode}.` : "À ranger." };
+    return again;
+  };
+  /** The pair just given back by `readPairScan`, for the words of this very scan when no other order takes it. */
+  const freed = useRef<{ code: string; title: string; detail: string } | null>(null);
+
+  /**
    * A code scanned while « quelles paires dans ce colis » is open: the other pair of the order it names joins the
    * parcel at once (green in the window). A shelf pair by its own label only (exact pair, reserved for its line), an
    * arrived pair by its barcode or parcel number. Every pair of the order in hand: the parcel leaves by itself.
@@ -540,10 +557,10 @@ export default function PackingPage() {
     let via: PackEntry["via"];
     const kind = classifyScan(code).kind;
     if (kind === "UNIT_LABEL" || kind === "CASE_LABEL") {
-      const scan = await whGet<ShippingScan>("shipping/scan", { code });
+      const scan = await readPairScan(code);
       const { taken, pairs } = await takenNow();
       const picked = chooseRow(scan, taken, pairs);
-      if (!picked.ok) return { ok: false, text: picked.message };
+      if (!picked.ok) return { ok: false, text: freed.current?.code === code ? `${freed.current.title} ${freed.current.detail}` : picked.message };
       sibling = req.siblings.find((s) => s.row.key === picked.row.key);
       if (!sibling) return { ok: false, text: `Cette paire n'est pas de la commande ${req.orderLabel} (${picked.row.orderRef}).` };
       unitId = picked.unitId;
@@ -559,12 +576,11 @@ export default function PackingPage() {
     if (!got) return { ok: false, text: refused || "Paire non ajoutée au colis." };
     // The shelf pair in hand is reserved for its line, as when it is scanned first.
     const reserved = Boolean(unitId && sibling.row.pair?.allocationId && sibling.row.pair.unitId === unitId);
-    if (unitId && linked && !reserved) {
-      try {
-        await whGesture("shipping/reserve", { opKey: newOpKey("em"), unitId, channel: sibling.row.channel, lineRef: sibling.row.lineRef });
-      } catch (err) {
+    if (unitId && linked) {
+      const refused = await reservePair(unitId, sibling.row, reserved);
+      if (refused) {
         await orders.store.remove([got.parceled]);
-        return { ok: false, text: `Paire non réservée : ${errorMessage(err)}` };
+        return { ok: false, text: `Paire non réservée : ${errorMessage(refused.error)}` };
       }
     }
     if ((unitId && linked) || isPicked(sibling.row)) void markBook(sibling.row, "PACKED", { note: `Mise en colis (${req.orderLabel}).` });
@@ -598,11 +614,10 @@ export default function PackingPage() {
     const [entry] = orderEntriesOf([wanted]);
     // The shelf pair in hand is reserved for the line first (it leaves the stock when the channel has the shipment).
     const reserved = Boolean(unitId && row.pair?.allocationId && row.pair.unitId === unitId);
-    if (unitId && linked && !reserved) {
-      try {
-        await whGesture("shipping/reserve", { opKey: newOpKey("em"), unitId, channel: row.channel, lineRef: row.lineRef });
-      } catch (err) {
-        flow.notify("error", "Paire non réservée.", errorMessage(err));
+    if (unitId && linked) {
+      const refused = await reservePair(unitId, row, reserved);
+      if (refused) {
+        flow.notify("error", "Paire non réservée.", errorMessage(refused.error));
         return;
       }
     }
@@ -611,12 +626,13 @@ export default function PackingPage() {
 
   /** Our own pair label (shelf pairs): the warehouse decides which line it serves (exact pair), never /scan. */
   const scanPairLabel = async (code: string) => {
-    const scan = await whGet<ShippingScan>("shipping/scan", { code });
+    const scan = await readPairScan(code);
     // Every open carton and parcel of every station, read now: a pair another station holds is refused here and by the server.
     const { taken, pairs, cartons } = await takenNow();
     const picked = chooseRow(scan, taken, pairs);
     if (!picked.ok) {
-      flow.notify(picked.tone, picked.message);
+      if (freed.current?.code === code) flow.notify("warn", freed.current.title, freed.current.detail);
+      else flow.notify(picked.tone, picked.message);
       return;
     }
     // An order this screen has not read yet: the list is read again before its parcel is judged whole.
@@ -1366,4 +1382,18 @@ export default function PackingPage() {
       />
     </>
   );
+}
+
+/**
+ * The shelf pair in hand is reserved for its line. Sent also when it already is (`reserved`): the server keeps the
+ * reservation and records that a person took the pair. Without that trace, an order cancelled later gave the pair back
+ * « before preparation » and showed it on its shelf while it lay in a parcel. A refusal of that repeat changes nothing.
+ */
+async function reservePair(unitId: string, row: ShippingRow, reserved: boolean): Promise<{ error: unknown } | null> {
+  try {
+    await whGesture("shipping/reserve", { opKey: newOpKey("em"), unitId, channel: row.channel, lineRef: row.lineRef });
+    return null;
+  } catch (error) {
+    return reserved ? null : { error };
+  }
 }

@@ -84,6 +84,13 @@ export async function findPutawayIssues(conn: WarehouseConn, siteId: string): Pr
     JOIN "WarehouseLocation" l ON l."id" = u."currentLocationId"
     WHERE u."currentSiteId" = ${siteId} AND u."presence" = 'PRESENT' AND u."qcState" <> 'QUARANTINE' AND l."kind" IN ('RECEIVING', 'CART')
       AND NOT EXISTS (SELECT 1 FROM "WarehousePutawayTask" t WHERE t."unitId" = u."id" AND t."status" IN ('PENDING', 'RESERVED'))
+      -- A box waits as ONE: its task is carried by one piece. The other pieces are not lost, and a task (then a
+      -- reserved place) for each of them would fill the levels with places nothing will take.
+      AND NOT EXISTS (
+        SELECT 1 FROM "WarehouseCase" c
+        JOIN "WarehouseUnit" o ON o."caseId" = c."id" AND o."presence" = 'PRESENT' AND o."currentLocationId" = c."locationId"
+        JOIN "WarehousePutawayTask" t ON t."unitId" = o."id" AND t."status" IN ('PENDING', 'RESERVED')
+        WHERE c."id" = u."caseId" AND c."status" = 'ACTIVE' AND c."locationId" = u."currentLocationId")
     ORDER BY u."receivedAt" LIMIT 1000`);
   for (const l of lost) issues.push({ type: "MISSING_TASK", taskId: null, unitId: l.unitId, detail: "boîte en zone temporaire sans rangement" });
   return issues;

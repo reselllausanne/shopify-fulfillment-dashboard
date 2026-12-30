@@ -8,7 +8,7 @@ import { surplusWords, type SurplusLookup } from "@/lib/warehouse/surplus";
 import type { BoxCondition } from "@/lib/warehouse/types";
 import type { ScanResolution } from "@/lib/warehouse/units";
 import { classifyScan } from "@/lib/warehouse/codes";
-import { errorMessage, newOpKey, whGesture, whGet, whPost, SCAN_TIMEOUT_MS } from "../_lib/api";
+import { errorMessage, isWhError, newOpKey, whGesture, whGet, whPost, SCAN_TIMEOUT_MS } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
 import { fmtTime, itemTitle, ownerLabel, ownerTone } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
@@ -96,7 +96,7 @@ async function orderWaiting(ident: Ident): Promise<{ orderRef: string; gtin: str
 const packUrl = (code: string) => `/warehouse/emballage?code=${encodeURIComponent(code)}`;
 
 /** The « new pair » form: owner, grade, box, note, one button. The variant is already identified (or being identified). */
-function NewPairForm({ gtin, ident, onIdent, onDone, onCancel }: { gtin: string; ident: Ident; onIdent: (i: Ident) => void; onDone: (r: DeskReceiveResult, words: string) => void; onCancel: () => void }) {
+function NewPairForm({ gtin, ident, onIdent, onDone, onCancel, run }: { gtin: string; ident: Ident; onIdent: (i: Ident) => void; onDone: (r: DeskReceiveResult, words: string) => void; onCancel: () => void; run: (fn: () => Promise<void>) => Promise<boolean> }) {
   const { siteId, readOnly } = useWarehouse();
   const partners = useLoad<Partner[]>(() => whGet<Partner[]>("partners"), []);
   const [owner, setOwner] = useState<string>("OWN");
@@ -116,13 +116,17 @@ function NewPairForm({ gtin, ident, onIdent, onDone, onCancel }: { gtin: string;
     if (ident.step !== "ready" || !siteId) return;
     setBusy(true);
     setError(null);
-    try {
-      onDone(await enterPair(ident, { opKey, siteId, owner, grade, box, note: note.trim() || null }), identLabel(ident));
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
+    // Under the scan lock: the next box read meanwhile waits its turn. Its card used to be wiped by this answer coming
+    // back late, and « annuler » then pointed at the wrong pair.
+    const started = await run(async () => {
+      try {
+        onDone(await enterPair(ident, { opKey, siteId, owner, grade, box, note: note.trim() || null }), identLabel(ident));
+      } catch (err) {
+        setError(errorMessage(err));
+      }
+    });
+    if (!started) setError("Une autre boîte est en cours d'enregistrement : réessayez dans un instant.");
+    setBusy(false);
   };
 
   const view = ident.step === "ready" ? ident.item ?? (ident.candidate ? { ...ident.candidate, status: "ACTIVE" } : null) : null;
@@ -211,6 +215,10 @@ export default function ReceptionPage() {
   const seq = useRef(0);
   const today = useLoad<{ items: ReceivedToday[] }>(() => whGet("reception/today", { siteId: wh.siteId }), [wh.siteId], { enabled: Boolean(wh.siteId), intervalMs: 60_000 });
   const [lastDone, setLastDone] = useState<{ r: DeskReceiveResult; words: string; nth?: number } | null>(null);
+  /** Boxes whose entry got no answer (connection lost): barcode → the key of that entry, kept for the next read. */
+  const unanswered = useRef(new Map<string, string>());
+  /** What became of the last label: sent to the printer is not yet paper. */
+  const [labelFate, setLabelFate] = useState<"sent" | "printed" | "stuck" | "failed" | null>(null);
   /** Pairs entered here per variant since the page was opened: each scan of a box is one pair, and the screen counts them. */
   const entered = useRef(new Map<string, number>());
 
@@ -282,16 +290,31 @@ export default function ReceptionPage() {
       if (verdict.surplus && verdict.evidence !== "NONE") {
         // Its orders are all served or cancelled: ours, new, in stock at once. No question, no click: the label comes out.
         // Not when every pair ordered is still in an open carton: that box may be one of them, read again.
-        if (verdict.reason !== "ALL_PACKED" && ident.step === "ready" && !ident.warning && wh.siteId && !wh.readOnly) {
+        // Nor when no source gave its size: that is asked on the form, never while the scanner keeps reading.
+        const sized = ident.step === "ready" && Boolean(ident.item || ident.candidate?.sizeLabel || ident.candidate?.sizeEu || ident.candidate?.sizeUs);
+        if (verdict.reason !== "ALL_PACKED" && ident.step === "ready" && sized && !ident.warning && wh.siteId && !wh.readOnly) {
           const waits = await orderWaiting(ident);
           if (waits) {
             setMode({ kind: "order", orderRef: waits.orderRef, words: `La commande ${waits.orderRef} attend cette paire : à emballer, pas à ranger.`, code: waits.gtin });
             flow.notify("warn", `Commande ${waits.orderRef} ouverte pour cette paire.`, "Elle part : la donner à l'emballage.");
             return;
           }
-          const r = await enterPair(ident, { opKey: newOpKey("desk"), siteId: wh.siteId, owner: "OWN", grade: "A", box: "GOOD", note: verdict.orderRef ? `En trop : commande ${verdict.orderRef} déjà servie ou annulée` : "Achat sans commande" });
-          setMode({ kind: "idle" });
-          told(r, label);
+          // One key per box read. An answer lost on the way keeps it: the same box read again is the same entry (the
+          // server gives back the pair it recorded), never a second pair.
+          const opKey = unanswered.current.get(gtin) ?? newOpKey("desk");
+          unanswered.current.set(gtin, opKey);
+          try {
+            const r = await enterPair(ident, { opKey, siteId: wh.siteId, owner: "OWN", grade: "A", box: "GOOD", note: verdict.orderRef ? `En trop : commande ${verdict.orderRef} déjà servie ou annulée` : "Achat sans commande" });
+            unanswered.current.delete(gtin);
+            setMode({ kind: "idle" });
+            told(r, label);
+          } catch (err) {
+            if (!(isWhError(err) && err.fateUnknown)) {
+              unanswered.current.delete(gtin);
+              throw err;
+            }
+            flow.notify("error", "Connexion perdue : rescanner cette boîte.", label);
+          }
           return;
         }
         setMode({ kind: "surplus", code: gtin, verdict, seq: ++seq.current });
@@ -342,10 +365,42 @@ export default function ReceptionPage() {
     entered.current.set(r.unit.itemId, nth);
     setLastDone({ r, words, nth });
     const where = `${words}${nth > 1 ? ` · ${nth}e paire` : ""} · ${doneWords(r)}`;
-    if (r.print.status === "QUEUED") flow.notify("ok", "Étiquette imprimée.", where);
+    if (r.print.status === "QUEUED") flow.notify("ok", "En stock, étiquette envoyée.", where);
     else flow.notify("warn", "Paire en stock, étiquette pas imprimée.", `${r.print.message} ${where}`);
     void today.reload();
   };
+
+  // The label of the last pair is followed until the printer took it: « envoyée » alone hid a printer that was off,
+  // and the pair went to the shelf without its label.
+  const lastUnitId = lastDone?.r.unit.id ?? null;
+  const lastJobId = lastDone?.r.print.status === "QUEUED" ? lastDone.r.print.jobId : null;
+  const lastRef = lastDone?.r.unit.shortRef.toUpperCase() ?? "";
+  useEffect(() => {
+    if (!lastUnitId || !lastJobId) return setLabelFate(null);
+    setLabelFate("sent");
+    let over = false;
+    const look = async (last: boolean) => {
+      if (over) return;
+      const jobs = await whGet<{ id: string; status: string }[]>("print-jobs", { objectId: lastUnitId, limit: 5 }, { silent: true }).catch(() => null);
+      const status = jobs?.find((j) => j.id === lastJobId)?.status;
+      if (over || !status) return;
+      if (status === "SENT" || status === "CONFIRMED") {
+        over = true;
+        return setLabelFate("printed");
+      }
+      const failed = status === "FAILED" || status === "UNCERTAIN" || status === "CANCELLED";
+      if (!failed && !last) return;
+      over = true;
+      setLabelFate(failed ? "failed" : "stuck");
+      flow.notify("warn", `Étiquette de la paire ${lastRef} pas sortie.`, failed ? "L'imprimante a refusé : ouvrir le PDF." : "L'imprimante ne répond pas : ouvrir le PDF.");
+    };
+    const timers = [3000, 8000, 20000].map((ms, i, all) => window.setTimeout(() => void look(i === all.length - 1), ms));
+    return () => {
+      over = true;
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastUnitId, lastJobId]);
 
   /** The last pair was a second read of the same box, or not ours: out of the stock again. */
   const undo = async () => {
@@ -431,6 +486,7 @@ export default function ReceptionPage() {
             ident={mode.ident}
             onIdent={(ident) => setMode({ ...mode, ident })}
             onCancel={() => setMode({ kind: "idle" })}
+            run={flow.run}
             onDone={(r, words) => {
               setMode({ kind: "idle" });
               told(r, words);
@@ -450,8 +506,8 @@ export default function ReceptionPage() {
                 Paire <span className="font-mono font-semibold">{lastDone.r.unit.shortRef.toUpperCase()}</span> · lot {lastDone.r.batch.reference} · <b className={lastDone.r.place ? "text-green-700 dark:text-green-400" : ""}>{doneWords(lastDone.r)}</b>
               </div>
             </div>
-            {lastDone.r.print.status === "QUEUED" ? (
-              <Chip tone="green">Étiquette imprimée</Chip>
+            {lastDone.r.print.status === "QUEUED" && (labelFate === "sent" || labelFate === "printed") ? (
+              <Chip tone={labelFate === "printed" ? "green" : "amber"}>{labelFate === "printed" ? "Étiquette imprimée" : "Étiquette envoyée"}</Chip>
             ) : (
               <a className="text-sm font-semibold underline" target="_blank" rel="noreferrer" href={unitLabelUrl(lastDone.r.unit.id)}>
                 Ouvrir l&apos;étiquette (PDF)
