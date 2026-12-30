@@ -43,7 +43,7 @@ function shortsKind(title: string): GalaxusProductKind {
 function shoeKind(title: string): GalaxusProductKind {
   if (/\brandonn[ée]e|hiking|approche\b/i.test(title)) return "hiking_boots";
   if (/\btrail\b/i.test(title)) return "trail_shoes";
-  if (/\b(running|course)\b/i.test(title)) return "running_shoes";
+  if (/\b(running|course)\b|(?:lauf|neutral|stabilitäts)schuhe?\b/i.test(title)) return "running_shoes";
   if (/\bescalade\b/i.test(title)) return "climbing_shoes";
   return "sneakers";
 }
@@ -53,8 +53,35 @@ function swimKind(title: string): GalaxusProductKind {
   return MEN_RE.test(title) ? "swim_trunks" : "swimsuit";
 }
 
+/**
+ * "unknown" as an answer means: we know what it is, and it is not fashion. Galaxus asked for fashion only (13.10.2026)
+ * and for wallets, key rings, protectors… to be removed (10.11.2026); the assortment policy does not send it.
+ */
+const NOT_FASHION: GalaxusProductKind = "unknown";
+
+function ponchoKind(title: string): GalaxusProductKind | null {
+  if (/\b(cm|microfib\w*|towel|bath|beach|surf|changing|disney|robe)\b/i.test(title)) return NOT_FASHION;
+  return /\b(rain|waterproof|ripstop|sil|nano|storm|hiking|pluie|regen|bike|cycling|v[ée]lo|cloak|membrane|emergency|ferrino|tatonka|joluvi|treeland|fjällräven|lifeventure)\b/i.test(title) ? "rain_jacket" : null;
+}
+
 /** Order matters on ties: specific multi-word nouns before their generic head noun. */
 const NER_RULES: NerRule[] = [
+  {
+    pattern:
+      /^(?:paire de |lot de \d+ )?(?:casques?(?! d['’ ]?[ée]coute)|masques?|lunettes de (?:natation|ski)|bidons?|porte-?\s?bidons?|bouteilles?|gourdes?|tentes?|matelas|sacs? de couchage|lampes?|cadenas|antivols?|compteurs?|genouill[èe]res?|coudi[èe]res?|prot[èe]ge-?\S*|protections?(?! (?:jacket|vest|pants?|shorts?|tee|hoody?))|dorsales?|baudriers?|porte-?\s?bagages?|garde-?\s?boue|paniers?|serviettes?|combinaisons? n[ée]opr[èe]nes?|gilets? (?:de sauvetage|airbag|de protection)|portefeuilles?|porte-?\s?(?:cartes|cl[ée]s|monnaie))\b/i,
+    kind: NOT_FASHION,
+  },
+  { pattern: /\b(manchettes|manchons|jambi[èe]res|couvre-?\s?mollets)\b/i, kind: "arm_warmers" },
+  { pattern: /\bsemelles? (?:int[ée]rieures?|de propret[ée]|sidas|orthop[ée]diques?)|^(?:paire de )?semelles?\b/i, kind: "insoles" },
+  { pattern: /^(?:paire de )?lacets\b/i, kind: "laces" },
+  { pattern: /\bwatch (?:hat|cap|beanie)\b/i, kind: "beanie" },
+  { pattern: /^bracelets? (?:de )?montres?\b/i, kind: "watch_strap" },
+  { pattern: /^(?:bandanas?|foulards?)\b/i, kind: "scarf" },
+  { pattern: /^gant (?:enfant|homme|femme|v[ée]lo|vtt|ski|unisexe)\b|\bmitaines?\b/i, kind: "gloves" },
+  { pattern: /\b(?:chapeaux?|bobs?)\b/i, kind: "hat" },
+  { pattern: /\bsur-?pantalons?\b/i, kind: "outdoor_pants" },
+  { pattern: /\bsunglasses\b(?! (?:strap|pin|case))/i, kind: "sunglasses" },
+  { pattern: /\bbags?\b(?!.*\bcovers?\b)/i, kind: "bag" },
   { pattern: /\b(maillots? de bain|slips? de bain|boxers? de bain|shorts? de bain|jammers?|bikinis?|une pi[eè]ce)\b/i, kind: swimKind },
   { pattern: /\b(sous-?maillots?|maillots? de compression|baselayer|base layer|maillots? technique|haut technique)\b/i, kind: "base_layer_top" },
   { pattern: /\b(combinaisons? trifonction|trifonctions?|trisuit)\b/i, kind: "bike_jersey" },
@@ -66,7 +93,8 @@ const NER_RULES: NerRule[] = [
   { pattern: /\bgilets?\b/i, kind: "vest" },
   { pattern: /\b(polaires?|sweats?|sweat-?shirts?|sweatshirts?|hoodies?|pulls?|pullovers?)\b/i, kind: "pullover" },
   { pattern: /\b(brassi[eè]res?|soutiens?-?gorge|bras?|bralettes?)\b/i, kind: "sport_bra" },
-  { pattern: /\b(sous-?v[eê]tements?|cale[çc]ons?|boxers?|slips?|culottes?|strings?)\b/i, kind: "underwear" },
+  // "Slip-Ins" (Skechers) and "Slip-On" are ways to put a shoe on, not briefs.
+  { pattern: /\b(sous-?v[eê]tements?|cale[çc]ons?|boxers?|slips?(?![- ]?(?:ins?|ons?|resist\w*)\b)|culottes?|strings?)\b/i, kind: "underwear" },
   { pattern: /\b(collants?|leggings?|tights)\b/i, kind: "trousers" },
   { pattern: /\b(pantalons?|pants|trousers|jeans?)\b/i, kind: pantsKind },
   // "Short sleeve T-shirt" / "short-sleeve polo": a sleeve length, not a pair of shorts.
@@ -88,7 +116,9 @@ const NER_RULES: NerRule[] = [
   { pattern: /\btongs?\b/i, kind: "flip_flops" },
   { pattern: /\b(chaussons?|mules?|sabots?)\b/i, kind: "slippers" },
   { pattern: /\b(bottes?|bottines?|boots?)\b/i, kind: "boots" },
-  { pattern: /\b(chaussures?|baskets?)\b/i, kind: shoeKind },
+  { pattern: /\bslip-?ins?\b/i, kind: shoeKind },
+  // French "baskets" are sneakers; an English "basket" hangs on a bike.
+  { pattern: /\b(chaussures?|baskets)\b|^basket\b/i, kind: shoeKind },
 ];
 
 function firstMatchAt(re: RegExp, text: string): number {
@@ -116,6 +146,34 @@ function pantsKindEn(title: string): GalaxusProductKind {
  * multi-word nouns before their head noun. Only kinds that already have a category path.
  */
 const EN_TAIL_RULES: NerRule[] = [
+  // Not fashion, or a type Galaxus asked to remove. Before the clothing nouns: "life jacket", "sleeping bag", "shin guards".
+  {
+    pattern:
+      /\b(?:helmets?|goggles|(?:face ?)?masks?|(?:replacement )?lens(?:es)?|(?:glasses|spectacle|optical)(?: \w+)? frames?|frames?|reading glasses|glasses nose bridge|wallets?|purses?|card ?holders?|money clips?|key ?(?:chains?|rings?|holders?|fobs?)|cases?|bottles?|flasks?|towels?|blankets?|pillows?|cushions?|sleeping bags?|(?<!rash ?)guards?|protectors?|protections?|(?:knee|elbow|shoulder|hip|ankle|shin) pads?|(?:knee|elbow|ankle|wrist|back|thigh|lumbar|shoulder) (?:supports?|braces?|sleeves?|straps?)|harness(?:es)?|life ?jackets?|life ?vests?|buoyancy aids?|wetsuits?|dry ?suits?|neoprene (?:booties|suits?)|(?:face|nose) bridges?|panniers?|baskets?(?: mount)?|racks?|holders?|adapters?|mounts?|(?:rain|helmet|seat|saddle|suitcase|laptop|backpack|bag|basket|bike|skates?|wheel|mattress|pillow|cushion) covers?|(?<!-)locks?|padlocks?|patch(?:es)?|stickers?|closures?|laptop sleeves?|suspenders|earmuffs?|aprons?|tents?|(?:yoga|sleeping|camping|exercise|fitness|floor|bath|play) mats?)$/i,
+    kind: NOT_FASHION,
+  },
+  { pattern: /\b(?:arm|leg|knee|calf) ?(?:warmers?|sleeves?)$/i, kind: "arm_warmers" },
+  // "Birkenstock Arizona Soft Footbed" is the sandal.
+  { pattern: /\b(?:insoles?|footbeds?|inner soles?)$/i, kind: (t) => (/footbeds?$/i.test(t) && !/\b(insole|sidas|superfeet|currex)\b/i.test(t) ? null : "insoles") },
+  { pattern: /\b(?:shoe ?)?laces(?: \d{2,3} ?cm)?$/i, kind: "laces" },
+  { pattern: /\b\d{2,3} ?ml\b.*\bshoe\b|\bshoes? (?:deodori[sz]ers?|cleaning brush)$/i, kind: "shoe_care" },
+  { pattern: /\b(?:shoe (?:care|cleaner|polish|cream|deodorant)|leather care set|sneaker cleaner|waterproofing)$/i, kind: "shoe_care" },
+  { pattern: /\bumbrellas?$/i, kind: "umbrella" },
+  { pattern: /\bponchos?$/i, kind: ponchoKind },
+  { pattern: /\b(?:garmin|polar|suunto|coros|wahoo|apple watch|fitbit|casio)\b.*\b(?:straps?|bands?|bracelets?)$/i, kind: "watch_strap" },
+  { pattern: /\bwatch (?:straps?|bands?)$/i, kind: "watch_strap" },
+  { pattern: /\b(?:bow ?ties?|ties?)$/i, kind: "tie" },
+  { pattern: /\bcufflinks$/i, kind: "cufflinks" },
+  { pattern: /\b(?:bracelets?|bangles?|anklets?)$/i, kind: "bracelet" },
+  { pattern: /\b(?:necklaces?|chokers?)$/i, kind: "necklace" },
+  { pattern: /\b(?:earrings?|ear ?cuffs?)$/i, kind: "earrings" },
+  { pattern: /\b(?:charms?|pendants?)$/i, kind: "pendant" },
+  { pattern: /\bpins?$/i, kind: NOT_FASHION },
+  { pattern: /(?<!\b(?:o|d|key|seal|spacer|lock|swim|gym|nose|teething|retaining|locking|wedding)[- ]?)\brings?$/i, kind: "ring" },
+  { pattern: /\b(?:suitcases?|luggage|trolleys?)$/i, kind: (t) => (/\bgolf\b/i.test(t) ? NOT_FASHION : "suitcase") },
+  { pattern: /\b(?:dry|stuff|compression) ?(?:sacks?|bags?)$/i, kind: "pack_sack" },
+  { pattern: /\b(?:gym ?sacks?|slings?|briefcases?|messengers?|weekenders?|shoppers?|clutch(?:es)?|tas)$/i, kind: "bag" },
+  { pattern: /\b(?:roll ?tops?|day ?packs?|travel packs?|cinch packs?)$/i, kind: "backpack" },
   { pattern: /\b(?:bikinis?(?: tops?| bottoms?)?|swimsuits?|swimming suits?)$/i, kind: "swimsuit" },
   { pattern: /\b(?:swim(?:ming)? (?:shorts|trunks|briefs?|boxers?)|board ?shorts|jammers?)$/i, kind: "swim_trunks" },
   { pattern: /\bbase ?layer (?:pants|tights|leggings|shorts|bottoms?)$/i, kind: "base_layer_bottom" },
@@ -123,11 +181,17 @@ const EN_TAIL_RULES: NerRule[] = [
   { pattern: /\b(?:bras?|bralettes?)$/i, kind: "sport_bra" },
   { pattern: /\b(?:neck ?warmers?|neck gaiters?|neck tubes?|balaclavas?)$/i, kind: "ski_mask" },
   { pattern: /\b(?:waist|hip|belt|bum) ?(?:bags?|packs?)$/i, kind: "waist_bag" },
+  { pattern: /\bgaiters?$/i, kind: "gaiters" },
   { pattern: /\b(?:backpacks?|rucksacks?)$/i, kind: "backpack" },
   { pattern: /\b(?:bags?|totes?|crossbody|handbags?|duffels?|duffles?|holdalls?)$/i, kind: "bag" },
   { pattern: /\bflip[- ]?flops?$/i, kind: "flip_flops" },
   { pattern: /\b(?:sandals?|slides)$/i, kind: "sandals" },
   { pattern: /\b(?:slippers?|clogs?)$/i, kind: "slippers" },
+  { pattern: /\b(?:ballerinas?|ballet flats?)$/i, kind: "ballerinas" },
+  { pattern: /\bespadrilles?$/i, kind: "espadrilles" },
+  { pattern: /\b(?:pumps|high heels?)$/i, kind: "pumps" },
+  { pattern: /\b(?:loafers?|moccasins?|boat shoes|brogues?)$/i, kind: "halbschuhe" },
+  { pattern: /\b(?:booties|wellies|wellingtons?)$/i, kind: "boots" },
   { pattern: /\btrail(?: running)? shoes$/i, kind: "trail_shoes" },
   { pattern: /\brunning shoes$/i, kind: "running_shoes" },
   { pattern: /\bhiking (?:shoes|boots)$/i, kind: "hiking_boots" },
@@ -136,7 +200,8 @@ const EN_TAIL_RULES: NerRule[] = [
   { pattern: /\b(?:t-?shirts?|tees?|polos?|tank tops?|singlets?|tops?)$/i, kind: "tshirt" },
   { pattern: /\bjerseys?$/i, kind: (t) => (BIKE_RE.test(t) ? "bike_jersey" : "tshirt") },
   { pattern: /\b(?:shirts?|overshirts?|blouses?)$/i, kind: "hemd" },
-  { pattern: /\b(?:hood(?:y|ies?)|sweatshirts?|sweaters?|jumpers?|cardigans?|pullovers?|fleeces?)$/i, kind: "pullover" },
+  { pattern: /\b(?:hood(?:y|ies?)|sweatshirts?|sweaters?|jumpers?|cardigans?|pullovers?|fleeces?|midlayers?|crew ?necks?|(?:half|quarter|full)[- ]zips?|1\/[24] zips?|pully|french terry crew)$/i, kind: "pullover" },
+  { pattern: /\b(?:long|short)[- ]?sleeves?$/i, kind: "tshirt" },
   { pattern: /\b(?:jackets?|parkas?|anoraks?|windbreakers?)$/i, kind: jacketKind },
   { pattern: /\b(?:rain)?coats?$/i, kind: coatKind },
   { pattern: /\b(?:vests?|gilets?)$/i, kind: "vest" },
@@ -146,11 +211,16 @@ const EN_TAIL_RULES: NerRule[] = [
   { pattern: /\b(?:leggings?|tights)$/i, kind: "trousers" },
   { pattern: /\b(?:pants|trousers|joggers|jeans|chinos)$/i, kind: pantsKindEn },
   { pattern: /\bsocks$/i, kind: "sport_socks" },
-  { pattern: /\b(?:gloves?|mittens?|mitts)$/i, kind: "gloves" },
+  { pattern: /(?:gloves?|mittens?|mitts)$/i, kind: "gloves" },
+  { pattern: /\bmittens?\b/i, kind: "gloves" },
   { pattern: /\bsunglasses$/i, kind: "sunglasses" },
-  { pattern: /\bcaps?$/i, kind: "cap" },
+  { pattern: /\b(?:caps?|ballcaps?|truckers?)$/i, kind: "cap" },
+  { pattern: /\bvisors?$/i, kind: (t) => (/\b(helmet|replacement|spare|shield)\b/i.test(t) ? NOT_FASHION : "cap") },
+  { pattern: /\b(?:bandanas?|handkerchiefs?)$/i, kind: "scarf" },
+  { pattern: /\bwristbands?$/i, kind: (t) => (/\b(vulkan|floky|bauerfeind|support|tension)\b/i.test(t) ? NOT_FASHION : "wristband") },
+  { pattern: /\bleather\b.*\bbuckle$/i, kind: "belt" },
   { pattern: /\bbeanies?$/i, kind: "beanie" },
-  { pattern: /\b(?:hats?|berets?)$/i, kind: "hat" },
+  { pattern: /\b(?:hats?|berets?|bucket)$/i, kind: "hat" },
   { pattern: /\bscar(?:f|ves)$/i, kind: "scarf" },
   { pattern: /\bheadbands?$/i, kind: "headband" },
   { pattern: /\b(?:dress(?:es)?|skirts?|skorts?)$/i, kind: "dress" },
@@ -170,6 +240,30 @@ const EN_TAIL_RULES: NerRule[] = [
  * compound in the middle. Read only when no French or English noun was found: they all went out as sneakers.
  */
 const DE_RULES: NerRule[] = [
+  { pattern: /\b(?:fahrrad|velo|rad|ski|mtb|reit|kletter)helme?\b/i, kind: NOT_FASHION },
+  { pattern: /\b(?:knie|ellbogen|schienbein)(?:schoner|schützer|bandage)n?\b/i, kind: NOT_FASHION },
+  { pattern: /[a-zäöü-]*(?:hausschuhe?|hüttenschuhe?)\b/i, kind: "slippers" },
+  { pattern: /[a-zäöü-]*(?:trail(?:lauf|running)?-?schuhe?)\b/i, kind: "trail_shoes" },
+  { pattern: /[a-zäöü-]*(?:lauf|neutral|stabilitäts|wettkampf)-?schuhe?\b/i, kind: "running_shoes" },
+  { pattern: /[a-zäöü-]*(?:wander|trekking|berg)-?(?:schuhe?|stiefel)\b/i, kind: "hiking_boots" },
+  { pattern: /[a-zäöü-]*fu(?:ss|ß)ballschuhe?\b/i, kind: "football_boots" },
+  { pattern: /(?<!hand)schuhe?\b/i, kind: "sneakers" },
+  { pattern: /[a-zäöü-]*stiefel(?:etten?)?\b/i, kind: "boots" },
+  { pattern: /\bsneaker\b/i, kind: "sneakers" },
+  { pattern: /\b(?:sandalen?|pantoletten?|badelatschen|badeschlappen)\b/i, kind: (t) => (/\bclogs?\b/i.test(t) ? "slippers" : "sandals") },
+  { pattern: /\bzehentrenner\b/i, kind: "flip_flops" },
+  { pattern: /[a-zäöü-]*einlegesohlen?\b/i, kind: "insoles" },
+  { pattern: /\bschnürsenkel\b/i, kind: "laces" },
+  { pattern: /\b(?:arm|bein|knie)linge?\b/i, kind: "arm_warmers" },
+  { pattern: /[a-zäöü-]*rucksack\b/i, kind: "backpack" },
+  { pattern: /\bfahrradbrillen?\b/i, kind: "sunglasses" },
+  { pattern: /[a-zäöü-]*(?:kappen?|schirmmützen?|basecaps?)\b/i, kind: "cap" },
+  { pattern: /\bsonnenbrillen?\b/i, kind: "sunglasses" },
+  { pattern: /[a-zäöü-]*(?:badeslip|badeboxer)\b/i, kind: "swim_trunks" },
+  { pattern: /[a-zäöü-]*bikini\b/i, kind: "swimsuit" },
+  { pattern: /[a-zäöü-]*(?:pulli|rolli|hoodie|longsleeve)\b/i, kind: (t) => (/longsleeve/i.test(t) ? "tshirt" : "pullover") },
+  { pattern: /[a-zäöü-]*lauftights?\b/i, kind: "trousers" },
+  { pattern: /[a-zäöü-]*laufshorts?\b/i, kind: "shorts" },
   { pattern: /[a-zäöü-]*trikots?\b/i, kind: "tshirt" },
   { pattern: /\b(?:sport-?)?bhs?\b/i, kind: "sport_bra" },
   { pattern: /[a-zäöü-]*(?:regen|hardshell)jacken?\b/i, kind: "rain_jacket" },
@@ -180,7 +274,7 @@ const DE_RULES: NerRule[] = [
   { pattern: /[a-zäöü-]*jacken?\b/i, kind: "outdoor_jacket" },
   { pattern: /[a-zäöü-]*(?:pullover|sweatshirts?|sweater|hoody)\b/i, kind: "pullover" },
   { pattern: /[a-zäöü-]*funktions-?shirts?\b/i, kind: "functional_shirt" },
-  { pattern: /[a-zäöü-]*(?:polo|trainings|lauf|sleeve|langarm|kurzarm|t-?)-?shirts?\b/i, kind: "tshirt" },
+  { pattern: /[a-zäöü-]*(?:polo|trainings|lauf|sleeve|langarm|kurzarm|kletter|zip|t-?)-?shirts?\b/i, kind: "tshirt" },
   { pattern: /[a-zäöü-]*(?:stutzen(?:strumpf)?|socken?|strümpfe)\b/i, kind: "sport_socks" },
   { pattern: /[a-zäöü-]*(?:trainings|jogging|sweat|polyester)hosen?\b/i, kind: "trousers" },
   { pattern: /[a-zäöü-]*(?:badehosen?|badeshorts?)\b/i, kind: "swim_trunks" },
@@ -199,13 +293,14 @@ const DE_RULES: NerRule[] = [
 
 /** The rule whose noun ends first; on a tie the order above decides ("Regenjacke" before "Jacke"). */
 function germanKind(title: string): GalaxusProductKind | null {
-  if (/strumpfhose/i.test(title)) return null; // tights: "Stocking size", no leaf here
+  if (/strumpfhose/i.test(title)) return "hosiery";
   let best: { end: number; rule: NerRule } | null = null;
   for (const rule of DE_RULES) {
     const m = rule.pattern.exec(title);
     if (m && (!best || m.index + m[0].length < best.end)) best = { end: m.index + m[0].length, rule };
   }
-  return best ? (best.rule.kind as GalaxusProductKind) : null;
+  if (!best) return null;
+  return typeof best.rule.kind === "function" ? best.rule.kind(title) : best.rule.kind;
 }
 
 /** "… socks 3 pairs", "… boxers 3units", "… T-shirt (2 pack)": pack-size suffix after the noun. */
@@ -241,6 +336,8 @@ export function classifyNerGalaxusKind(input: { title?: string | null; brand?: s
   const title = String(input.title ?? "").replace(/\s+/g, " ").trim();
   if (!title) return null;
   const brand = String(input.brand ?? "").replace(/\s+/g, " ").trim();
+  // Jibbitz clip into Crocs: charms and pins that are not jewellery, with no Galaxus type of their own.
+  if (/^jibbitz$/i.test(brand)) return NOT_FASHION;
   const brandFirst = brand.length > 1 && title.toLowerCase().startsWith(`${brand.toLowerCase()} `);
   if (!brandFirst) {
     const lead = leadingNoun(title);
@@ -250,4 +347,113 @@ export function classifyNerGalaxusKind(input: { title?: string | null; brand?: s
   // "Polo ralph lauren … trainers": the brand itself is not the product noun, read the rest first.
   const body = title.slice(brand.length).trim();
   return tailKind(body) ?? leadingNoun(body)?.kind ?? leadingNoun(title)?.kind ?? germanKind(body);
+}
+
+/** Hand sizes ("7", "8.5") from glove makers read as US shoe sizes. */
+const GLOVE_BRANDS = new Set(["reusch", "roeckl", "roeckl sports", "ziener", "kinetixx", "level", "zanier", "hestra", "snowlife", "gordini"]);
+
+/** Their "39-42" is a pair of socks. */
+const SOCK_BRANDS = new Set([
+  "falke", "burlington", "cep", "lenz", "icebreaker", "feetures", "injinji", "uyn", "odlo", "stance", "x-socks", "sigvaris", "lorpen",
+  "bauerfeind", "darn tough", "smartwool", "devold", "devold of norway", "happy socks", "wrightsock", "sidas", "compressport", "ortovox",
+]);
+
+/**
+ * Makers with no pair of shoes among our 1.54 M NER articles (file of 29.12.2026): "MAUL Sport Rennsteig XT" in 48 or
+ * "Maier Sports Pleso" in 52 are clothes, not a shoe size.
+ */
+const CLOTHES_ONLY_BRANDS = new Set([
+  "maul sport", "schöffel", "maier sports", "athlecia", "pinewood", "löffler", "chillaz", "nikkie", "sportalm", "maloja", "odlo", "du/er",
+  "edwin", "levi's", "obey", "nn.07", "rafiki", "holebrook", "devold", "devold of norway", "endurance", "icebreaker", "jeanne baret",
+  "ein schöner fleck erde", "bogner fire + ice", "mini a ture", "protective", "patagonia", "kalas", "santini", "rukka", "carhartt wip",
+  "fjällräven", "bergans", "erima", "ziener", "sunflair", "goldbergh", "super.natural", "engelbert strauss", "falke", "craghoppers",
+]);
+
+const CAP_BRANDS = new Set(["new era", "47", "'47", "47 brand", "'47 brand", "mitchell & ness", "goorin bros", "goorin bros."]);
+
+/** Accessories in one size whose title goes on after the noun: "Palm Angels Logo Knit Scarf Black/ Off White". */
+const ONE_SIZE_NOUNS: Array<[RegExp, GalaxusProductKind]> = [
+  [/\b(?:pannier|closure|holder|cover|protector|bottle|bouteille|natation)\b/i, NOT_FASHION],
+  [/\bbalaclavas?\b/i, "ski_mask"],
+  [/\b(?:hip|waist|bum) ?packs?\b/i, "waist_bag"],
+  [/\b(?:gym ?sacks?|slings?|shoppers?|totes?|crossbody)\b/i, "bag"],
+  [/\b(?:truckers?|strapbacks?|snapbacks?|\d panel|caps?)\b/i, "cap"],
+  [/\bbeanies?\b/i, "beanie"],
+  [/\b(?:scar(?:f|ves)|bandanas?)\b/i, "scarf"],
+  [/\b(?<!running |hydration |chest |race )belts?\b(?! (?:tape|pouch))/i, "belt"],
+];
+
+const ONE_SIZE_RE = /^(?:O\/?S|ONE ?SIZE|UN|ONE|UNI(?:QUE|SIZE)?|T\.?U\.?|KS|1 ?SZ)$/i;
+const LENS_SIZE_RE = /(?:\/CAT ?\d|^CAT ?\d|POLARI[SZ]ED|MIRROR)/i;
+const OPTICAL_SIZE_RE = /^(?:\d{2,3}\/\d{2}MM|[+-]\d(?:[.,]\d+)?)$/i;
+const LITRES_RE = /^\d{1,3}(?:[.,]\d)?L$/i;
+const WAIST_ONLY_RE = /^W\d{2}$/i;
+const WAIST_LENGTH_RE = /^(?:W?(\d{2})W?[ /x]?L?(\d{2})L?|(\d) (\d)\/(\d{2}))$/i;
+const GARMENT_ONLY_SIZE_RE =
+  /^(?:(?:\d?X{0,4}[SL]|M)(?:[-/](?:\d?X{0,4}[SL]|M))?(?:REGULAR|LONG|SHORT|TALL|\+)?(?: ?\([^)]*\))?|\d{2,3}\/(?:\d?X{0,4}[SL]|M)|(?:\d?X{0,4}[SL]|M)\/\d{2}(?:\(.*\))?|\d{2}-\d{2}CM(?:\(.*\))?|\d{2}(?:REGULAR|LONG|SHORT)|(?:GIRLS|BOYS|ENFANTS?|KIDS?|Y)(?:\d?X{0,4}[SL]|M)|(?:\d?X{0,4}[SL]|M)\/\d{2}-\d{2}|(?:\d{2,3}\/)?\d{1,2}(?:-\d{1,2})?(?:YRS?|YEARS|ANS|JAHRE)|SMALL|MEDIUM|LARGE|\d{1,2}-\d{1,2}Y|\d{2,3}(?:\/\d{2,3})?CL|[CDL]\d{2,3}|\d{2,3}[A-H])$/i;
+const NUMBER_SIZE_RE =
+  /^(?:(?:EU|FR|UK|US|K)\s?)?(\d{1,2}(?:[.,]\d+)?)(?:\s?(?:[12]\/[23]|[⅓⅔½]))?\s?(?:FR|K|C|Y|M|W|D|B|N|X?W|[24]?E{1,4}|WIDE(?:FIT)?|MEDIUM|NARROW|REGULAR)?$/i;
+const NUMBER_RANGE_RE = /^(?:[XSML]{1,3}\/)?\D{0,3}(\d{2})(?:[.,]\d|\d?\/\d)?[-/](\d{2})(?:[.,]\d|\d?\/\d)?\D{0,3}$/;
+
+/** True when nobody can wear it on a foot: one size, litres, lens colours, frame widths. */
+export function isNerSizeNeverAShoe(sizeRaw?: string | null): boolean {
+  const size = String(sizeRaw ?? "").replace(/\s+/g, " ").trim();
+  return ONE_SIZE_RE.test(size) || LITRES_RE.test(size) || LENS_SIZE_RE.test(size) || OPTICAL_SIZE_RE.test(size);
+}
+
+/**
+ * What a NER article is when neither its title nor our keywords say it. It used to be "sneakers" for all of them: on
+ * 29.12.2026 some 21,000 one-size articles (water bottles, bike racks, wallets, jewellery) left as shoes.
+ * Only a size worn on a foot makes a shoe; "unknown" is not sent.
+ */
+export function nerKindFromSize(input: { title?: string | null; brand?: string | null; sizeRaw?: string | null }): GalaxusProductKind {
+  const size = String(input.sizeRaw ?? "").replace(/\s+/g, " ").trim();
+  if (!size) return "sneakers"; // the caller does not know the size
+  const brand = String(input.brand ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  const title = String(input.title ?? "");
+
+  if (LITRES_RE.test(size)) return "backpack";
+  if (LENS_SIZE_RE.test(size)) return "sunglasses";
+  if (ONE_SIZE_RE.test(size)) {
+    if (/\b(prizm|photochromic|polari[sz]ed)\b/i.test(title) || brand === "bliz" || brand === "vuarnet") return "sunglasses";
+    if (CAP_BRANDS.has(brand)) return "cap";
+    if (/\bponcho\b/i.test(brand)) return "rain_jacket";
+    const named = ONE_SIZE_NOUNS.find(([re]) => re.test(title));
+    if (named) return named[1];
+    if (brand === "oakley") return "sunglasses";
+    if (brand === "osprey" || /\bdaypack\b/i.test(title)) return "backpack";
+    // "Basil Portland (25 l)": only bags pass the clothing filter with a volume in the title.
+    if (/\b\d{1,3}(?:[.,]\d)? ?l\b/i.test(title)) return "bag";
+  }
+  if (isNerSizeNeverAShoe(size)) return "unknown";
+  if (/\b\d{1,3} ?den\b/i.test(title)) return "hosiery";
+  // "S/M(30-38,5)", "L/XL(39-47)": letters followed by a shoe range are socks.
+  const lettersWithRange = /^[\dXSML/-]+\((\d{2})(?:[.,]\d)?-(\d{2})(?:[.,]\d)?\)$/i.exec(size);
+  if (lettersWithRange && Number(lettersWithRange[1]) < 46 && Number(lettersWithRange[2]) <= 52 && /\b(sleeves?|socks?|stutzen|crew|quarter|no[- ]show)\b/i.test(title)) {
+    return "sport_socks";
+  }
+
+  const range = NUMBER_RANGE_RE.exec(size);
+  if (range && SOCK_BRANDS.has(brand)) return "sport_socks";
+  const waist = WAIST_LENGTH_RE.exec(size);
+  if (waist) {
+    const w = Number(waist[1] ?? `${waist[3]}${waist[4]}`);
+    const l = Number(waist[2] ?? waist[5]);
+    // "3 7/38" is the shop's broken "37/38": a double shoe size. "3 3/32" is waist 33, length 32.
+    if (w >= 24 && w <= 46 && l >= 26 && l <= 38 && !(l - w === 1 && !CLOTHES_ONLY_BRANDS.has(brand))) return "trousers";
+  }
+  if (WAIST_ONLY_RE.test(size)) return "trousers";
+  if (GARMENT_ONLY_SIZE_RE.test(size)) return brand === "osprey" ? "backpack" : "apparel";
+
+  const number = NUMBER_SIZE_RE.exec(size);
+  if (number) {
+    const n = Number(number[1]!.replace(",", "."));
+    if (GLOVE_BRANDS.has(brand) && n <= 13) return "gloves";
+    if (n >= 52 || CLOTHES_ONLY_BRANDS.has(brand)) return "apparel";
+    return "sneakers";
+  }
+  if (range && Number(range[1]) >= 16 && Number(range[2]) <= 50) return CLOTHES_ONLY_BRANDS.has(brand) ? "sport_socks" : "sneakers";
+  if (/^\d{2,3}(?:[-/]\d{2,3})?(?: ?CM)?$/i.test(size)) return "apparel";
+  // "3 7/38", "3 8⅔"…: digits a shoe shop wrote its own way.
+  return /^\d/.test(size) && !CLOTHES_ONLY_BRANDS.has(brand) && /^[\d\s.,/⅓⅔½-]+$/.test(size) ? "sneakers" : "unknown";
 }

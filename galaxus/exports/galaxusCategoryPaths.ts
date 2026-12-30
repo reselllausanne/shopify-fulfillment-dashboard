@@ -3,6 +3,20 @@
  * Paths sourced from Producttypes.xlsx (Partner Portal export).
  */
 export type GalaxusProductKind =
+  | "ballerinas"
+  | "espadrilles"
+  | "pumps"
+  | "insoles"
+  | "laces"
+  | "shoe_care"
+  | "arm_warmers"
+  | "umbrella"
+  | "cufflinks"
+  | "pendant"
+  | "suitcase"
+  | "pack_sack"
+  | "watch_strap"
+  | "wristband"
   | "sneakers"
   | "slippers"
   | "boots"
@@ -541,6 +555,21 @@ export const GALAXUS_CATEGORY_PATHS: Record<GalaxusProductKind, string> = {
   bracelet: "Mode > Alles in Mode > Uhren + Schmuck > Schmuck > Armschmuck",
   ring: "Mode > Alles in Mode > Uhren + Schmuck > Schmuck > Ring",
   pin: "Mode > Damen > Uhren + Schmuck > Schmuck > Anstecknadel",
+  // Names and ids from Producttypes.xlsx: 3287, 3086, 2031, 3143, 1875, 1548, 989, 1024, 3061, 3277, 1315, 3214, 395, 3945.
+  ballerinas: "Mode > Alles in Mode > Schuhe > Ballerinas",
+  espadrilles: "Mode > Alles in Mode > Schuhe > Espadrilles",
+  pumps: "Mode > Damen > Schuhe > Pumps",
+  insoles: "Mode > Alles in Mode > Schuhe > Zubehör Schuhe > Sohlen",
+  laces: "Mode > Alles in Mode > Schuhe > Zubehör Schuhe > Schnürsenkel",
+  shoe_care: "Mode > Alles in Mode > Schuhe > Zubehör Schuhe > Schuhpflege",
+  arm_warmers: "Sport > Bike > Velobekleidung > Armlinge + Beinlinge",
+  umbrella: "Mode > Damen > Accessoires > Regenschirm",
+  cufflinks: "Mode > Herren > Uhren + Schmuck > Schmuck > Manschettenknöpfe",
+  pendant: "Mode > Alles in Mode > Uhren + Schmuck > Schmuck > Kettenanhänger",
+  suitcase: "Mode > Taschen + Gepäck > Koffer",
+  pack_sack: "Mode > Taschen + Gepäck > Packsack",
+  watch_strap: "Mode > Damen > Uhren + Schmuck > Uhrenzubehör > Armbanduhr Zubehör",
+  wristband: "Sport > Fitness > Fitnessbekleidung > Schweissband",
   drinking_glass: "Wohnen > Küche + Essen > Geschirr > Gläser",
   mug: "Wohnen > Küche + Essen > Geschirr > Tassen + Becher",
   plate: "Wohnen > Küche + Essen > Geschirr > Teller",

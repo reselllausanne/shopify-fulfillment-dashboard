@@ -48,6 +48,8 @@ function resolveExportKind(input: ExportClassificationInput): GalaxusProductKind
     sizeRaw: input.sizeRaw ?? null,
   });
   if (structuredKind !== "unknown") return structuredKind;
+  // NER: the size already had its say. Asking again without it would answer "sneakers" for a water bottle.
+  if (String(input.supplierKey ?? "").toLowerCase() === "ner") return "unknown";
 
   // 2. Supplier title regex.
   const supplierTitle = sanitizeText(input.supplierTitle);
@@ -377,7 +379,12 @@ function cleanGarmentSize(value: string): string {
   if (waist) return `${waist[1]}${waist[2]}`;
   const letter = /^(\d?X{0,4}[SL]|M)\(\d{2}[-/]\d{2}\)$/i.exec(value)?.[1] ?? value;
   const many = /^(X{3,5})([SL])$/i.exec(letter);
-  return many ? `${many[1].length}X${many[2].toUpperCase()}` : letter;
+  return many ? `${many[1].length}X${many[2].toUpperCase()}` : xxsFor2xs(letter);
+}
+
+/** Report of 30.12.2026: "2XS" is refused (trousers 0 of 707 accepted, bikinis 0 of 151, gloves 4 of 49), "XXS" passes. */
+function xxsFor2xs(value: string): string {
+  return /^2XS$/i.test(value) ? "XXS" : value;
 }
 
 const GARMENT_SIZE_KEYS = new Set([GALAXUS_CLOTHING_SIZE_KEY, "Trouser size", "Swimming trunks size", "Bikini size", "Suit size", "Workwear size"]);
@@ -429,6 +436,6 @@ export function buildGalaxusSizeSpecRow(input: {
   return {
     ProviderKey: providerKey,
     SpecificationKey: key,
-    SpecificationValue: GARMENT_SIZE_KEYS.has(key) ? cleanGarmentSize(value) : value,
+    SpecificationValue: GARMENT_SIZE_KEYS.has(key) ? cleanGarmentSize(value) : key === "Glove size" ? xxsFor2xs(value) : value,
   };
 }

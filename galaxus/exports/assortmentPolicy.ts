@@ -180,6 +180,8 @@ const FASHION_EXTRA_LEAVES = new Set([
   "Sport-BH",
   "Velohosen",
   "Sturmhaube + Halsschlauch",
+  "Armlinge + Beinlinge",
+  "Schweissband",
   "Rucksack",
   "Tasche",
   "Bauchtasche",
@@ -217,7 +219,7 @@ const CATEGORY_BLOCK_EXEMPT_PROVIDER_KEYS = galaxusCategoryBlockExemptProviderKe
 const HOBBY_TOY_EXEMPT_PROVIDER_KEYS = galaxusHobbyToyExemptProviderKeys();
 /** Absolute 300 CHF price-cap holes — same ledger. */
 const PRICE_CAP_EXEMPT_PROVIDER_KEYS = galaxusPriceCapExemptProviderKeys();
-const FASHION_UNKNOWN_KIND_SUPPLIERS = new Set(["stx", "ner", "gld", "whs"]);
+const FASHION_UNKNOWN_KIND_SUPPLIERS = new Set(["stx", "gld", "whs"]);
 const APPAREL_SIZE_RE = /^(?:[2-5]?X{0,3}[SL]|XS|M|\d{2,3}(?:\/\d{2,3})?\s*cm)$/i;
 const APPAREL_TEXT_RE =
   /\b(t-?shirts?|tees?|shirts?|hoodies?|sweat\w*|pullover|crewneck|beanies?|m[uü]tze|caps?|hats?|slides?|jackets?|jacke|hosen?|cordhose|pants|shorts|jeans|socks?|socken|leggings?|tights|dress|kleid|body|strampler)\b/i;
@@ -663,7 +665,8 @@ export function isGalaxusFashionKept(
   if (FASHION_EXEMPT_KINDS.has(kind)) return true;
   if (FASHION_EXEMPT_PROVIDER_KEYS.has(String(input.providerKey ?? "").trim().toUpperCase())) return true;
   // Companys and Tally Weijl name their category themselves: without one, « unknown » would go out as sneakers.
-  if (kind === "unknown" && (supplierKey === "cpy" || supplierKey === "tly")) return false;
+  // Same for NER since 30.12.2026: "unknown" there is a helmet, a wallet, a water bottle (nerGalaxusCategories.ts).
+  if (kind === "unknown" && (supplierKey === "cpy" || supplierKey === "tly" || supplierKey === "ner")) return false;
   if (hasFashionEvidence(input)) return true;
   // Unclassified falls back to the Sneakers path — only trustworthy for sneaker suppliers.
   if (kind === "unknown") return FASHION_UNKNOWN_KIND_SUPPLIERS.has(supplierKey);

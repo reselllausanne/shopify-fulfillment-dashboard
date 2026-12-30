@@ -13,7 +13,7 @@ import { classifySnowleaderCategoryLabel } from "@/app/lib/snowleaderGalaxusCate
 import { classifyReicheltGalaxusKind } from "@/app/lib/reicheltGalaxusCategories";
 import { classifyNewsoleGalaxusKind } from "@/app/lib/newsoleGalaxusCategories";
 import { classifyXntGalaxusKind } from "@/app/lib/xntGalaxusCategories";
-import { classifyNerGalaxusKind } from "@/app/lib/nerGalaxusCategories";
+import { classifyNerGalaxusKind, isNerSizeNeverAShoe, nerKindFromSize } from "@/app/lib/nerGalaxusCategories";
 import { buildLightingDescriptionBits } from "@/galaxus/exports/lightingSpecs";
 
 export type { GalaxusProductKind };
@@ -280,6 +280,12 @@ function classifyFromSizeRaw(sizeRaw?: string | null): GalaxusProductKind | null
 const NER_GARMENT_SIZE_RE =
   /^(?:\d{1,2}(?:-\d{1,2})?(?:YEARS?|MONTHS?)(?:-\d{1,2}(?:YEARS?|MONTHS?))?|\d{2,3}(?:-\d{2,3})?CM|1[0-8]\d(?:[-/]1[0-8]\d)?|(?:\d?X{0,4}[SL]|M)(?:\(.+\))?)$/i;
 
+/** A garment size without a noun: clothes, except the packs Osprey sells in S/M and tights in "20 DEN". */
+function nerGarmentKind(input: ClassificationInput): GalaxusProductKind {
+  const kind = nerKindFromSize(input);
+  return kind === "backpack" || kind === "hosiery" ? kind : "apparel";
+}
+
 /** UGG seasonal footwear — STX/NER via StockX, not generic sneakers path. */
 function classifyUggFootwearKind(title?: string | null): GalaxusProductKind {
   const text = sanitizeText(title).toLowerCase();
@@ -293,6 +299,9 @@ function classifyUggFootwearKind(title?: string | null): GalaxusProductKind {
 const FOOTWEAR_KINDS = new Set<GalaxusProductKind>([
   "sneakers",
   "football_boots",
+  "ballerinas",
+  "espadrilles",
+  "pumps",
   "slippers",
   "boots",
   "halbschuhe",
@@ -309,6 +318,7 @@ const FOOTWEAR_KINDS = new Set<GalaxusProductKind>([
 
 const CLOTHING_SIZE_KINDS = new Set<GalaxusProductKind>([
   "apparel",
+  "arm_warmers",
   "light_jacket",
   "shorts",
   "trousers",
@@ -461,6 +471,23 @@ export function warehouseKindFromType(supplierProductType: string | null | undef
 }
 
 export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusProductKind {
+  const kind = classifyKind(input);
+  // "Brn Cargo basket" in one size: whatever word matched, it is not worn on a foot.
+  if (String(input.supplierKey ?? "").toLowerCase() !== "ner") return kind;
+  if (FOOTWEAR_KINDS.has(kind) && isNerSizeNeverAShoe(input.sizeRaw)) return "unknown";
+  // "New Balance U2010 753 Grey Day Pack" in 44.5 is a shoe with a colour name.
+  if (NEVER_IN_SHOE_SIZES.has(kind) && /^(?:1[6-9]|[2-4]\d)[.,]5$|^(?:3[5-9]|4[0-8])$/.test(String(input.sizeRaw ?? "").trim())) {
+    return /\bslides?\b/i.test(String(input.title ?? "")) ? "sandals" : "sneakers";
+  }
+  return kind;
+}
+
+const NEVER_IN_SHOE_SIZES = new Set<GalaxusProductKind>([
+  "backpack", "bag", "waist_bag", "duffel", "handbag", "suitcase", "pack_sack", "scarf", "tie", "umbrella", "necklace", "pendant",
+  "earrings", "bracelet", "cufflinks", "shoe_care", "watch_strap", "unknown", "watch", "pool_robot",
+]);
+
+function classifyKind(input: ClassificationInput): GalaxusProductKind {
   const supplierKey = String(input.supplierKey ?? "").toLowerCase();
   const brand = sanitizeText(input.brand ?? "").toLowerCase();
 
@@ -537,6 +564,7 @@ export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusP
 
   const text = combinedText(input);
   if (!text) {
+    if (supplierKey === "ner") return nerKindFromSize(input);
     return classifyFromSizeRaw(input.sizeRaw) ?? defaultGalaxusProductKind(supplierKey);
   }
 
@@ -581,8 +609,18 @@ export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusP
   if (APPAREL_RE.test(text)) return "apparel";
 
   // No noun known ("… set", "… suit"): a garment size is enough to keep it out of the sneakers default.
-  if (supplierKey === "ner" && NER_GARMENT_SIZE_RE.test(String(input.sizeRaw ?? "").trim())) return "apparel";
+  if (supplierKey === "ner") {
+    return NER_GARMENT_SIZE_RE.test(String(input.sizeRaw ?? "").trim()) ? nerGarmentKind(input) : nerKindFromSize(input);
+  }
   return classifyFromSizeRaw(input.sizeRaw) ?? defaultGalaxusProductKind(supplierKey);
+}
+
+/**
+ * A NER article we recognise as not fashion (helmet, wallet, water bottle): it has no category of ours, and the path of
+ * "unknown" is Sneakers. Offers already leave it out; the product file must not carry it as a shoe either.
+ */
+export function isNerNotFashion(input: ClassificationInput): boolean {
+  return String(input.supplierKey ?? "").toLowerCase() === "ner" && classifyGalaxusProductKind(input) === "unknown";
 }
 
 export function isFootwearKind(kind: GalaxusProductKind): boolean {

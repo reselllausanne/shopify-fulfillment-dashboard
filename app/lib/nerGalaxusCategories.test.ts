@@ -231,3 +231,61 @@ describe("classifyNerGalaxusKind — English titles end with the product noun", 
     }
   });
 });
+
+describe("NER articles that are not shoes (sent as Sneakers until 30.12.2026)", () => {
+  const kind = (title: string, brand: string, sizeRaw: string) => classifyGalaxusProductKind({ title, brand, sizeRaw, supplierKey: "ner" });
+
+  it.each([
+    ["Brn Cargo basket", "Brn", "OS"],
+    ["Carrera 1137 55-19-145 mm glasses frame", "Carrera", "OS"],
+    ["Victoria beckham VB21245515756 woman glasses", "Victoria beckham", "140/55MM"],
+    ["Polaroid eyewear 0028/R/BB 51-18-140 mm Reading Glasses", "Polaroid eyewear", "+2.50"],
+    ["Tommy hilfiger AM0AM14791 wallet", "Tommy hilfiger", "OS"],
+    ["Bidon Elite Jet 950 ml Noir/Gris", "Elite", "OS"],
+    ["Casque Route Smith Network Mips Noir", "Smith", "M"],
+    ["Typhoon Storm 3 Neoprene booties", "Typhoon", "44-45"],
+    ["Oakley Line Miner M Prizm replacement lenses", "Oakley", "PRIZMGARNET/CAT2"],
+    ["Jibbitz Pet Turtle charm", "Jibbitz", "OS"],
+  ])("%s is not sent", (title, brand, size) => expect(kind(title, brand, size)).toBe("unknown"));
+
+  it.each([
+    ["Radiant RY000011 bracelet", "Radiant", "OS", "bracelet"],
+    ["Folli follie 3R16S040Rs-54 ring", "Folli follie", "54", "ring"],
+    ["MAUL Sport Rennsteig XT", "MAUL Sport", "48", "apparel"],
+    ["Falke Sensitive Berlin", "Falke", "39-42", "sport_socks"],
+    ["Falke Shelina 12 DEN", "Falke", "39-42", "hosiery"],
+    ["Levi's - Stay Loose Denim - 32/32", "Levi's", "3 2/32", "trousers"],
+    ["Carhartt Steel Rugged Flex Ripstop Cargo", "Carhartt", "W34", "trousers"],
+    ["Carhartt Marquette Full-Zip", "Carhartt", "SREGULAR", "pullover"],
+    ["Reusch Hope R-tex XT", "Reusch", "8.5", "gloves"],
+    ["Basil Portland (25 l)", "Basil", "OS", "bag"],
+    ["Nike Swoosh Wristband", "Nike", "OS", "wristband"],
+    ["Palm Angels Logo Knit Scarf Black/ Off White", "Palm Angels", "OS", "scarf"],
+    ["Endura FS260 leg warmers", "Endura", "S-M", "arm_warmers"],
+    ["Bracelet de Montre Suunto Dive 1 Silicone 22 mm Wildberry - Rose", "Suunto", "OS", "watch_strap"],
+    ["Osprey Kestrel 38 Atlas Blue", "Osprey", "S-M", "backpack"],
+  ] as const)("%s → %s", (title, brand, size, expected) => expect(kind(title, brand, size)).toBe(expected));
+
+  it.each([
+    ["Air Jordan 1 Low SE", "Jordan", "42", "sneakers"],
+    ["Karhu Albatross 82 Black/Black", "Karhu", "38", "sneakers"],
+    ["Columbia Woodburn III Mid Omni-Heat", "Columbia", "8.5", "sneakers"],
+    ["Puma Rapid Fgag Jr", "Puma", "13K", "sneakers"],
+    ["Danner Mountain 600 ID GTX", "Danner", "10MEDIUM", "sneakers"],
+    ["Hoka Y Speedgoat 7 Big Kids Fuchsia/ Fuchsia", "HOKA", "38Y", "sneakers"],
+    ["Crocs Trailbreak 2 Tech Bone", "Crocs", "43-44", "sneakers"],
+    ["Vans Classic Slip-On Pop Sage", "Vans", "38", "sneakers"],
+    ["SKX Aero Pulse Slip-In Neutralschuh Damen - dunkelblau, türkis", "Skechers", "39", "running_shoes"],
+    ["New Balance U2010 753 Grey Day Pack", "New Balance", "44.5", "sneakers"],
+    ["Birkenstock Arizona Soft Footbed", "Birkenstock", "38", "sneakers"],
+    ["Hummel Essential Pool Slide", "Hummel", "42", "sandals"],
+    ["Geox Spherica Ec16 loafers", "Geox", "43", "halbschuhe"],
+    ["PUMA Herren Fußballschuhe Ultra 6", "PUMA", "42.5", "football_boots"],
+  ] as const)("%s stays a shoe", (title, brand, size, expected) => expect(kind(title, brand, size)).toBe(expected));
+
+  it("keeps football boots on sale: the parent category « Fussball » means balls only for balls", () => {
+    const row = { title: "PUMA Herren Fußballschuhe Ultra 6", brand: "PUMA", sizeRaw: "42.5", supplierKey: "ner", providerKey: "NER_1" };
+    expect(galaxusAssortmentBlockReason(row)).toBeNull();
+    expect(galaxusAssortmentBlockReason({ ...row, title: "Tommy hilfiger AM0AM14791 wallet", sizeRaw: "OS" })).not.toBeNull();
+  });
+});
