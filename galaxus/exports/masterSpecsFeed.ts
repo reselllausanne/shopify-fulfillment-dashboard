@@ -29,6 +29,7 @@ import {
   resolveGalaxusProductCategoryPath,
 } from "@/galaxus/exports/productClassification";
 import { buildGalaxusSizeSpecRow, GALAXUS_CLOTHING_SIZE_KEY, isOwnGarmentSizeKey } from "@/galaxus/exports/sizeSpecifications";
+import { feedSizeOf } from "@/galaxus/exports/nerShoeSize";
 import { buildLightingSpecRows } from "@/galaxus/exports/lightingSpecs";
 import { extractKickdbClassificationSignals } from "@/galaxus/kickdb/classificationSignals";
 import { parseSupplierKeyFromVariantId } from "@/galaxus/exports/supplierKey";
@@ -293,6 +294,7 @@ export function buildMasterRowsFromCandidates(
     );
     if (!supplierBrand) continue;
     const resolvedGtin = String(candidate.gtin ?? mapping.gtin ?? supplierVariant?.gtin ?? "").trim();
+    const sizeRaw = feedSizeOf({ sizeRaw: supplierVariant?.sizeRaw, supplierVariantId, brand: supplierBrand, title: fallbackTitle }).size;
     const payload =
       product?.name || product?.brand || product?.description
         ? ({
@@ -312,7 +314,7 @@ export function buildMasterRowsFromCandidates(
       fallbackTitle,
       supplierBrand || payload?.brand || product?.brand || null,
       rawKickdbJson,
-      supplierVariant?.sizeRaw ?? null,
+      sizeRaw,
       supplierKey,
       supplierProductType
     );
@@ -321,7 +323,7 @@ export function buildMasterRowsFromCandidates(
       isNerWithoutCategory({
         title: fallbackTitle,
         brand: supplierBrand || payload?.brand || product?.brand || null,
-        sizeRaw: supplierVariant?.sizeRaw ?? null,
+        sizeRaw,
         supplierKey,
         productType: signals.productType ?? null,
         breadcrumbAliases: signals.breadcrumbAliases,
@@ -342,7 +344,7 @@ export function buildMasterRowsFromCandidates(
           ? signals.breadcrumbValues
           : payload?.breadcrumbs?.map((item) => item.value ?? "").filter(Boolean) ?? null,
       breadcrumbAliases: signals.breadcrumbAliases.length > 0 ? signals.breadcrumbAliases : null,
-      sizeRaw: supplierVariant?.sizeRaw ?? null,
+      sizeRaw,
       supplierKey,
       supplierProductType,
     });
@@ -394,11 +396,17 @@ export function buildSpecsRowsFromCandidates(exportCandidates: FeedExportCandida
     const traits = product?.traitsJson ?? null;
     const specSignals = extractKickdbClassificationSignals((product as any)?.rawJson ?? null);
     const specSupplierKey = parseSupplierKeyFromVariantId(String(variant?.supplierVariantId ?? ""));
+    const size = feedSizeOf({
+      sizeRaw: variant?.sizeRaw,
+      supplierVariantId: variant?.supplierVariantId,
+      brand: variant?.supplierBrand ?? product?.brand ?? null,
+      title: variant?.supplierProductName ?? product?.name ?? null,
+    });
     if (
       isNerWithoutCategory({
         title: variant?.supplierProductName ?? product?.name ?? null,
         brand: variant?.supplierBrand ?? product?.brand ?? null,
-        sizeRaw: variant?.sizeRaw ?? null,
+        sizeRaw: size.size,
         supplierKey: specSupplierKey,
         productType: specSignals.productType,
         breadcrumbAliases: specSignals.breadcrumbAliases,
@@ -408,8 +416,9 @@ export function buildSpecsRowsFromCandidates(exportCandidates: FeedExportCandida
     }
     const sizeSpecRow = buildGalaxusSizeSpecRow({
       providerKey,
-      sizeRaw: variant?.sizeRaw ?? null,
-      sizeNormalized: variant?.sizeNormalized ?? null,
+      sizeRaw: size.size,
+      // "8.5" again, which would be read as a US size
+      sizeNormalized: size.converted || size.unproven ? null : (variant?.sizeNormalized ?? null),
       supplierTitle: variant?.supplierProductName ?? null,
       supplierSku: variant?.supplierSku ?? null,
       kickdbTitle: product?.name ?? null,
