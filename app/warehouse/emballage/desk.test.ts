@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ShippingPair, ShippingRow } from "@/lib/warehouse/shipping";
-import { boxPieceFor, isGtinCode, rowForTarget, sameId, sameTracking, siblingAdvice, siblingForCode, siblingsOf, type Sibling } from "./desk";
+import { boxPieceFor, isGtinCode, rowForTarget, sameId, sameTracking, siblingAdvice, siblingForCode, siblingsOf, tickable, tickedAtOnce, type Sibling } from "./desk";
 import { orderParcelKey } from "./pack";
 
 const pair = (unitId: string, extra: Partial<ShippingPair> = {}): ShippingPair => ({ unitId, shortRef: unitId, locationCode: "CH01-A-R01-T01-N01", locationShortCode: "A-01-01", ownerName: null, allocationId: null, imageUrl: null, walkSequence: 1, ...extra });
@@ -98,6 +98,15 @@ describe("a barcode of an article kept in a stock box (2026-12-30, #8369)", () =
 });
 
 describe("the other pairs of the order", () => {
+  it("a piece of a stock box has no label: it may be ticked, never by itself; a labelled shelf pair may not", () => {
+    const key = orderParcelKey(row("1", 0));
+    const stock = (extra: Partial<ShippingPair>, bookState: ShippingRow["bookState"] = null) => siblingsOf(key, [row("2", 0, { step: "PICK", bookState, pair: pair("p", extra) })], NONE)[0];
+    expect([tickable(stock({ caseCode: "BOX-A" })), tickedAtOnce(stock({ caseCode: "BOX-A" }))]).toEqual([true, false]);
+    expect([tickable(stock({ caseCode: "BOX-A" }, "PICKED")), tickable(stock({})), tickable(stock({}, "PICKED"))]).toEqual([true, false, false]);
+    const arrived = siblingsOf(key, [row("3", 0, { step: "ARRIVED" })], NONE)[0];
+    expect([tickable(arrived), tickedAtOnce(arrived)]).toEqual([true, true]);
+  });
+
   const scanned = row("1", 0, { step: "ARRIVED", tracking: "1ZAAA111111111" });
   const shelf = row("2", 0, { step: "PICK", pair: pair("u2", { allocationId: "a2", locationShortCode: "B-02-03" }) });
   const sameBox = row("3", 0, { tracking: "1ZAAA111111111" });

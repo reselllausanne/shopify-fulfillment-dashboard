@@ -7,7 +7,7 @@ import PrintStationWizard from "@/app/scan/PrintStationWizard";
 import { shortRefOf } from "../_lib/format";
 import { Btn, Card, Chip, Modal, Notice, Thumb, cx } from "../_components/ui";
 import { isPicked, locationLabel } from "../prelevement/pick";
-import { siblingAdvice, type Sibling } from "./desk";
+import { siblingAdvice, tickable, tickedAtOnce, type Sibling } from "./desk";
 import { orderRef, orderState, type Explanation } from "./explain";
 import { LABEL_ROLLS, dismissPending, labelPrinterName, loadA4Printer, loadLabelRoll, printDoc, printPending, saveA4Printer, saveLabelRoll, usePendingDocs, type PendingDoc } from "./print";
 import { QZ_TRAY_DOWNLOAD_URL, STATION_TEST_LABEL_PDF_BASE64 } from "@/lib/printStation";
@@ -566,9 +566,6 @@ export type OrderPairsRequest = {
   siblings: Sibling[];
 };
 
-/** A pair of the order the person may tick: in the building and not a shelf pair (those leave on their own label). */
-export const tickable = (s: Sibling): boolean => s.state === "ARRIVED" || s.state === "SAME_PARCEL";
-
 /**
  * An order with several open pairs: one checkbox per pair, each says where it is (here, on its way with its date, not
  * bought). The ticked pairs leave in ONE parcel with one label; « Attendre » keeps the parcel open for the others.
@@ -598,7 +595,8 @@ export function OrderPairsDialog({
   const [code, setCode] = useState("");
   const input = useRef<HTMLInputElement | null>(null);
   const openFor = useRef<string | null>(null);
-  // Opened for an order: every pair already here is ticked. Updated by a scan: the ticks stay, minus the pairs scanned in.
+  // Opened for an order: every pair that came for it is ticked (a piece of a stock box is not: it may still be in its
+  // box). Updated by a scan: the ticks stay, minus the pairs scanned in.
   useEffect(() => {
     if (!request) {
       openFor.current = null;
@@ -607,7 +605,7 @@ export function OrderPairsDialog({
     }
     if (openFor.current !== request.orderLabel) {
       openFor.current = request.orderLabel;
-      setOn(new Set(request.siblings.filter(tickable).map((s) => s.row.key)));
+      setOn(new Set(request.siblings.filter(tickedAtOnce).map((s) => s.row.key)));
     } else setOn((prev) => new Set([...prev].filter((k) => request.siblings.some((s) => s.row.key === k))));
   }, [request]);
   // The scanner types wherever the focus is: a key typed while a checkbox or a button has it goes to the scan field.

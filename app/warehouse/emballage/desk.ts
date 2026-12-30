@@ -119,6 +119,15 @@ export function siblingForCode(code: string, siblings: Sibling[]): { ok: true; s
   return { ok: false, message: "Ce code n'est pas une autre paire de cette commande." };
 }
 
+/** The pair came for this order (arrived, or in the same inbound parcel): ticked as the window opens. */
+export const tickedAtOnce = (s: Sibling): boolean => s.state === "ARRIVED" || s.state === "SAME_PARCEL";
+
+/**
+ * A pair of the order the person may tick: in the building and not a labelled shelf pair (that one leaves on its own
+ * label). A piece of a stock box has no label to scan: it may be ticked, never by itself.
+ */
+export const tickable = (s: Sibling): boolean => tickedAtOnce(s) || ((s.state === "PICKED" || s.state === "SHELF") && isBoxPiece(s.row));
+
 /** What to tell the person when a parcel is not whole: the pairs to take with it, or why it can leave alone. */
 export function siblingAdvice(siblings: Sibling[]): { tone: "ok" | "warn"; text: string } | null {
   if (!siblings.length) return null;
