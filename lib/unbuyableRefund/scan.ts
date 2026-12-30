@@ -240,8 +240,9 @@ export function liveDeps(): PassDeps {
       const { notifyNtfy } = await import("@/lib/notify/ntfy");
       const ship = f.shipChf != null ? ` + port ${Math.round(f.shipChf)}` : "";
       await notifyNtfy({
-        title: `Paire trouvée ailleurs ${c.orderName}`,
-        message: `${pairOf(c)} : ${f.seller} ≈ ${Math.round(f.priceChf)} CHF${ship} (vente ${c.saleChf != null ? Math.round(c.saleChf) : "?"} CHF), livre ${f.where}. À acheter et lier, sinon remboursement bloqué. ${f.url}`,
+        title: `Trouvée dans une autre boutique : ${c.orderName}`,
+        message: `${pairOf(c)}\n${f.seller} : ${Math.round(f.priceChf)} CHF${ship}, vendue ${c.saleChf != null ? Math.round(c.saleChf) : "?"} CHF, livre ${f.where === "CH" ? "en Suisse" : "en France"}.\nToucher pour ouvrir la boutique, puis noter l'achat dans « À acheter ».`,
+        click: f.url,
         priority: "high",
         tags: ["mag"],
         dedupeKey: `elsewhere:${c.unitId}:${f.seller}`,

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GoatCostModel } from "@/lib/stockxBuyer/goatWatch";
 import { draftCostChf, draftProblem, mayWrite, PAYPAL_PATH, paypalGate, readDraft, readPaypalAnswer, type GoatDraft, type PaypalAnswer } from "../buyRules";
 import { buyOnGoat, dueJobs, settleWaiting, type BuyDeps, type GoatJob } from "../buyer";
-import { LINK_MS, listClaims, oneAtATime, pairKeyOf, readClaim, REFUSED_MS, spentToday, STALE_MS, takenByGoat, writeClaim, type Claim } from "../claims";
+import { LINK_MS, listClaims, NOT_CONFIRMED, oneAtATime, pairKeyOf, readClaim, REFUSED_MS, REMIND_MS, spentToday, STALE_MS, takenByGoat, type Claim, writeClaim } from "../claims";
 
 const model: GoatCostModel = { usdChf: 0.8, shipUsd: 50, vat: 0.081, importFeeChf: 20, minSavingChf: 30, minSavingPct: 0.12 };
 const ADDRESS = 103838673;
@@ -176,10 +176,16 @@ describe("one purchase", () => {
     expect(takenByGoat("galaxus:line1:0")).toBe(false);
     expect(d.record).not.toHaveBeenCalled();
   });
+  it("the message names the model code and our size", async () => {
+    const d = deps();
+    await buyOnGoat(job({ style: "FV7960", sizeEu: "42 2/3" }), d, at);
+    expect(d.notify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/ · FV7960 · 42 2\/3 \(US [\d.]+\)\n/) }));
+  });
   it("the page does not open: nothing paid, the pair is free", async () => {
     const d = deps({ checkout: async () => { throw new Error("la taille n'apparaît pas"); } });
     expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "refused" });
     expect(takenByGoat("galaxus:line1:0")).toBe(false);
+    expect(d.notify).not.toHaveBeenCalled();
   });
 });
 
@@ -210,6 +216,16 @@ describe("what became of the link", () => {
     expect(takenByGoat("galaxus:line1:0")).toBe(false);
     expect(d.record).not.toHaveBeenCalled();
     expect(d.notify).not.toHaveBeenCalled();
+  });
+  it("nobody confirmed after 2 h: one reminder with the link; a dead link gives a new one without the 12 h", async () => {
+    const d = await sent();
+    await settleWaiting(d, after(REMIND_MS));
+    await settleWaiting(d, after(REMIND_MS + 600_000));
+    expect(d.notify).toHaveBeenCalledTimes(1);
+    expect(d.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Rappel, expire dans 1 h : 212881326", click: expect.stringContaining("paypal") }));
+    await settleWaiting(d, after(LINK_MS));
+    expect(readClaim("galaxus:line1:0")).toMatchObject({ status: "refused", reason: NOT_CONFIRMED });
+    expect(dueJobs([{ ...job(), orderedAt: NOW }], listClaims(), after(LINK_MS + 60_000))).toHaveLength(1);
   });
   it("cancelled by GOAT: free again, a person is told", async () => {
     const d = await sent({ history: [["789855779", "CANCELLED"]] });

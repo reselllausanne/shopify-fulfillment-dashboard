@@ -45,13 +45,15 @@ dollar of the day × 1.081 + 20 CHF, + 4 % for PayPal's exchange fee (`GOAT_PAYP
 | GOAT's history | What happens |
 | --- | --- |
 | shows the order | written in the order book (GOAT + order number), StockX line held, phone |
-| does not show it, less than 7 h | nothing: the pair stays kept |
-| does not show it after 7 h | the link is dead, the pair is free, a new link after 12 h |
+| does not show it, less than 7 h | nothing: the pair stays kept; after 2 h the phone is reminded once, the link still lives 1 h |
+| does not show it after 7 h | the link is dead, the pair is free, a new link at the next pass |
 | cancelled | the pair is free, phone |
 | cannot be read | nothing changes |
 
-GOAT refuses, or the page does not follow: nothing paid; StockX may have the pair; phone with the page to buy it by hand, once a
-week per pair, never for a pair at a loss; tried again after 12 h.
+GOAT refuses, or the page does not follow: nothing paid; StockX may have the pair; tried again after 12 h. The phone rings only
+when the pair may already be bought; everything else is in the morning list (see `docs/STOCKX-BUYER.md`, « What the phone
+says »). The size bar of GOAT's page loops: each size exists several times, most of them off screen, and `clickSize` takes
+the copy on screen. « Plus aucun vendeur » is read on the page, without a second try.
 
 ## After the purchase, as for StockX
 

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { classifyResult } from "@/lib/stockxBuyer/policy";
 import { pairsHoldingShopify } from "@/lib/stockxBuyer/queueFairness";
 import { failureClass } from "@/lib/stockxBuyer/attemptCap";
-import { reviewPush } from "@/lib/stockxBuyer/slaAlert";
 import { isBrowserClosedError } from "@/lib/stockxAutoCheckout/shopifyBatchBuy";
 
 describe("classifyResult — 15.12 fixes", () => {
@@ -46,10 +45,3 @@ describe("pairsHoldingShopify (A9)", () => {
   });
 });
 
-describe("reviewPush (A10)", () => {
-  it("reason in words", () => {
-    const p = reviewPush({ orderRef: "#8063", title: "Nike Dunk", express: true, reason: "prebuy_dedupe", detail: null });
-    expect(p.title).toBe("En revue #8063 (express)");
-    expect(p.message).toContain("vérifier avant de racheter");
-  });
-});

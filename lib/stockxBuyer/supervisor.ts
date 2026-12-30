@@ -51,12 +51,11 @@ import { raiseCardDeclined, readCardAlert } from "@/lib/stockxBuyer/cardAlert";
 import { isMaxAttemptsReason } from "@/lib/stockxBuyer/attemptCap";
 import { noteStuckLine } from "@/lib/stockxBuyer/stuckAlert";
 import { priceMovedReads, stablePageTotal, trustStablePage } from "@/lib/stockxBuyer/stablePagePrice";
-import { maybeDailyShopifySla, noteShopifySla, reviewPush, slaCause, type SlaLine } from "@/lib/stockxBuyer/slaAlert";
+import { maybeDailyShopifySla, noteShopifySla, slaCause, type SlaLine } from "@/lib/stockxBuyer/slaAlert";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 import { listStockxAccountTokens } from "@/lib/stockxToken";
 import { refreshStockxToken } from "@/lib/stockxSessionRefresh";
 import { recoverShopifyPaidNoNumber } from "@/lib/stockxBuyer/recoverShopifyBuy";
-import { maybeMorningReport } from "@/lib/stockxBuyer/morningReport";
 import { CARD_DECLINED_HALT_REASON } from "@/lib/stockxPaymentDiag";
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
 import { checkGoat, goatAlertText, goatPlan } from "@/lib/stockxBuyer/goatWatch";
@@ -381,7 +380,6 @@ async function handleOutcome(
   base: Pick<JobState, "key" | "source" | "orderRef" | "title"> & { express?: boolean; createdAt?: number; ctx?: VerdictCtx },
   out: JobOutcome
 ): Promise<void> {
-  const prevStatus = rt.states.get(base.key)?.status;
   const next = applyOutcome(rt.states.get(base.key), base, out, Date.now());
   if (base.source === "shopify" && out.kind === "retry" && out.reason === "bot_fail") {
     next.status = "parked";
@@ -429,23 +427,6 @@ async function handleOutcome(
         detail: next.detail ?? null,
       }).catch(() => undefined);
     }
-  }
-  // A line entering review is never retried on its own: say it now, not after the SLA.
-  // paid_no_number has its own push (recoverShopify), max_attempts its own (stuckAlert).
-  if (
-    next.status === "needs_review" &&
-    prevStatus !== "needs_review" &&
-    base.source !== "galaxus" &&
-    !rt.cfg.dryRun &&
-    next.reason !== "paid_no_number" &&
-    !isMaxAttemptsReason(next.reason)
-  ) {
-    await notifyNtfy({
-      ...reviewPush({ orderRef: base.orderRef ?? "?", title: base.title ?? "", express: Boolean(base.express), reason: next.reason, detail: next.detail ?? null }),
-      priority: base.express ? "high" : "default",
-      tags: ["mag"],
-      dedupeKey: `review:${base.key}:${next.reason}`,
-    });
   }
   if (isMaxAttemptsReason(next.reason) && base.source !== "galaxus" && !rt.cfg.dryRun) {
     const cls = String(next.reason).slice("max_attempts:".length);
@@ -967,13 +948,6 @@ async function galaxusPhase(rt: Runtime, beforeMs: number | null = null): Promis
     if (released.length) {
       await saveNightState(night);
       log(`stockx refund release ${released.length}: ${released.slice(0, 8).join(" ")}`);
-      await notifyNtfy({
-        title: "Remboursement StockX",
-        message: released.slice(0, 8).join(" "),
-        priority: "default",
-        tags: ["money_with_wings"],
-        dedupeKey: `refund:${released.slice(0, 6).join(",")}`,
-      });
       for (const key of released) {
         await appendEvent({ t: Date.now(), ev: "release", key: `galaxus:${key}`, by: "stockx_refund" });
         rt.states.delete(`galaxus:${key}`);
@@ -1377,13 +1351,6 @@ async function runRefundAndRebuyWatch(rt: Runtime): Promise<void> {
     if (released.length) {
       await saveNightState(night);
       log(`refund release ${released.length}`);
-      await notifyNtfy({
-        title: "Remboursement StockX",
-        message: released.slice(0, 8).join(" "),
-        priority: "default",
-        tags: ["money_with_wings"],
-        dedupeKey: `refund:${released.slice(0, 6).join(",")}`,
-      });
       for (const key of released) {
         await appendEvent({ t: Date.now(), ev: "release", key: `galaxus:${key}`, by: "stockx_refund" });
         rt.states.delete(`galaxus:${key}`);
@@ -1645,7 +1612,6 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
       if (!cfg.dryRun && Date.now() - lastTokenCheckAt >= 5 * 60_000) {
         lastTokenCheckAt = Date.now();
         await checkStockxTokens();
-        if (!cfg.once) await maybeMorningReport(rt.states.values());
         await healParkedPaidNoNumber(rt);
       }
       let res: CycleResult;

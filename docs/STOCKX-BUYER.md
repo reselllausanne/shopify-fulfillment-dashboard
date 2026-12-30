@@ -159,6 +159,16 @@ Data files next to `buyer.env`: `line-overrides.json` (forced Galaxus lines, the
 warehouse lines get bought: `lineId`, `capChf`, `maxUnits`), `line-caps.json` (cap per Galaxus
 order id), `until-include.txt` (orders allowed past `UNTIL`), `stockx-never-buy.json`.
 
+**What the phone says** (`troubleWatch.ts`, one voice for every pair not bought):
+
+- a pair that a person must handle rings once, the day it happens, with its reason in words and what to do: too expensive
+  (sale, price seen), no seller, by hand, forgotten;
+- **every morning from 08:00, the whole list again**, until each pair is bought, refunded or closed. A message missed or not
+  understood comes back the next day. Orders older than 45 days are only counted. The touch opens « À acheter »;
+- « Trouvée dans une autre boutique » only for the same barcode (`lib/unbuyableRefund/elsewhere.ts`).
+
+The separate alerts (stuck, review, late Express, supplier refund, morning report) are gone: they said the same thing in five ways.
+
 ntfy pushes dedupe per key for 24 h (`lib/notify/ntfy.ts`), never forever.
 
 Proxy env stays as before: `STOCKX_PROXY_PIN=1 STOCKX_BROWSER_PROXY_MODE=on_fail DISPLAY=:99`.

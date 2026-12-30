@@ -12,11 +12,16 @@ export type ClaimStatus =
   | "waiting" // PayPal's link is on the phone: a person may confirm it at any moment
   | "paid"
   | "refused"; // nothing paid; the pair is free again, the GOAT buyer comes back to it after REFUSED_MS
-export type Claim = { key: string; unitId: string; orderRef: string; title: string; at: number; status: ClaimStatus; goatOrder?: string; chf?: number; reason?: string; /** PayPal's page for this order. */ payUrl?: string };
+export type Claim = { key: string; unitId: string; orderRef: string; title: string; at: number; status: ClaimStatus; goatOrder?: string; chf?: number; reason?: string; /** PayPal's page for this order. */ payUrl?: string; /** The phone was reminded of the link. */ reminded?: boolean };
 
 export const REFUSED_MS = 12 * 3_600_000;
 /** PayPal keeps an order 3 h until it is opened, then 3 h until it is confirmed: past this the link is dead. */
 export const LINK_MS = 7 * 3_600_000;
+/** How long a link nobody opened can be used, and when the phone is reminded of it. */
+export const LINK_OPEN_MS = 3 * 3_600_000;
+export const REMIND_MS = 2 * 3_600_000;
+/** A link nobody confirmed: the pair gets a new one at once, it does not wait REFUSED_MS. */
+export const NOT_CONFIRMED = "pas validé sur PayPal à temps";
 /** A page left open by a crash; a purchase takes 1 to 6 minutes. */
 export const STALE_MS = 20 * 60_000;
 

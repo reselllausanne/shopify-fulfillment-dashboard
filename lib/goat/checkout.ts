@@ -12,6 +12,7 @@ export type GoatCheckout = { draft: GoatDraft; /** Clicks once and brings back P
 /** GOAT could not be brought to the payment page: nothing was sent. */
 export class GoatPageProblem extends Error {}
 
+export const GOAT_SOLD_OUT = "plus aucun vendeur sur GOAT à cette taille";
 const ANSWER_MS = 45_000;
 const onGoat = (u: URL) => /(^|\.)goat\.com$/.test(u.hostname);
 type Door = { gate: PaypalGate | null };
@@ -40,6 +41,31 @@ const showSize = (page: Page, sizeUs: string): Promise<void> =>
     if (i >= 0) bar!.swiper!.slideTo(Math.max(0, i - 1), 0);
   }, `buy_bar_size_${sizeUs}`);
 
+/**
+ * The bar of some models loops: every size is there two or three times, most copies off the screen, where a click never
+ * lands (2026-12-30, #7930: « ne répond pas » on a pair on sale at 101 USD). Its copy on the screen is the one to click.
+ */
+const copyOnScreen = (page: Page, sizeUs: string): Promise<number> =>
+  page.evaluate((qa) => {
+    const copies = Array.from(document.querySelectorAll(`[data-qa="${qa}"]`));
+    return copies.findIndex((el) => {
+      const box = el.getBoundingClientRect();
+      const bar = el.closest(".swiper-container, .swiper")?.getBoundingClientRect();
+      const x = box.x + box.width / 2;
+      return x > Math.max(0, bar?.left ?? 0) && x < Math.min(window.innerWidth, bar?.right ?? window.innerWidth);
+    });
+  }, `buy_bar_size_${sizeUs}`);
+
+async function clickSize(page: Page, sizeUs: string): Promise<void> {
+  let i = await copyOnScreen(page, sizeUs);
+  if (i < 0) {
+    await showSize(page, sizeUs);
+    await page.waitForTimeout(500);
+    i = await copyOnScreen(page, sizeUs);
+  }
+  await page.locator(`[data-qa="buy_bar_size_${sizeUs}"]`).nth(Math.max(0, i)).click({ timeout: 8_000 });
+}
+
 async function readOrder(page: Page, number: string): Promise<GoatDraft> {
   const got = await page.evaluate(async (n) => {
     const r = await fetch(`/checkout-api/v1/orders/${n}`, { headers: { accept: "application/json" }, credentials: "include" });
@@ -65,10 +91,12 @@ export async function toDraft(page: Page, slug: string, sizeUs: string): Promise
       throw new GoatPageProblem(`la page GOAT ne répond pas (${what})`);
     });
   };
-  await showSize(page, sizeUs);
-  await step("taille", size.click({ timeout: 8_000 }));
+  await step("taille", clickSize(page, sizeUs));
   await step("neuf", page.locator('[data-qa="new_condition"]').first().click({ timeout: 8_000 }));
-  await step("offre", page.locator('[data-qa="product_variant_select"]').first().click({ timeout: 8_000 }));
+  const offer = page.locator('[data-qa="product_variant_select"]').first();
+  await offer.or(page.locator('[data-qa="oos_want_btn"]').first()).first().waitFor({ state: "visible", timeout: 8_000 }).catch(() => null);
+  if (!(await offer.isVisible()) && (await page.locator('[data-qa="oos_want_btn"]').first().isVisible())) throw new GoatPageProblem(GOAT_SOLD_OUT);
+  await step("offre", offer.click({ timeout: 8_000 }));
   await step("commande", page.waitForURL(/\/checkout\?.*orderNumber=\d+/, { timeout: 40_000, waitUntil: "domcontentloaded" }));
   const number = new URL(page.url()).searchParams.get("orderNumber")!;
   await step("paiement", paypalChoice(page).waitFor({ state: "visible", timeout: 25_000 }));
@@ -116,7 +144,7 @@ export async function withGoatCheckout<T>(want: { slug: string; sizeUs: string }
       try {
         draft = await toDraft(page, want.slug, want.sizeUs);
       } catch (err) {
-        if (err instanceof GoatSessionExpired || i >= tries) throw err;
+        if (err instanceof GoatSessionExpired || i >= tries || (err as Error).message === GOAT_SOLD_OUT) throw err;
         continue;
       }
       return await fn({ draft, ask: () => askPaypal(page, door, draft) });
