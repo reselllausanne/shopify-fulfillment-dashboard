@@ -146,17 +146,22 @@ describe("what we sell", () => {
     expect(refused.sold_out).toBe(5);
     expect(notOffered).toHaveLength(5);
   });
-  it("says no to a last piece, a price above the normal one, a contradiction and a barcode on two articles", () => {
+  it("says no to a last piece, a missing price, a contradiction and a barcode on two articles", () => {
     const why = (change: (p: CompanysProduct) => void) => {
       const p = product();
       change(p);
       return selectCompanysOffers([p]).refused;
     };
     expect(why((p) => (p.sizes[1]!.stock = 1)).last_piece).toBe(1);
-    expect(why((p) => (p.normalPriceChf = 59.95)).above_normal_price).toBe(1);
+    expect(why((p) => { p.priceChf = 0; p.sizes[1]!.listedPriceChf = 0; }).no_price).toBe(1);
     expect(why((p) => (p.sizes[1]!.listedInStock = false)).sources_disagree).toBe(1);
     expect(why((p) => (p.images = [])).no_photo).toBe(1);
     expect(selectCompanysOffers([product(), { ...product(), slug: "x--1-2" }]).refused.barcode_twice).toBe(2);
+  });
+  it("offers an article sold above the brand's normal price", () => {
+    const { offers } = selectCompanysOffers([{ ...product(), normalPriceChf: 39.95 }]);
+    expect(offers).toHaveLength(1);
+    expect(offers[0]).toMatchObject({ price: 60.45 });
   });
   it("writes colours the way people do", () => {
     expect(companysColorName("PURE CASHMERE L'EAU")).toBe("Pure Cashmere L'eau");
