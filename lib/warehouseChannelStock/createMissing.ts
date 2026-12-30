@@ -23,6 +23,8 @@ import { loadBlockedKeys } from "@/lib/channelSwitch/blocks";
 import { tableExists, type Query } from "./load";
 import type { Exec } from "./mirror";
 import {
+  NO_SIZE_VALUE,
+  SIZE_OPTION_NAME,
   buildDataListing,
   creationDue,
   euSizeOf,
@@ -300,7 +302,8 @@ async function createFromData(group: MissingArticle[], dry: boolean): Promise<Ar
     }
     return out;
   }
-  const optionName = listing.optionName ?? "Title";
+  // Never Shopify's lone "Default Title" variant: such a page has no buy button on the shop (see SIZE_OPTION_NAME).
+  const optionName = listing.optionName ?? SIZE_OPTION_NAME;
   const input: Record<string, unknown> = {
     title: listing.title,
     handle: listing.handle,
@@ -312,9 +315,9 @@ async function createFromData(group: MissingArticle[], dry: boolean): Promise<Ar
     status: "ACTIVE",
     seo: { title: listing.seoTitle, description: listing.seoDescription },
     metafields: listing.metafields,
-    productOptions: [{ name: optionName, position: 1, values: listing.variants.map((v) => ({ name: v.option ?? "Default Title" })) }],
+    productOptions: [{ name: optionName, position: 1, values: listing.variants.map((v) => ({ name: v.option ?? NO_SIZE_VALUE })) }],
     variants: listing.variants.map((v) => ({
-      optionValues: [{ optionName, name: v.option ?? "Default Title" }],
+      optionValues: [{ optionName, name: v.option ?? NO_SIZE_VALUE }],
       price: v.price.toFixed(2),
       barcode: standardGtin(v.gtin) || v.gtin,
       inventoryPolicy: "DENY",

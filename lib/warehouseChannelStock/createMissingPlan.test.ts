@@ -72,6 +72,11 @@ describe("kind and category", () => {
   it("gives sock ranges and letter sizes an option, a game none", () => {
     expect(optionValueOf(article({ sizeLabel: "EU 35-37.5" }), "socks")).toBe("35-37.5");
     expect(optionValueOf(article({ sizeLabel: "S" }), "apparel")).toBe("S");
+    // Shelf labels as the warehouse holds them (BAPE tee « US M », Nike socks « M(38-42) », 2026-12-30).
+    expect(optionValueOf(article({ sizeLabel: "US M" }), "apparel")).toBe("M");
+    expect(optionValueOf(article({ sizeLabel: "M(38-42)" }), "socks")).toBe("38-42");
+    expect(optionValueOf(article({ sizeLabel: "L (43-46)" }), "socks")).toBe("43-46");
+    expect(optionValueOf(article({ sizeLabel: "Unique" }), "apparel")).toBeNull();
     expect(optionValueOf(article({ sizeLabel: "Sprache: Französisch, Variation: Day" }), "cards")).toBeNull();
   });
 });

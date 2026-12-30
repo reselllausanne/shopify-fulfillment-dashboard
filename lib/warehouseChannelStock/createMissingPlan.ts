@@ -34,6 +34,14 @@ const SHOE_BRANDS = /^(nike|jordan|adidas|new balance|asics|puma|hoka|salomon|re
 
 const LETTER_SIZE = /^(XXS|XS|S|M|L|XL|XXL|XXXL|2XL|3XL)$/i;
 
+/**
+ * Every page carries the « Taille » option. The shop theme shows its buy button only on a page that has an option:
+ * a page made with Shopify's lone "Default Title" variant could not be bought (24 pages, found 2026-12-30). An
+ * article sold without size gets the one value the rest of the catalogue already uses.
+ */
+export const SIZE_OPTION_NAME = "Taille";
+export const NO_SIZE_VALUE = "One Size";
+
 /** Style code compared without case, spaces, dashes or dots ("1203a899-103" = "1203A899103"). */
 export function normStyle(value: string | null | undefined): string {
   return String(value ?? "").toUpperCase().replace(/[\s.\-_/]/g, "");
@@ -147,9 +155,13 @@ export function groupKeyOf(a: Pick<MissingArticle, "styleCode" | "name" | "brand
 /** The value shown in the « Taille » option, or null for an article sold without size (one variant). */
 export function optionValueOf(a: MissingArticle, kind: ArticleKind): string | null {
   if (kind === "shoes") return euSizeOf(a);
-  const size = cleanSize(a.sizeLabel).replace(/^EU\s*/i, "");
+  // Shelf labels carry a system in front of a letter size (« US M »): the letter is the size.
+  const size = cleanSize(a.sizeLabel).replace(/^(?:EU|US)\s*/i, "");
   if (!size || /^(unique|one size|os|default title)$/i.test(size)) return null;
   if (kind === "socks" && /^\d{2}(?:[.,]\d)?\s*-\s*\d{2}(?:[.,]\d)?$/.test(size)) return size.replace(/\s+/g, "");
+  // Socks labelled with a letter and their range (« M(38-42) », « L (43-46) »): the range is what the customer reads.
+  const sockRange = kind === "socks" ? size.match(/\((\d{2}(?:[.,]\d)?)\s*-\s*(\d{2}(?:[.,]\d)?)\)\s*$/) : null;
+  if (sockRange) return `${sockRange[1]}-${sockRange[2]}`;
   if (kind === "apparel" && LETTER_SIZE.test(size)) return size.toUpperCase();
   if (kind === "socks" && LETTER_SIZE.test(size)) return size.toUpperCase();
   // Anything else (« Sprache: Französisch, Variation: Day ») is not a size: one variant, the name says the rest.
