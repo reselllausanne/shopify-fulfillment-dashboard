@@ -350,7 +350,7 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
 
 function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
   const { siteId, site } = useWarehouse();
-  const [f, setF] = useState({ sector: "A", rowFrom: "1", rowTo: "1", racksPerRow: "4", levelsPerRack: "5", capacityPerLevel: "12", serpentine: true, productFamily: "SHOES" });
+  const [f, setF] = useState({ sector: "A", rowFrom: "1", rowTo: "1", racksPerRow: "4", levelsPerRack: "5", capacityPerLevel: "", serpentine: true, productFamily: "SHOES" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ created: number; skipped: number; levelCodes: string[]; retiredSkipped: number } | null>(null);
@@ -367,14 +367,15 @@ function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () =
   const rowTo = n(f.rowTo);
   const racks = n(f.racksPerRow);
   const levels = n(f.levelsPerRack);
-  const cap = n(f.capacityPerLevel);
+  // Empty: the level is filled until someone says « Plein » at the shelf, which gives its real size.
+  const cap = f.capacityPerLevel === "" ? null : n(f.capacityPerLevel);
   const sector = f.sector.trim().toUpperCase();
   const problems: string[] = [];
   if (!/^[A-Z0-9]{1,4}$/.test(sector)) problems.push("Secteur : 1 à 4 lettres ou chiffres.");
   if (!(rowFrom >= 1 && rowTo >= rowFrom && rowTo <= 99)) problems.push("Rangées : de 1 à 99, la dernière après la première.");
   if (!(racks >= 1 && racks <= 99)) problems.push("Racks par rangée : 1 à 99.");
   if (!(levels >= 1 && levels <= 20)) problems.push("Niveaux par rack : 1 à 20.");
-  if (!(cap >= 0)) problems.push("Capacité par niveau : entier positif.");
+  if (cap !== null && !(cap >= 0)) problems.push("Paires par niveau : entier positif, ou vide.");
   const total = problems.length ? 0 : (rowTo - rowFrom + 1) * racks * levels;
   if (total > 20000) problems.push("20 000 niveaux au maximum par génération.");
   const code = (row: number, rack: number, level: number) => `${site?.code ?? "SITE"}-${sector}-R${pad2(row)}-T${pad2(rack)}-N${pad2(level)}`;
@@ -454,7 +455,7 @@ function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () =
             {num("rowTo", "Dernière rangée")}
             {num("racksPerRow", "Racks par rangée")}
             {num("levelsPerRack", "Niveaux par rack")}
-            {num("capacityPerLevel", "Paires par niveau")}
+            {num("capacityPerLevel", "Paires par niveau (si connu)")}
             <Field label="Type de rack">
               <select value={f.productFamily} onChange={(e) => setF({ ...f, productFamily: e.target.value })} className={inputCls}>
                 {LEVEL_FAMILIES.map((v) => (
@@ -481,7 +482,7 @@ function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () =
                 <div>
                   <div className="text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">{total.toLocaleString("fr-CH")}</div>
                   <div className="text-xs text-slate-500 dark:text-slate-400">
-                    niveaux · {(total * cap).toLocaleString("fr-CH")} places
+                    niveaux{cap === null ? "" : ` · ${(total * cap).toLocaleString("fr-CH")} places`}
                   </div>
                 </div>
                 <div>

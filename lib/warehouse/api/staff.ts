@@ -294,7 +294,7 @@ const routes: StaffRoute[] = [
         rowTo: reqInt(c.body.rowTo, "Dernière rangée"),
         racksPerRow: reqInt(c.body.racksPerRow, "Racks par rangée"),
         levelsPerRack: reqInt(c.body.levelsPerRack, "Niveaux par rack"),
-        capacityPerLevel: reqInt(c.body.capacityPerLevel, "Capacité par niveau"),
+        capacityPerLevel: c.body.capacityPerLevel === null || c.body.capacityPerLevel === undefined || c.body.capacityPerLevel === "" ? null : reqInt(c.body.capacityPerLevel, "Paires par niveau"),
         sizeProfile: str(c.body.sizeProfile),
         productFamily: str(c.body.productFamily),
         serpentine: c.body.serpentine === undefined ? undefined : bool(c.body.serpentine),
