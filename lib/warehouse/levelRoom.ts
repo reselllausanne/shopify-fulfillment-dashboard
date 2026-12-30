@@ -11,6 +11,7 @@ import { Prisma } from "@prisma/client";
  * In a row where no level has a size yet, the usual shoe level of the site (median). A count of 6 pairs
  * therefore never caps a shelf at 6. « Pas de place ici » corrects it on the spot (and confirms it).
  *
+ * Crocs levels (bags, not boxes) follow the same rule among themselves: a bag shelf says nothing of a box shelf.
  * Other families (pulls, Pokémon, boxes) keep their stored capacity: their shelves are marked by hand.
  * NULL means no limit known: such a level is never proposed by putaway.
  *
@@ -19,16 +20,16 @@ import { Prisma } from "@prisma/client";
 export function levelCapacitySql(alias: string): Prisma.Sql {
   if (!/^[a-z_][a-z0-9_]*$/i.test(alias)) throw new Error(`levelCapacitySql: bad alias ${alias}`);
   const l = Prisma.raw(alias);
-  const shoeLevels = Prisma.sql`p."siteId" = ${l}."siteId" AND p."kind" = 'LEVEL' AND p."productFamily" = 'SHOES' AND p."status" <> 'RETIRED'`;
+  const sameLevels = Prisma.sql`p."siteId" = ${l}."siteId" AND p."kind" = 'LEVEL' AND p."productFamily" = ${l}."productFamily" AND p."status" <> 'RETIRED'`;
   return Prisma.sql`(CASE
-    WHEN ${l}."kind" = 'LEVEL' AND ${l}."productFamily" = 'SHOES' AND NOT ${l}."capacityConfirmed" THEN
+    WHEN ${l}."kind" = 'LEVEL' AND ${l}."productFamily" IN ('SHOES', 'CROCS') AND NOT ${l}."capacityConfirmed" THEN
       NULLIF(GREATEST(
         COALESCE(${l}."capacity", 0),
         COALESCE(
           (SELECT max(p."capacity") FROM "WarehouseLocation" p
-            WHERE ${shoeLevels} AND p."sector" IS NOT DISTINCT FROM ${l}."sector" AND p."rowNo" IS NOT DISTINCT FROM ${l}."rowNo"),
+            WHERE ${sameLevels} AND p."sector" IS NOT DISTINCT FROM ${l}."sector" AND p."rowNo" IS NOT DISTINCT FROM ${l}."rowNo"),
           (SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY p."capacity") FROM "WarehouseLocation" p
-            WHERE ${shoeLevels} AND p."capacity" > 0),
+            WHERE ${sameLevels} AND p."capacity" > 0),
           0)
       ), 0)
     ELSE ${l}."capacity" END)`;

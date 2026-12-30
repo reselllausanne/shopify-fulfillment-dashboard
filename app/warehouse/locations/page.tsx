@@ -1294,7 +1294,7 @@ function LocationsInner() {
                                     </label>
                                     {l.productFamily !== "SHOES" ? (
                                       <Chip tone="amber" title={`Réservé à : ${familyLabel(l.productFamily)}`} className="!px-1 !py-0 !text-[10px]">
-                                        {l.productFamily === "POKEMON" ? "Poké" : l.productFamily === "APPAREL" ? "Vêt." : l.productFamily === "BOXES" ? "Boîtes" : "Jeux"}
+                                        {l.productFamily === "POKEMON" ? "Poké" : l.productFamily === "APPAREL" ? "Vêt." : l.productFamily === "BOXES" ? "Boîtes" : l.productFamily === "CROCS" ? "Crocs" : "Jeux"}
                                       </Chip>
                                     ) : null}
                                     {LEVEL_BADGE[l.sizeProfile] ? (

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { resolveProductFamily } from "../productFamily";
+import { effectiveFamily } from "../familyFilter";
+import { PRODUCT_FAMILIES, levelFamiliesFor, resolveProductFamily } from "../productFamily";
 
 describe("product family (W-54)", () => {
   it("reads Pokémon, games and shoes", () => {
@@ -33,12 +34,30 @@ describe("product family — anything that is not proven a shoe is « Jeux & div
     expect(resolveProductFamily({ brand: "New Balance", name: "New Balance 1906 White Red Donna", sizeLabel: "Unique" })).toBe("SHOES");
     expect(resolveProductFamily({ brand: null, name: "ASICS SportStyle Shoes Gel-1130 - 88630 (39)" })).toBe("SHOES");
     expect(resolveProductFamily({ brand: "Hoka One One", name: "Clifton 10 Birch Alabaster (Women's)", sizeLabel: "US US W 7.5" })).toBe("SHOES");
-    expect(resolveProductFamily({ brand: "Crocs", name: "Crocs Classic Clog Lightning McQueen", sizeLabel: "EU 39-40" })).toBe("SHOES");
-    expect(resolveProductFamily({ brand: null, name: "Crocs Echo Storm Tundra", sizeLabel: "EU 41-42" })).toBe("SHOES");
+    expect(resolveProductFamily({ brand: "Crocs", name: "Crocs Classic Clog Lightning McQueen", sizeLabel: "EU 39-40" })).toBe("CROCS");
+    expect(resolveProductFamily({ brand: null, name: "Crocs Echo Storm Tundra", sizeLabel: "EU 41-42" })).toBe("CROCS");
+    expect(resolveProductFamily({ brand: "Birkenstock", name: "Boston Clog Taupe", sizeLabel: "EU 41-42" })).toBe("SHOES");
   });
   it("reads clothing written « US US S » and a cagoule", () => {
     expect(resolveProductFamily({ brand: "Nike", name: "Nike Everyday Elevated Socks 3 Pairs Black", sizeLabel: "38-42" })).toBe("APPAREL");
     expect(resolveProductFamily({ brand: "SKIMS", name: "SKIMS x TNF Refina Bodysuit Cocoa", sizeLabel: "US US S" })).toBe("APPAREL");
     expect(resolveProductFamily({ brand: "Nike", name: "Nike Pro THERMA-FIT Hyperwarm Hood Black/White", sizeLabel: "US US" })).toBe("APPAREL");
+  });
+});
+
+describe("Crocs have their own levels (2026-12-29)", () => {
+  const crocs = { brand: "Crocs", name: "Crocs Classic Clog Lightning McQueen", sizeLabel: "EU 42-43" };
+  it("keeps them with the shoes until a level is marked Crocs", () => {
+    expect(effectiveFamily(crocs, new Set(["SHOES", "APPAREL"]))).toBe("SHOES");
+    expect(effectiveFamily(crocs, new Set(["SHOES", "CROCS"]))).toBe("CROCS");
+  });
+  it("sends Crocs to a shoe level when theirs are full, never a shoe to a Crocs level", () => {
+    expect(levelFamiliesFor("CROCS")).toEqual(["CROCS", "SHOES"]);
+    for (const f of PRODUCT_FAMILIES.filter((x) => x !== "CROCS")) expect(levelFamiliesFor(f)).toEqual([f]);
+  });
+  it("reads Crocs clothing and shoes with a plain size as what they are", () => {
+    expect(resolveProductFamily({ brand: "Crocs", name: "Crocs Socks 3 Pack", sizeLabel: "38-42" })).toBe("APPAREL");
+    expect(resolveProductFamily({ brand: "Salehe Bembury x Crocs", name: "Pollex Clog", sizeLabel: "39" })).toBe("CROCS");
+    expect(resolveProductFamily({ ...crocs, override: "SHOES" })).toBe("SHOES");
   });
 });
