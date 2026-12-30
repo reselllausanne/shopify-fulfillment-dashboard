@@ -24,7 +24,7 @@ describe("price guard", () => {
 
   it("one channel that fails does not hide the other", async () => {
     const notify = vi.fn(async (_m: { message: string }) => true);
-    await runPriceGuard({ freshness: async () => ({ streamAgeMin: 1, feedAgeMin: 1 }), galaxus: async () => [...good(500), ...Array.from({ length: 9 }, () => offer(100, 200))], shop: async () => { throw new Error("shop down"); }, notify, log: () => undefined }, true);
+    await runPriceGuard({ freshness: async () => ({ streamAgeMin: 1, feedAgeMin: 1 }), galaxus: async () => [...good(500), ...Array.from({ length: 9 }, () => offer(100, 200))], shop: async () => { throw new Error("shop down"); }, pages: async () => { throw new Error("shop down"); }, notify, log: () => undefined }, true);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify.mock.calls[0]![0].message).toContain("Galaxus : 9 offres");
   });

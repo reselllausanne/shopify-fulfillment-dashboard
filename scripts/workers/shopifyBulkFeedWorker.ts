@@ -25,7 +25,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { notifyNtfy } from "@/lib/notify/ntfy";
-import { afterPass, nextPass, silentHours, type FeedState } from "@/shopify/bulk/feedSchedule";
+import { LINKS_VERSION, afterPass, nextPass, silentHours, type FeedState } from "@/shopify/bulk/feedSchedule";
 
 const INTERVAL_MS = Math.max(2, Number(process.env.SHOPIFY_BULK_FEED_INTERVAL_MIN ?? 10)) * 60_000;
 const DRIFT_WINDOW_HOURS = Math.max(1, Number(process.env.SHOPIFY_BULK_FEED_DRIFT_WINDOW_HOURS ?? 2));
@@ -91,10 +91,13 @@ async function main() {
     const t0 = Date.now();
     const pass = nextPass(state, t0, { verifyHourUtc: VERIFY_HOUR_UTC, minWindowHours: DRIFT_WINDOW_HOURS });
     const common = [...(APPLY ? ["--apply"] : []), "--bulk-push", "--progress-every=2000"];
-    if (pass.kind === "verify") console.log(`[shopify-bulk-feed] nightly verify pass (${pass.night})`);
+    if (pass.kind === "verify") {
+      console.log(`[shopify-bulk-feed] full check (${pass.night})`);
+      writeState({ ...state, verifyStartedAt: new Date(t0).toISOString() });
+    }
     const r =
       pass.kind === "verify"
-        ? await runPass([...common, "--verify-bulk", "--limit=5000000", "--max-products=1000000"], "verify")
+        ? await runPass([...common, "--verify-bulk", "--limit=5000000", "--max-products=1000000", ...(state.links === LINKS_VERSION ? [] : ["--all-links"])], "verify")
         : await runPass(
             [
               ...common,

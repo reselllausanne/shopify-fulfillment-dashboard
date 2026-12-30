@@ -126,6 +126,8 @@ export async function ingestPcktPricesForProducts(
   productIds: string[],
   options: {
     onProgress?: (done: number, total: number) => void;
+    /** Products just dealt with (written, unchanged or reported as errors): a restart does not read them again. */
+    onBatchDone?: (ids: string[]) => void;
     resolveAbsent?: boolean;
     concurrency?: number;
     /** Default true: a product whose asks did not move is only stamped, not rewritten. */
@@ -236,6 +238,7 @@ export async function ingestPcktPricesForProducts(
       }
     }
     done += batch.length;
+    options.onBatchDone?.(batch);
     options.onProgress?.(done, ids.length);
   });
   return result;

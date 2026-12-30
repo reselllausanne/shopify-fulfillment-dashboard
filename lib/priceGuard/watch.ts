@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import type { NtfyMessage } from "@/lib/notify/ntfy";
 import { inAlertHours } from "@/lib/orderbook/goatOrderAlert";
+import { exactnessLine, exactnessMessage, type ShopExactness } from "./pages";
 
 /**
  * Are we selling under our purchase price? Asked again and again, on real offers, by itself.
@@ -12,6 +13,7 @@ import { inAlertHours } from "@/lib/orderbook/goatOrderAlert";
  *   every 30 min   the StockX price stream and the Galaxus price file are alive
  *   every 3 h      a random sample of the offers on sale: Galaxus (what the last file says) and the shop (its live
  *                  prices), against today's StockX cost. Our own stock is left out: it has its own price.
+ *                  Then whole pages of the shop, every size: right price, right stock (pages.ts).
  *
  *   on by default      PRICE_GUARD=0 stops it
  */
@@ -67,6 +69,7 @@ export type GuardDeps = {
   freshness: () => Promise<{ streamAgeMin: number | null; feedAgeMin: number | null }>;
   galaxus: () => Promise<Offer[]>;
   shop: () => Promise<Offer[]>;
+  pages: () => Promise<ShopExactness>;
   notify: (m: NtfyMessage) => Promise<boolean>;
   log: (msg: string, data?: unknown) => void;
 };
@@ -91,6 +94,17 @@ export async function runPriceGuard(deps: GuardDeps, sample: boolean): Promise<v
   deps.log("sample", results.map((r) => `${r.channel} ${r.under.length}/${r.checked}`).join(", "));
   const bad = results.filter(isAlarming);
   if (bad.length) await deps.notify(underCostMessage(bad));
+  try {
+    const exact = await deps.pages();
+    deps.log("pages", exactnessLine(exact));
+    const wrong = exactnessMessage(exact);
+    if (wrong) {
+      deps.log("pages, examples", exact.faults.filter((f) => f.kind !== "missing").slice(0, 12));
+      await deps.notify(wrong);
+    }
+  } catch (err) {
+    deps.log(`pages failed: ${String((err as Error)?.message ?? err).slice(0, 200)}`);
+  }
 }
 
 const ageMin = (at: Date | string | null | undefined): number | null => {
@@ -110,6 +124,7 @@ export function livePriceGuardDeps(): GuardDeps {
     },
     galaxus: async () => (await import("./samples")).galaxusSample(),
     shop: async () => (await import("./samples")).shopSample(),
+    pages: async () => (await import("./pageSamples")).shopExactness(),
     notify: async (m) => (await import("@/lib/notify/ntfy")).notifyNtfy(m),
     log: (msg, data) => console.info(`[price-guard] ${msg}`, data ?? ""),
   };
