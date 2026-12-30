@@ -12,7 +12,7 @@ export type ClaimStatus =
   | "waiting" // PayPal's link is on the phone: a person may confirm it at any moment
   | "paid"
   | "refused"; // nothing paid; the pair is free again, the GOAT buyer comes back to it after REFUSED_MS
-export type Claim = { key: string; unitId: string; orderRef: string; title: string; at: number; status: ClaimStatus; goatOrder?: string; chf?: number; reason?: string; /** PayPal's page for this order. */ payUrl?: string };
+export type Claim = { key: string; unitId: string; orderRef: string; title: string; at: number; status: ClaimStatus; goatOrder?: string; chf?: number; goatId?: number; reason?: string; /** PayPal's page for this order. */ payUrl?: string };
 
 export const REFUSED_MS = 12 * 3_600_000;
 /** PayPal keeps an order 3 h until it is opened, then 3 h until it is confirmed: past this the link is dead. */

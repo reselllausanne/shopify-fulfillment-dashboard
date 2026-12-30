@@ -39,16 +39,23 @@ export type BuyDeps = {
   /** Writes the purchase in the order book. */
   record: (job: Pick<GoatJob, "key" | "unitId" | "orderRef">, goatOrder: string, chf: number) => Promise<void>;
   notify: (m: NtfyMessage) => Promise<unknown>;
+  /** Reads the product again at GOAT and corrects what we sell: the pair just taken may have been the last at that price. */
+  reread: (goatId: number) => Promise<unknown>;
 };
 
+/** GOAT's order costs this much more than the price we sell at: our price is out of date. */
+const MOVED = 1.05;
 const said = (err: unknown): string => (err instanceof Error ? err.message : String(err)).split("\n")[0].slice(0, 200);
+
+/** Our own prices only: a failure never stops a purchase, the daily read comes later. */
+const reread = (deps: Pick<BuyDeps, "reread">, goatId: number) => deps.reread(goatId).catch((err) => console.error("[goat-buyer] prices not read again", goatId, said(err)));
 
 /** One pair, from the claim to PayPal's link on the phone. `quoteOnly`: up to the payment page, nothing paid, nothing kept. */
 export async function buyOnGoat(job: GoatJob, deps: BuyDeps, opts: { quoteOnly?: boolean; maxChf?: number | null; now?: () => Date } = {}): Promise<Outcome> {
   const now = opts.now ?? (() => new Date());
   const before = readClaim(job.key);
   if (before === "broken" || (before && before.status !== "refused")) return { kind: "skipped", reason: before === "broken" ? "marque d'achat illisible" : `déjà pris par l'acheteur GOAT (${before.status})` };
-  const claim: Claim = { key: job.key, unitId: job.unitId, orderRef: job.orderRef, title: job.title, at: now().getTime(), status: "busy" };
+  const claim: Claim = { key: job.key, unitId: job.unitId, orderRef: job.orderRef, title: job.title, goatId: job.goatId, at: now().getTime(), status: "busy" };
   writeClaim(claim);
   const free = () => (before ? writeClaim(before) : dropClaim(job.key));
   const ring = (title: string, message: string, tag: string, more?: Pick<NtfyMessage, "dedupeKey" | "dedupeTtlMs" | "click">) => deps.notify({ title: `${title} : ${job.orderRef}`, message, priority: "high", tags: [tag], click: job.url, ...more }).catch(() => null);
@@ -66,6 +73,7 @@ export async function buyOnGoat(job: GoatJob, deps: BuyDeps, opts: { quoteOnly?:
     else result = await deps.checkout({ slug: job.slug, sizeUs: job.sizeUs }, async ({ draft, ask }) => {
       const chf = draftCostChf(draft, model);
       const problem = draftProblem(draft, job, { addressId: goatAddressId(), spentTodayChf: spentToday(listClaims(), now()), model, maxChf: opts.maxChf });
+      if (job.knownChf && chf > job.knownChf * MOVED) await reread(deps, job.goatId);
       if (opts.quoteOnly) return { quote: { kind: "quote", goatOrder: draft.number, usd: draft.totalCents / 100, chf, problem } };
       if (problem) return { no: problem };
       // Two customers, same model and size: GOAT may hand back the order already prepared for the first one.
@@ -110,7 +118,7 @@ export async function buyOnGoat(job: GoatJob, deps: BuyDeps, opts: { quoteOnly?:
  * What became of the links: an order GOAT shows in its history is paid and goes to the order book; a dead link frees the
  * pair. A history that cannot be read changes nothing. A page left open by a crash is forgotten.
  */
-export async function settleWaiting(deps: Pick<BuyDeps, "history" | "record" | "notify">, now: Date = new Date()): Promise<Array<{ orderRef: string; now: string }>> {
+export async function settleWaiting(deps: Pick<BuyDeps, "history" | "record" | "notify" | "reread">, now: Date = new Date()): Promise<Array<{ orderRef: string; now: string }>> {
   const claims = listClaims();
   for (const c of claims) if (c.status === "busy" && now.getTime() - c.at >= STALE_MS) dropClaim(c.key);
   const waiting = claims.filter((c) => c.status === "waiting" && c.goatOrder);
@@ -132,6 +140,7 @@ export async function settleWaiting(deps: Pick<BuyDeps, "history" | "record" | "
       writeClaim({ ...kept, at: now.getTime(), status: "paid" });
       const noted = await deps.record(c, c.goatOrder!, c.chf ?? 0).then(() => true, (err) => (console.error("[goat-buyer] not written in the book", said(err)), false));
       await ring(c, "Acheté sur GOAT", `Commande ${c.goatOrder}, environ ${Math.round(c.chf ?? 0)} CHF tout compris.${noted ? "" : "\nÀ noter à la main dans « À acheter »."}`, "goat");
+      if (c.goatId) await reread(deps, c.goatId);
       out.push({ orderRef: c.orderRef, now: "paid" });
     }
   }

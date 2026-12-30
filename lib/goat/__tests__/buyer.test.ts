@@ -33,6 +33,7 @@ const deps = (o: { taken?: BuyDeps["taken"]; ask?: () => Promise<PaypalAnswer>; 
     history: vi.fn(async () => new Map(o.history ?? [])),
     record: vi.fn(o.record ?? (async () => {})),
     notify: vi.fn(async () => true),
+    reread: vi.fn(async (_goatId: number): Promise<unknown> => undefined),
   };
   return { ...d, ask };
 };
@@ -124,6 +125,15 @@ describe("one purchase", () => {
     expect(await buyOnGoat(job(), d, at)).toMatchObject({ kind: "skipped" });
     expect(d.ask).toHaveBeenCalledTimes(1);
   });
+  it("GOAT dearer than our price: our price is read again, even when it fails", async () => {
+    const d = deps();
+    await buyOnGoat(job({ knownChf: 175 }), d, at);
+    expect(d.reread).not.toHaveBeenCalled();
+    d.reread.mockRejectedValue(new Error("pckt"));
+    expect(await buyOnGoat(job({ key: "galaxus:line2:0", knownChf: 120 }), deps(), { ...at, quoteOnly: true })).toMatchObject({ kind: "quote" });
+    expect(await buyOnGoat(job({ key: "galaxus:line3:0", knownChf: 120 }), { ...d, checkout: async (_w, fn) => fn({ draft: draft({ number: 5 }), ask: d.ask }) }, at)).toMatchObject({ kind: "link" });
+    expect(d.reread).toHaveBeenCalledWith(674123);
+  });
   it("the same GOAT order never serves two customers", async () => {
     const d = deps();
     await buyOnGoat(job(), d, at);
@@ -198,6 +208,8 @@ describe("what became of the link", () => {
     expect(d.record).toHaveBeenCalledWith(expect.objectContaining({ unitId: "u1", key: "galaxus:line1:0" }), "789855779", expect.closeTo(176.94, 1));
     expect(readClaim("galaxus:line1:0")).toMatchObject({ status: "paid" });
     expect((readClaim("galaxus:line1:0") as Claim).payUrl).toBeUndefined();
+    // The pair taken may have been the last one at that price.
+    expect(d.reread).toHaveBeenCalledWith(674123);
     expect(await settleWaiting(d, after(1_200_000))).toEqual([]);
     expect(d.record).toHaveBeenCalledTimes(1);
     expect(d.notify).toHaveBeenCalledTimes(1);
