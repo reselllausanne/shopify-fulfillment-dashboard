@@ -373,7 +373,7 @@ const CAP_BRANDS = new Set(["new era", "47", "'47", "47 brand", "'47 brand", "mi
 
 /** Accessories in one size whose title goes on after the noun: "Palm Angels Logo Knit Scarf Black/ Off White". */
 const ONE_SIZE_NOUNS: Array<[RegExp, GalaxusProductKind]> = [
-  [/\b(?:pannier|closure|holder|cover|protector|bottle|bouteille|natation)\b/i, NOT_FASHION],
+  [/\b(?:pannier|closure|holder|cover|protector|bottle|bouteille|natation|reservoir|bladder|canister|cooler|box|jug|mug|pot|stove|tent|tente)\b/i, NOT_FASHION],
   [/\bbalaclavas?\b/i, "ski_mask"],
   [/\b(?:hip|waist|bum) ?packs?\b/i, "waist_bag"],
   [/\b(?:gym ?sacks?|slings?|shoppers?|totes?|crossbody)\b/i, "bag"],

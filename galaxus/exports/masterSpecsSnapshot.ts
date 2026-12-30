@@ -414,6 +414,10 @@ export async function rebuildMasterSpecsSnapshot(params?: {
     const winners = new Map<string, SlimGtinWinner>([...specsById, ...masterById]);
     const read = await readWinnersInHeapOrder({ winners: winners.values(), chunkSize: MATERIALIZE_CHUNK_SIZE, onChunk: materialize });
     logHeap("materialize-read", read);
+    // What was not read would be deleted from the file by the sweep below.
+    if (done < unionIds.length * 0.97) {
+      throw new Error(`Refusing to publish master/specs: ${done} of ${unionIds.length} elected articles read`);
+    }
   } else {
     for (let offset = 0; offset < unionIds.length; offset += MATERIALIZE_CHUNK_SIZE) {
       await materialize(await loadMappingsByIdsForExport(unionIds.slice(offset, offset + MATERIALIZE_CHUNK_SIZE)));
