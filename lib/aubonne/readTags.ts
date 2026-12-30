@@ -96,11 +96,35 @@ function reader(): Promise<Worker> {
   return worker;
 }
 
+/** Tells a real style code from a misread one. */
+export type IsKnown = (styleColor: string) => Promise<boolean>;
+
+/** The code as read, or the same with one of the two letters I, L, T swapped for another: thin strokes the reader mixes up. */
+async function firstKnown(code: string, isKnown: IsKnown): Promise<string | null> {
+  const spellings = [code];
+  for (const at of [0, 1]) {
+    if (!"ILT".includes(code[at])) continue;
+    for (const letter of "ILT") if (letter !== code[at]) spellings.push(code.slice(0, at) + letter + code.slice(at + 1));
+  }
+  for (const spelling of spellings) if (await isKnown(spelling)) return spelling;
+  return null;
+}
+
 /** One reader, one photo at a time. */
 let queue: Promise<unknown> = Promise.resolve();
 
+type Pixels = { data: Buffer; info: { width: number; height: number; channels: number } };
+
+/** Phones often keep the picture on its side: the tag is looked for upright first, then turned each way. */
+const TURNS = [0, 270, 90] as const;
+
+async function turned({ data, info }: Pixels, turn: number): Promise<Pixels> {
+  const { width, height } = info;
+  return sharp(data, { raw: { width, height, channels: 3 } }).rotate(turn).raw().toBuffer({ resolveWithObject: true });
+}
+
 async function readOne(photo: Buffer, isKnown: IsKnown): Promise<ShopTag[]> {
-  const { data, info } = await sharp(photo)
+  const upright = await sharp(photo)
     .rotate()
     .resize({ width: 3200, height: 3200, fit: "inside", withoutEnlargement: true })
     .removeAlpha()
@@ -109,18 +133,31 @@ async function readOne(photo: Buffer, isKnown: IsKnown): Promise<ShopTag[]> {
     .toBuffer({ resolveWithObject: true });
   const ocr = await reader();
   const out = new Map<string, ShopTag>();
-  const candidates = [
-    ...screens(data, info.width, info.height, RED).map((box) => ({ box, lightText: true })),
-    ...screens(data, info.width, info.height, WHITE).map((box) => ({ box, lightText: false })),
-  ].sort((a, b) => b.box.cells - a.box.cells);
-  // Cheap pass over every screen first; the slower settings only when nothing at all was read.
+  const views = new Map<number, Promise<{ pixels: Pixels; candidates: Array<{ box: Box; lightText: boolean }> }>>();
+  const view = (turn: number) => {
+    let v = views.get(turn);
+    if (!v) {
+      v = (turn ? turned(upright, turn) : Promise.resolve(upright)).then((pixels) => {
+        const { data, info } = pixels;
+        const candidates = [
+          ...screens(data, info.width, info.height, RED).map((box) => ({ box, lightText: true })),
+          ...screens(data, info.width, info.height, WHITE).map((box) => ({ box, lightText: false })),
+        ].sort((a, b) => b.box.cells - a.box.cells);
+        return { pixels, candidates };
+      });
+      views.set(turn, v);
+    }
+    return v;
+  };
+  // Cheap pass over every screen, each way up, first; the slower settings only when nothing at all was read.
   const passes = [
-    { list: candidates, tries: TRIES.slice(0, 2) },
-    { list: candidates.slice(0, 2), tries: TRIES.slice(2) },
+    { screensRead: 4 * 2, tries: TRIES.slice(0, 2) },
+    { screensRead: 2, tries: TRIES.slice(2) },
   ];
-  for (const { list, tries } of passes) {
+  for (const { screensRead, tries } of passes) for (const turn of TURNS) {
     if (out.size) break;
-    for (const { box, lightText } of list) {
+    const { pixels: { data, info }, candidates } = await view(turn);
+    for (const { box, lightText } of candidates.slice(0, screensRead)) {
       const { left, top, width, height } = box;
       // The green channel alone separates white text from red, and black text from white.
       const green = Buffer.alloc(width * height);
@@ -140,8 +177,9 @@ async function readOne(photo: Buffer, isKnown: IsKnown): Promise<ShopTag[]> {
       const text = (await ocr.recognize(page)).data.text.split("\n").filter((l) => l.trim());
       const seenTag = parseTagText(text, "");
       if (!seenTag) continue;
-      if (await isKnown(seenTag.styleColor)) {
-        tag = seenTag;
+      const known = await firstKnown(seenTag.styleColor, isKnown);
+      if (known) {
+        tag = { ...seenTag, styleColor: known };
         lines = text;
         break;
       }
@@ -168,9 +206,6 @@ async function readOne(photo: Buffer, isKnown: IsKnown): Promise<ShopTag[]> {
   }
   return [...out.values()];
 }
-
-/** Tells a real style code from a misread one. */
-export type IsKnown = (styleColor: string) => Promise<boolean>;
 
 export function readShopTags(photo: Buffer, isKnown: IsKnown = async () => true): Promise<ShopTag[]> {
   const run = queue.then(() => readOne(photo, isKnown));
