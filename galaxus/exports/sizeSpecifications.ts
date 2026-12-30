@@ -48,6 +48,8 @@ function resolveExportKind(input: ExportClassificationInput): GalaxusProductKind
     sizeRaw: input.sizeRaw ?? null,
   });
   if (structuredKind !== "unknown") return structuredKind;
+  // NER: the size already had its say. Asking again without it would answer "sneakers" for a water bottle.
+  if (String(input.supplierKey ?? "").toLowerCase() === "ner") return "unknown";
 
   // 2. Supplier title regex.
   const supplierTitle = sanitizeText(input.supplierTitle);
@@ -377,10 +379,35 @@ function cleanGarmentSize(value: string): string {
   if (waist) return `${waist[1]}${waist[2]}`;
   const letter = /^(\d?X{0,4}[SL]|M)\(\d{2}[-/]\d{2}\)$/i.exec(value)?.[1] ?? value;
   const many = /^(X{3,5})([SL])$/i.exec(letter);
-  return many ? `${many[1].length}X${many[2].toUpperCase()}` : letter;
+  return many ? `${many[1].length}X${many[2].toUpperCase()}` : xxsFor2xs(letter);
+}
+
+/** Report of 30.12.2026: "2XS" is refused (trousers 0 of 707 accepted, bikinis 0 of 151, gloves 4 of 49), "XXS" passes. */
+function xxsFor2xs(value: string): string {
+  return /^2XS$/i.test(value) ? "XXS" : value;
 }
 
 const GARMENT_SIZE_KEYS = new Set([GALAXUS_CLOTHING_SIZE_KEY, "Trouser size", "Swimming trunks size", "Bikini size", "Suit size", "Workwear size"]);
+
+/**
+ * Shoe sizes the NER shops write their own way, some 2,200 of them on sale on 30.12.2026: "WIDE41" and "W43WIDE" are 41 and 43,
+ * "462/3(12)" is 46 2/3 (US 12), "3 3/34" is the double size 33-34.
+ */
+export function cleanNerShoeSize(raw?: string | null): string {
+  const size = String(raw ?? "").replace(/\s+/g, " ").trim();
+  const wide = /^(?:WIDE ?(\d{2}(?:[.,]5)?)|W(\d{2})WIDE)$/i.exec(size);
+  if (wide) return (wide[1] ?? wide[2])!;
+  const youth = /^((?:1[6-9]|[2-4]\d)(?:[.,]5)?)Y$/i.exec(size); // Hoka children "38Y"
+  if (youth) return youth[1]!;
+  const third = /^(\d{2}) ?([12])\/3(?:\([\d.,]+\))?Y?$/i.exec(size);
+  if (third) return `${third[1]} ${third[2]}/3`;
+  const double = /^([1-5]) (\d)\/(\d{2})$/.exec(size);
+  if (double) {
+    const from = Number(`${double[1]}${double[2]}`);
+    if (Number(double[3]) - from === 1) return `${from}-${double[3]}`;
+  }
+  return size;
+}
 
 /** NER sizes carry a French-sizing suffix ("34FR", "38FR"). */
 function normalizeNerSizeValue(value: string): string {
@@ -418,8 +445,9 @@ export function buildGalaxusSizeSpecRow(input: {
   });
   if (!requiresSizeSpec) return null;
 
+  const nerShoe = String(input.supplierKey ?? "").toLowerCase() === "ner" && isFootwearKind(kind);
   const sizeValue =
-    formatGalaxusSizeSpecValue(input.sizeRaw, kind, input.brand, input.supplierTitle ?? input.kickdbTitle) ??
+    formatGalaxusSizeSpecValue(nerShoe ? cleanNerShoeSize(input.sizeRaw) : input.sizeRaw, kind, input.brand, input.supplierTitle ?? input.kickdbTitle) ??
     formatGalaxusSizeSpecValue(input.sizeNormalized, kind, input.brand, input.supplierTitle ?? input.kickdbTitle);
   if (!sizeValue) return null;
   const isNer = String(input.supplierKey ?? "").toLowerCase() === "ner";
@@ -429,6 +457,6 @@ export function buildGalaxusSizeSpecRow(input: {
   return {
     ProviderKey: providerKey,
     SpecificationKey: key,
-    SpecificationValue: GARMENT_SIZE_KEYS.has(key) ? cleanGarmentSize(value) : value,
+    SpecificationValue: GARMENT_SIZE_KEYS.has(key) ? cleanGarmentSize(value) : key === "Glove size" ? xxsFor2xs(value) : value,
   };
 }

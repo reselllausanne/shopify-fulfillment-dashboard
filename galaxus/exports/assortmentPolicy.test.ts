@@ -1166,11 +1166,12 @@ describe("NER false-positive blocks (plush / food / hobby / pool)", () => {
   const ner = (title: string, brand?: string) =>
     galaxusAssortmentBlockReason({ providerKey: "NER_1", supplierVariantId: "ner:X-1", title, brand });
 
-  it("keeps garments and wallets that only mention Plush / Pokémon / helmet", () => {
+  it("keeps garments that only mention Plush / Pokémon / helmet", () => {
     expect(ner("Cairn Malawi Polar Plush neck warmer")).toBeNull();
     expect(ner("Tour de Cou Cairn Malawi Polar Plush Rouge")).toBeNull();
     expect(ner("Nike Plush Knit LM mittens")).toBeNull();
-    expect(ner("Pokemon Pikachu wallet")).toBeNull();
+    // Wallets are on the list of types Galaxus asked to remove (« Portemonnaie », 10.11.2026); they left as Sneakers.
+    expect(ner("Pokemon Pikachu wallet")).toBe("product_type_block");
     expect(ner("Dainese Dry Under Helmet balaclava")).toBeNull();
   });
   it("keeps 226ERS apparel and pool slides", () => {

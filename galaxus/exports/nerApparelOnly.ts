@@ -1,3 +1,5 @@
+import type { GalaxusProductKind } from "@/galaxus/exports/galaxusCategoryPaths";
+
 /**
  * NER (French sport shop) on Galaxus: clothing + shoes, plus bags, eyewear and watch straps.
  * Titles are French (some EN/ES); many shoe titles are model-only ("Veja V-90"),
@@ -145,4 +147,43 @@ export function isNerApparelOrShoe(input: { title?: string | null; sizeRaw?: str
   if (gearAt >= 0 && (wearAt < 0 || gearAt <= wearAt) && !APPAREL_KIT_RE.test(title)) return false;
   if (wearAt >= 0) return true;
   return SHOE_SIZE_RE.test(size) || SHOE_RANGE_SIZE_RE.test(size) || APPAREL_SIZE_RE.test(size) || AGE_SIZE_RE.test(size);
+}
+
+/** Worn on the body, or carried on the back: what Galaxus and Théo agreed for NER. Watches, jewellery and luggage are not in it. */
+const NER_WORN_KINDS = new Set<GalaxusProductKind>([
+  "sneakers", "football_boots", "ballerinas", "espadrilles", "pumps", "slippers", "boots", "halbschuhe", "hiking_boots", "sandals", "flip_flops",
+  "running_shoes", "trail_shoes", "climbing_shoes", "bike_shoes", "golf_shoes", "tennis_shoes", "indoor_shoes", "water_shoes", "rain_boots",
+  "apparel", "arm_warmers", "light_jacket", "shorts", "trousers", "underwear", "socks", "sport_socks", "outdoor_jacket", "rain_jacket", "winter_jacket",
+  "running_jacket", "bike_jacket", "bike_jersey", "swim_trunks", "swimsuit", "outdoor_pants", "bike_pants", "outdoor_shirt", "functional_shirt", "pullover",
+  "tshirt", "hemd", "vest", "base_layer_top", "base_layer_bottom", "beanie", "headband", "cap", "hat", "gaiters", "sport_bra", "ski_mask", "dress",
+  "gloves", "scarf", "belt", "skirt", "blouse", "jeans", "coat", "suit", "jumpsuit", "bodysuit", "bikini", "bra", "pajama", "hosiery", "wristband",
+  "backpack", "waist_bag", "sunglasses",
+]);
+/** "Buckle", "grip" name a detail on a shoe or a glove ("Birkenstock Madrid Big Buckle", "Hestra Ergo Grip"). */
+const DETAIL_WORD_RE = /^(?:buckles?|grips?|kits?|skis?|c[aâ]bles?|valves?|disques?|selles?)$/i;
+
+/** "9" or "10.5" alone is a US or a UK size, nobody knows which: a shoe comes back only with a European size. */
+const EU_SHOE_SIZE_RE = /^(?:EU ?)?(?:1[6-9]|[2-4]\d|5[0-2])(?!\d)|^\d \d\/\d{2}$|^\d{2}[12]\/3|^W?\d{0,2}WIDE ?\d{0,2}$/i;
+const SHOE_KINDS = new Set<GalaxusProductKind>([...NER_WORN_KINDS].filter((k) => /shoes$|boots$|^(?:sneakers|ballerinas|espadrilles|pumps|slippers|halbschuhe|sandals|flip_flops)$/.test(k)));
+/** "L(59-62CM)", "S(51-54CM)": the size of a helmet. */
+const HEAD_SIZE_RE = /\(?\b(?:4[6-9]|5\d|6[0-5])(?:[.,]\d)?\s?-\s?(?:4[6-9]|5\d|6[0-6])(?:[.,]\d)?\s?CM\)?/i;
+
+/**
+ * isNerApparelOrShoe reads French and English nouns only. "CMP Fleecejacke" in 152CM, "REUSCH Herren Skihandschuhe", "Barts Witzia",
+ * "Fjällräven Räven 28" or a Shimano shoe in "WIDE41" were blocked although they are clothes, shoes and backpacks: some
+ * 31,000 articles on 30.12.2026. The category, read from the German noun, the maker or the size, decides for them.
+ */
+export function isNerWornByKind(input: { title?: string | null; sizeRaw?: string | null }, kind: GalaxusProductKind): boolean {
+  if (!NER_WORN_KINDS.has(kind)) return false;
+  const title = String(input.title ?? "");
+  const size = String(input.sizeRaw ?? "").trim();
+  if (!size || isNerOffSheet(title) || /\b(?:pendants?|silver 925|handkerchiefs?)\b/i.test(title)) return false;
+  if (SHOE_KINDS.has(kind) && !EU_SHOE_SIZE_RE.test(size)) return false;
+  if (kind === "apparel" && HEAD_SIZE_RE.test(size)) return false;
+  if (PART_FOR_RE.test(title) || TRAILING_GEAR_NOUN_RE.test(title.trim()) || BIKE_ACCESSORY_RE.test(title) || RACK_BAG_RE.test(title)) return false;
+  for (const m of title.matchAll(new RegExp(GEAR_TEXT_RE.source, "gi"))) {
+    const supportBra = /^support$/i.test(m[0]) && (kind === "sport_bra" || kind === "bra");
+    if (!DETAIL_WORD_RE.test(m[0]) && !supportBra) return false;
+  }
+  return true;
 }

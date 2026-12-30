@@ -54,7 +54,7 @@ import {
   mergePhysicalWithDropship,
   type PhysicalStockMap,
 } from "@/shopify/inventory/physicalAvailability";
-import { classifyGalaxusProductKind } from "@/galaxus/exports/productClassification";
+import { classifyGalaxusProductKind, isNerWithoutCategory } from "@/galaxus/exports/productClassification";
 import {
   appendGradedTradingCardToTitle,
   extractGradedTradingCardLabel,
@@ -99,6 +99,15 @@ function buildManufacturerKey(base: string, gtin: string | null, fallbackKey?: s
   const maxBaseLen = Math.max(0, 50 - suffix.length - 1);
   if (!cleanedBase || maxBaseLen <= 0) return suffix;
   return `${cleanedBase.slice(0, maxBaseLen)}-${suffix}`;
+}
+
+/** Galaxus refuses names over 100 characters ("Product name is too long"); 1,299 left like that on 29.12.2026. */
+export const GALAXUS_TITLE_MAX = 100;
+export function shortenGalaxusTitle(title: string): string {
+  if (title.length <= GALAXUS_TITLE_MAX) return title;
+  const cut = title.slice(0, GALAXUS_TITLE_MAX + 1);
+  const at = cut.lastIndexOf(" ");
+  return (at >= 60 ? cut.slice(0, at) : title.slice(0, GALAXUS_TITLE_MAX)).replace(/[\s,;:/&(–-]+$/, "");
 }
 
 function buildProductCategory(
@@ -294,6 +303,7 @@ export function buildMasterRowsFromCandidates(
           } as KickDbPayload)
         : null;
     const title = appendGradedTradingCardToTitle(fallbackTitle, supplierVariant?.sizeRaw ?? null);
+    const feedTitle = shortenGalaxusTitle(title);
     const rawKickdbJson = (product as any)?.rawJson ?? null;
     const supplierKey = parseSupplierKeyFromVariantId(supplierVariantId);
     const supplierProductType = supplierVariant?.supplierProductType ?? null;
@@ -307,6 +317,18 @@ export function buildMasterRowsFromCandidates(
       supplierProductType
     );
     const signals = extractKickdbClassificationSignals(rawKickdbJson);
+    if (
+      isNerWithoutCategory({
+        title: fallbackTitle,
+        brand: supplierBrand || payload?.brand || product?.brand || null,
+        sizeRaw: supplierVariant?.sizeRaw ?? null,
+        supplierKey,
+        productType: signals.productType ?? null,
+        breadcrumbAliases: signals.breadcrumbAliases,
+      })
+    ) {
+      continue;
+    }
     const noteDescription = readNoteText(supplierVariant?.manualNote, "descriptionText");
     let description = resolveGalaxusDescription({
       description: payload?.description ?? noteDescription ?? null,
@@ -343,10 +365,10 @@ export function buildMasterRowsFromCandidates(
       ManufacturerKey: manufacturerKey,
       BrandName: galaxusBrandName(supplierBrand || normalizeBrand(payload?.brand ?? product?.brand ?? "")),
       ProductCategory: category,
-      ProductTitle_de: title,
-      ProductTitle_en: title,
-      ProductTitle_ch: title,
-      VariantName: title,
+      ProductTitle_de: feedTitle,
+      ProductTitle_en: feedTitle,
+      ProductTitle_ch: feedTitle,
+      VariantName: feedTitle,
       LongDescription_de: description,
       MainImageUrl: images[0] ?? "",
       ImageUrl_1: images[1] ?? "",
@@ -372,6 +394,18 @@ export function buildSpecsRowsFromCandidates(exportCandidates: FeedExportCandida
     const traits = product?.traitsJson ?? null;
     const specSignals = extractKickdbClassificationSignals((product as any)?.rawJson ?? null);
     const specSupplierKey = parseSupplierKeyFromVariantId(String(variant?.supplierVariantId ?? ""));
+    if (
+      isNerWithoutCategory({
+        title: variant?.supplierProductName ?? product?.name ?? null,
+        brand: variant?.supplierBrand ?? product?.brand ?? null,
+        sizeRaw: variant?.sizeRaw ?? null,
+        supplierKey: specSupplierKey,
+        productType: specSignals.productType,
+        breadcrumbAliases: specSignals.breadcrumbAliases,
+      })
+    ) {
+      continue;
+    }
     const sizeSpecRow = buildGalaxusSizeSpecRow({
       providerKey,
       sizeRaw: variant?.sizeRaw ?? null,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { classifyNerGalaxusKind } from "@/app/lib/nerGalaxusCategories";
+import { shortenGalaxusTitle } from "@/galaxus/exports/masterSpecsFeed";
 import { resolveGalaxusProductCategoryPath } from "./productClassification";
 import { buildGalaxusSizeSpecRow, childSizeToCm, isOwnGarmentSizeKey } from "./sizeSpecifications";
 
@@ -59,7 +60,18 @@ describe("German titles and unknown nouns of NER shops", () => {
   });
   it("keeps ski jackets on a leaf Galaxus accepts, and tights out of the trousers", () => {
     expect(leaf("CMP Twill-Skijacke mit abnehmbarer Kapuze", "CMP", "176")).toBe("Winterjacken");
-    expect(classifyNerGalaxusKind({ title: "Falke High Waist 20 DEN Damen Strumpfhose", brand: "Falke" })).toBeNull();
+    expect(classifyNerGalaxusKind({ title: "Falke High Waist 20 DEN Damen Strumpfhose", brand: "Falke" })).toBe("hosiery");
+  });
+  it("sends XXS where the shop writes 2XS, which Galaxus refuses", () => {
+    expect(ner("CMP Stretch hiking pants", "CMP", "2XS")).toEqual(["Trouser size", "XXS"]);
+    expect(ner("Level Beam gloves", "Level", "2XS")).toEqual(["Glove size", "XXS"]);
+    expect(ner("Nike Park 20 short sleeve T-shirt", "Nike", "2XS")).toEqual(["Clothing size", "XXS"]);
+  });
+  it("cuts a name at a word, within the 100 characters Galaxus takes", () => {
+    const long = "Carhartt FR Relaxed Straight Steel Rugged Flex Canvas Multi-norm Double-front Cargo Dungaree Trousers Black";
+    expect(shortenGalaxusTitle(long)).toBe("Carhartt FR Relaxed Straight Steel Rugged Flex Canvas Multi-norm Double-front Cargo Dungaree");
+    expect(shortenGalaxusTitle("Nike Dunk Low")).toBe("Nike Dunk Low");
+    expect(shortenGalaxusTitle("x".repeat(130))).toHaveLength(100);
   });
   it("a garment size without a known noun is not a sneaker, a shoe size still is", () => {
     expect(leaf("Lacoste Mon Premier set 3 units", "Lacoste", "3MONTHS")).toBe("Shirts");
