@@ -8,13 +8,10 @@ import type { SurplusBookHit, SurplusSource } from "@/lib/warehouse/surplus";
  * shipping source: every unit a code ever named, and the catalogue barcode of a StockX SKU + size.
  */
 
+/** False only when the table does not exist (a database without the order book). A database that does not answer throws. */
 async function hasBook(): Promise<boolean> {
-  try {
-    const rows = await prisma.$queryRaw<{ ok: string | null }[]>`SELECT to_regclass('"OrderBookUnit"')::text AS ok`;
-    return Boolean(rows[0]?.ok);
-  } catch {
-    return false;
-  }
+  const rows = await prisma.$queryRaw<{ ok: string | null }[]>`SELECT to_regclass('"OrderBookUnit"')::text AS ok`;
+  return Boolean(rows[0]?.ok);
 }
 
 const str = (v: unknown): string | null => {

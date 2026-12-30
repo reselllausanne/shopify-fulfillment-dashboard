@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
 import * as batches from "../batches";
 import * as cases from "../cases";
+import { findPutawayIssues, healSite } from "../heal";
 import * as locations from "../locations";
 import * as putaway from "../putaway";
 import * as units from "../units";
@@ -181,6 +182,16 @@ d("boxes of identical pieces (« Boîtes »)", () => {
     if (scan.kind === "CASE") expect(scan.case.status).toBe("RETIRED");
     await expectCode(cases.addToCase(w.db, { opKey: op("add"), code: created.case.code, quantity: 1 }, w.ctx), "UNIT_STATE_CONFLICT");
     await noDrift(w);
+  });
+
+  it("the repair pass sees a waiting box as one: no task, and no reserved place, for each of its other pieces", async () => {
+    const w = await makeBoxWorld();
+    const item = await makeItem(w.db);
+    const created = await cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: w.receiving.id, quantity: 4, print: false }, w.ctx);
+    expect(created.taskId).toBeTruthy();
+    expect((await findPutawayIssues(w.db, w.site.id)).filter((i) => i.type === "MISSING_TASK")).toEqual([]);
+    await healSite(w.db, { siteId: w.site.id, fix: true }, w.ctx);
+    expect(await count(w.db, `"WarehousePutawayTask" t JOIN "WarehouseUnit" u ON u."id" = t."unitId" WHERE u."caseId" = $1 AND t."status" IN ('PENDING', 'RESERVED')`, created.case.id)).toBe(1);
   });
 
   it("a box set down at the reception desk is put away as one", async () => {

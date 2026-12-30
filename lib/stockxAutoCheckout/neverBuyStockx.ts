@@ -30,10 +30,11 @@ export const NEVER_BUY_STOCKX: ReadonlyArray<{ token: string; label: string }> =
 /**
  * Underwear and socks are never bought on StockX (user 2026-12-11: "les chaussettes, comme les slips").
  * Plural "socks" only: Nike Sock Dart / Balenciaga Speed Sock are sneakers. "Slip" only as a word
- * on its own, never Slip-On, Slipper or Slipstream.
+ * on its own, never Slip-On, Slipper or Slipstream. One exception: "Crew Sock" is a sock (Alo Yoga, tried
+ * 50 times for a model StockX does not have, 2026-12-30).
  */
 const UNDERWEAR_SOCKS_RE =
-  /\b(socks|chaussettes?|boxers?|boxer\s*briefs?|briefs|underwear|unterw[äa]sche|unterhosen?|calzini|calzettoni)\b|\bslips?\b(?![-\s]?(?:on|ons)\b)|\bhanes\b/i;
+  /\b(socks|(?:crew|ankle|quarter)\b[^()]*\bsock|chaussettes?|boxers?|boxer\s*briefs?|briefs|underwear|unterw[äa]sche|unterhosen?|calzini|calzettoni)\b|\bslips?\b(?![-\s]?(?:on|ons)\b)|\bhanes\b/i;
 
 export function isUnderwearOrSocks(line: NeverBuyLine): boolean {
   const hay = `${line.title ?? ""} ${line.sku ?? ""}`;

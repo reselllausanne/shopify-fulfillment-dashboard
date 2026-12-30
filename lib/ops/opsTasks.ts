@@ -274,16 +274,6 @@ async function buyerStatus(): Promise<OpsBuyerStatusDto> {
 
 /* ------------------------------------------------------------------ Shopify */
 
-/** Bought and not cancelled, or served by our stock or by hand. */
-export function isSupplied(m: { supplierSource: string | null; stockxOrderNumber: string; stockxStatus: string }): boolean {
-  return m.supplierSource !== "STOCKX" || isLocalOrManualStockxRef(m.stockxOrderNumber) || (Boolean(m.stockxOrderNumber) && !m.stockxOrderNumber.startsWith("pp:") && !/CANCEL|REFUND/i.test(m.stockxStatus));
-}
-
-/** Pure: this pair was never supplied, and the order has another one that was: the parcel sent is that one's. */
-export function leftWithAnotherLine(supplied: ReadonlySet<string> | undefined, lineId: string, isSuppliedLine: boolean): boolean {
-  return !isSuppliedLine && [...(supplied ?? [])].some((id) => id !== lineId);
-}
-
 async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warnings: string[]): Promise<Draft[]> {
   const since = new Date(now - SHOPIFY_WINDOW_MS);
   const orders = await prisma.shopifyOrder.findMany({
@@ -303,8 +293,12 @@ async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warning
     ).map((r) => r.shopifyOrderId)
   );
   const shippedOrder = (o: { shopifyOrderId: string } | null | undefined) => Boolean(o && fulfilled.has(o.shopifyOrderId));
-  // …but a parcel of an order in two parts says nothing of the pair nobody bought (#8013, #8047: their reason was lost).
-  const suppliedLines = new Map<string, Set<string>>();
+  // One label says nothing of the other lines: #8013 and #8047 left in part, and the pair still to buy lost the
+  // buyer's word (« jamais essayée » in the morning list, never looked for elsewhere, 2026-12-30). The order book knows.
+  const stillToBuy = new Set(
+    (await prisma.orderBookUnit.findMany({ where: { channel: "SHOPIFY", state: "ORDERED" }, select: { lineRef: true } })).map((u) => u.lineRef.replace(/\D/g, ""))
+  );
+  const shippedLine = (o: { shopifyOrderId: string } | null | undefined, lineId: string) => shippedOrder(o) && !stillToBuy.has(lineId);
   const alive = (name: string) => {
     const o = byName.get(norm(name));
     return o && !o.cancelledAt && orderIsBuyable(o) ? o : null;
@@ -333,15 +327,7 @@ async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warning
     },
   });
   const matchByLine = new Map<string, (typeof matches)[number]>();
-  for (const m of matches) {
-    const lineId = String(m.shopifyLineItemId).replace(/\D/g, "") || m.shopifyLineItemId;
-    matchByLine.set(lineId, m);
-    if (!isSupplied(m)) continue;
-    const name = norm(m.shopifyOrderName);
-    suppliedLines.set(name, (suppliedLines.get(name) ?? new Set()).add(lineId));
-  }
-  const shippedLine = (o: { shopifyOrderId: string; orderName: string }, lineId: string, supplied: boolean) =>
-    shippedOrder(o) && !leftWithAnotherLine(suppliedLines.get(norm(o.orderName)), lineId, supplied);
+  for (const m of matches) matchByLine.set(String(m.shopifyLineItemId).replace(/\D/g, "") || m.shopifyLineItemId, m);
 
   const drafts: Draft[] = [];
   const seenLine = new Set<string>();
@@ -432,8 +418,7 @@ async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warning
               cancelled: !live && !served,
             }
           : null,
-        // An extra unit of a line has no link of its own: the parcel took the first one.
-        shipped: shippedLine(order, unitIndex ? `${m[1]}:u${unitIndex}` : m[1], Boolean(live || served)),
+        shipped: shippedLine(order, m[1]),
         servedElsewhere: served,
         warehouseInQueue: true,
       },
@@ -476,7 +461,7 @@ async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warning
           checkoutType: match.stockxCheckoutType,
           cancelled,
         },
-        shipped: shippedLine(order, lineId, !cancelled),
+        shipped: shippedLine(order, lineId),
         servedElsewhere: false,
         warehouseInQueue: true,
       },

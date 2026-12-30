@@ -26,6 +26,12 @@ describe("never buy underwear and socks", () => {
   });
 });
 
+describe("a sock written in the singular", () => {
+  it("is still a sock when the title says crew, ankle or quarter", () => {
+    expect(isNeverBuyStockx({ title: "Alo Yoga Alo Unisex Half-Crew Throwback Sock Black/White (Single pack, M)" })).toMatchObject({ blocked: true, label: "underwear_socks" });
+  });
+});
+
 describe("never buy Saucony ProGrid Omni 9 Black Silver Grey", () => {
   it("blocks by title, style and GTIN", () => {
     expect(isNeverBuyStockx({ title: "Saucony ProGrid Omni 9 Black Silver Grey (44.5)" }).blocked).toBe(true);

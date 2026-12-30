@@ -2,13 +2,16 @@ import { prisma } from "@/app/lib/prisma";
 import { isTerminalStockxBuyStatus } from "@/lib/stockxBuyer/refundRelease";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 import type { EdiCancelItem } from "./opentrans/cancel";
-import { eolnEligible, type VerdictReading } from "./followUpRules";
+import { eolnEligible, eolnLineServedByStockxBuyer, type VerdictReading } from "./followUpRules";
 import { sendOutgoingEdi } from "./service";
 import { CANCEL_REQUEST_EVENT, CANCEL_RESPONSE_EVENT } from "./cancelRequests";
 
 /**
- * EOLN by itself: a Galaxus position the buyer cannot serve (no seller, not on StockX, far too expensive) for long
+ * EOLN by itself: a Galaxus position the StockX buyer cannot serve (no seller left, far too expensive) for long
  * enough is cancelled at Galaxus, then closed on our side so nothing else tries to buy or invoice it.
+ *
+ * Only lines the StockX buyer serves: partner stock (NER_, GLD_), our own shelf (WHS_) and lines with a buy-source
+ * override are delivered another way and are never cancelled here (see EOLN_UNBUYABLE_STATUSES).
  *
  * Théo, 2026-12-15: "tout ce qui est vendu et qu'il n'y a plus d'offres chez le vendeur ou que c'est beaucoup trop
  * cher, ça on peut automatiquement envoyer", with the whole history closed behind it.
@@ -44,7 +47,11 @@ export async function findEolnCandidates(opts: { now?: Date; minAgeMs?: number; 
       id: true,
       orderId: true,
       supplierPid: true,
+      supplierVariantId: true,
+      supplierSku: true,
       providerKey: true,
+      productName: true,
+      description: true,
       gtin: true,
       buyerPid: true,
       quantity: true,
@@ -55,7 +62,9 @@ export async function findEolnCandidates(opts: { now?: Date; minAgeMs?: number; 
     take: 2000,
     orderBy: { createdAt: "asc" },
   });
-  const open = lines.filter((l) => l.stockxMatches.every((m) => isTerminalStockxBuyStatus(m.stockxStatus)) && l.externalBuys.length === 0);
+  const open = lines.filter(
+    (l) => eolnLineServedByStockxBuyer(l) && l.stockxMatches.every((m) => isTerminalStockxBuyStatus(m.stockxStatus)) && l.externalBuys.length === 0
+  );
   if (!open.length) return [];
 
   const orderIds = [...new Set(open.map((l) => l.orderId))];

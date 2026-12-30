@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import type { WarehouseDb } from "./db";
 import { isWarehouseError } from "./errors";
 import { getSaleBoard } from "./saleLines";
-import { bestSaleCandidate, listSaleCandidates, releaseReservation, reserveUnitForLine } from "./sales";
+import { AUTO_RESERVE_PREFIX, bestSaleCandidate, listSaleCandidates, releaseReservation, reservationTouched, reserveUnitForLine } from "./sales";
 import { SYSTEM_ACTOR } from "./types";
 
 /**
@@ -21,7 +21,7 @@ import { SYSTEM_ACTOR } from "./types";
  * (terms.auto) that nobody touched since: a pair a person scanned for the parcel is put back by a person, as before.
  */
 
-const AUTO_PREFIX = "auto-reserve:";
+const AUTO_PREFIX = AUTO_RESERVE_PREFIX;
 /** Action key of one automatic reservation. Line refs may hold characters an action key refuses (gid://…/LineItem/…). */
 const reserveKey = (channel: string, lineRef: string, unitId: string) =>
   `${AUTO_PREFIX}${channel.replace(/[^A-Za-z0-9_]/g, "").slice(0, 30)}:${createHash("sha256").update(`${lineRef}\u0000${unitId}`).digest("hex").slice(0, 40)}`;
@@ -47,10 +47,13 @@ export async function autoReserveOpenLines(db: WarehouseDb, opts: { seenSince: D
     try {
       // Strict: our own pairs are ranked on the catalogue price, never on a guess when it cannot be read.
       const candidates = await listSaleCandidates(db, [line.gtin], { allowStorageOnly: true, strictCatalog: true });
-      for (let i = 0; i < line.missing; i += 1) {
-        const best = bestSaleCandidate(line.gtin, candidates.filter((c) => !taken.has(c.unitId)));
+      // Pairs given back from this line before (by a person, or when the order was cancelled): never forced back on it.
+      // The next pair is tried instead: the line used to choose the same pair at every pass and stay without any.
+      const givenBack = new Set<string>();
+      let need = line.missing;
+      while (need > 0) {
+        const best = bestSaleCandidate(line.gtin, candidates.filter((c) => !taken.has(c.unitId) && !givenBack.has(c.unitId)));
         if (!best) break;
-        taken.add(best.unitId);
         const r = await reserveUnitForLine(
           db,
           {
@@ -66,7 +69,15 @@ export async function autoReserveOpenLines(db: WarehouseDb, opts: { seenSince: D
           },
           SYSTEM_ACTOR
         );
-        if (!r.replayed) out.reserved += 1;
+        if (r.replayed) {
+          const active = await db.$queryRaw<{ id: string }[]>(Prisma.sql`SELECT "id" FROM "WarehouseSaleAllocation" WHERE "id" = ${r.allocationId} AND "status" = 'ACTIVE'`);
+          if (!active.length) {
+            givenBack.add(best.unitId);
+            continue;
+          }
+        } else out.reserved += 1;
+        taken.add(best.unitId);
+        need -= 1;
       }
     } catch (err) {
       // One line that cannot be served never stops the others; it stays « à prendre » on the board for a person.
@@ -77,7 +88,7 @@ export async function autoReserveOpenLines(db: WarehouseDb, opts: { seenSince: D
   for (const line of board.toPutBack) {
     for (const a of line.reserved) {
       if ((a.terms as { auto?: unknown } | null)?.auto !== true) continue;
-      if (await touchedSince(db, a.id, a.unitId, a.createdAt)) continue;
+      if (await reservationTouched(db, a)) continue;
       try {
         await releaseReservation(db, { opKey: `${AUTO_PREFIX}release:${a.id}`, allocationId: a.id, reason: `Commande ${line.orderRef} annulée avant préparation` }, SYSTEM_ACTOR);
         out.released += 1;
@@ -88,17 +99,4 @@ export async function autoReserveOpenLines(db: WarehouseDb, opts: { seenSince: D
     }
   }
   return out;
-}
-
-/** A person handled the pair since it was reserved here: scanned it for the parcel, or moved it. */
-async function touchedSince(db: WarehouseDb, allocationId: string, unitId: string, since: string): Promise<boolean> {
-  const rows = await db.$queryRaw<{ n: number }[]>(Prisma.sql`
-    SELECT (
-      (SELECT count(*) FROM "WarehouseOperation" o
-        WHERE o."kind" LIKE 'SALE_%' AND o."result"->>'allocationId' = ${allocationId} AND o."opKey" NOT LIKE ${`${AUTO_PREFIX}%`})
-      + (SELECT count(*) FROM "WarehouseMovement" m
-        WHERE m."unitId" = ${unitId} AND m."createdAt" > ${new Date(since)}
-          AND m."type" NOT IN ('ALLOCATE', 'LABEL_PRINT', 'LABEL_REPRINT', 'LABEL_VERIFIED'))
-    )::int AS n`);
-  return (rows[0]?.n ?? 0) > 0;
 }

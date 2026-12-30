@@ -94,7 +94,7 @@ export default function DeparturePage() {
         </div>
       </div>
 
-      <ScanInput prompt="Scanne l'étiquette Poste du colis" hint="L'étiquette collée sur le colis, pas celle du fournisseur." busy={flow.busy} onScan={flow.submit} />
+      <ScanInput prompt="Scanne l'étiquette Poste du colis" hint="L'étiquette collée sur le colis, pas celle du fournisseur." busy={flow.busy} queued={flow.waiting} onScan={flow.submitQueued} />
       <FeedbackBanner feedback={flow.feedback}>
         {last ? (
           <div className="mt-1 text-sm">

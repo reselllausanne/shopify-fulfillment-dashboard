@@ -1,5 +1,6 @@
 import { dedicatedFamilies, effectiveFamily } from "./familyFilter";
 import { familyLabel, levelFamiliesFor, type FamilyFacts } from "./productFamily";
+import { levelCapacitySql } from "./levelRoom";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import {
@@ -354,9 +355,11 @@ export async function getPutawayBacklog(conn: WarehouseConn, siteId: string): Pr
       GROUP BY u."boxProfile", i."id"`),
     conn.$queryRaw<{ family: string; levels: number; free: number }[]>(Prisma.sql`
       SELECT l."productFamily" AS "family", count(*)::int AS "levels",
-             coalesce(sum(CASE WHEN l."manuallyFull" THEN 0 ELSE greatest(l."capacity" - l."occupiedCount" - l."reservedCount", 0) END), 0)::int AS "free"
+             -- The same room putaway reserves on (levelRoom.ts): estimated for an unsized shoe level, open-ended without any size.
+             coalesce(sum(CASE WHEN l."manuallyFull" THEN 0 WHEN ${levelCapacitySql("l")} IS NULL THEN 1000
+                               ELSE greatest(${levelCapacitySql("l")} - l."occupiedCount" - l."reservedCount", 0) END), 0)::int AS "free"
       FROM "WarehouseLocation" l
-      WHERE l."siteId" = ${siteId} AND l."kind" = 'LEVEL' AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."capacity" IS NOT NULL
+      WHERE l."siteId" = ${siteId} AND l."kind" = 'LEVEL' AND l."holdsUnits" = true AND l."status" = 'ACTIVE'
       GROUP BY l."productFamily"`),
     dedicatedFamilies(conn, siteId),
   ]);

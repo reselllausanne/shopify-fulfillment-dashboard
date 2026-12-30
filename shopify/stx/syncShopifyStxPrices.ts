@@ -314,6 +314,17 @@ function exactSizeLabel(value: string | null | undefined): string {
 }
 
 /**
+ * "US M", "M" → "M"; "2XL" → "XXL"; "US 9", "" → null. Our own page title "/L" is "M/L": the maker of the pages took
+ * the M for « men's ».
+ */
+function letterSize(value: string | null | undefined): string | null {
+  const v = String(value ?? "").toUpperCase().replace(/^US\s+/, "").replace(/\s+/g, "").replace(/^\//, "M/");
+  const one = "(?:X{0,5}S|M|X{0,5}L|[2-6]XL)";
+  if (!new RegExp(`^${one}(?:/${one})?$`).test(v)) return null;
+  return v.replace(/([2-6])XL/g, (_, n) => `${"X".repeat(Number(n))}L`);
+}
+
+/**
  * Pick the single Shopify variant that matches size EU (title) or US (metafield).
  * Returns null when 0 or >1 candidates — never guess under ambiguity.
  */
@@ -336,6 +347,14 @@ export function pickShopifyVariantBySize<
   if (byEu.length > 1) return null;
   const byUs = variants.filter((v) => sharesSizeToken(v.usSize?.value, sizeUs));
   if (byUs.length === 1) return byUs[0]!;
+
+  // Clothing without EU size: the page's US size is empty for every M (read as « men's »), so its price and stock were
+  // never followed without a barcode (2026-12-30: Stone Island tee M on sale, sold out on StockX).
+  const letter = byUs.length === 0 ? letterSize(sizeUs) : null;
+  if (letter) {
+    const byLetter = variants.filter((v) => letterSize(v.title) === letter);
+    if (byLetter.length === 1) return byLetter[0]!;
+  }
 
   if (isPlaceholderKickdbOneSize(sizeEu, sizeUs)) {
     const oneSize = variants.filter(

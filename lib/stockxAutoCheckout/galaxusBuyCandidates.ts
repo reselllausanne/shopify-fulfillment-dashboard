@@ -14,7 +14,7 @@ import { isNeverBuyStockx, NEVER_BUY_STOCKX_REASON } from "@/lib/stockxAutoCheck
 import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
 import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
 import { stockxStatusNotTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
-import { kickdbSizeVerdict, normalizeEuLabel } from "@/lib/stockxAutoCheckout/kickdbSizeUs";
+import { euSizeNumber, euSizesDiffer, kickdbSizeVerdict } from "@/lib/stockxAutoCheckout/kickdbSizeUs";
 
 /** Reason when the barcode's StockX size and the size Galaxus sold disagree and the chart cannot settle it. */
 export const SIZE_CONFLICT_REASON = "size_conflict";
@@ -26,10 +26,22 @@ export const SIZE_CONFLICT_REASON = "size_conflict";
  * 40 for orders in 44. Galaxus and Nike agree with each other; the sold size wins.
  */
 export function codeSizeDisagrees(codeEu: string | null | undefined, soldEu: string | null | undefined): boolean {
-  const a = Number(normalizeEuLabel(String(codeEu ?? "")));
-  const b = Number(normalizeEuLabel(String(soldEu ?? "")));
-  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 16 || b < 16) return false;
-  return Math.abs(a - b) > 0.01;
+  return euSizesDiffer(codeEu, soldEu);
+}
+
+/**
+ * Pure. One barcode can sit on two sizes of the same shoe ("197634742465" on EU 41 1/3 and
+ * "0197634742465" on EU 43 1/3, order 219329350 on 2026-12-30; 1,346 barcodes that day). The row of the
+ * size Galaxus sold comes first, then the row with the barcode written exactly as sold, then the first one.
+ */
+export function pickRowForSoldSize<T extends { gtin?: string | null; sizeEu?: string | null }>(
+  rows: T[],
+  sold: { gtin: string; sizeEu: string | null }
+): T | null {
+  const want = euSizeNumber(sold.sizeEu);
+  const sameSize = want == null ? [] : rows.filter((r) => euSizeNumber(r.sizeEu) != null && !euSizesDiffer(r.sizeEu, sold.sizeEu));
+  const pool = sameSize.length ? sameSize : rows;
+  return pool.find((r) => r.gtin === sold.gtin) ?? pool[0] ?? null;
 }
 
 /** StockX ?size= token from a chart verdict, written so the checkout reads it back unchanged. */
@@ -97,12 +109,25 @@ export function galaxusTitleMatchesProductName(title: string, productName: strin
   return n.startsWith(`${prefix} `) || prefix.split(" ").length <= 2;
 }
 
+/**
+ * Pure. The words that preselect StockX names for a Galaxus title. The first two words may be a brand Galaxus adds
+ * and StockX does not write ("ASICS Onitsuka Tiger Mexico 66 …"): asking for "asics" found nothing, and the pair of
+ * order 212288632 was never bought (2026-12-30).
+ */
+export function titleSearchWords(title: string): string[] {
+  const pick = (words: string[]) =>
+    Array.from(new Set(words.filter((w) => w.length >= 4)))
+      .sort((a, b) => b.length - a.length)
+      .slice(0, 4);
+  const words = normalizeProductTitle(title).split(" ");
+  const tail = pick(words.slice(2));
+  return tail.length >= 2 ? tail : pick(words);
+}
+
 async function resolveSlugByTitle(title: string): Promise<{ urlKey: string; styleId: string | null } | null> {
   const norm = normalizeProductTitle(title);
   if (norm.length < 12) return null;
-  const tokens = Array.from(new Set(norm.split(" ").filter((w) => w.length >= 4)))
-    .sort((a, b) => b.length - a.length)
-    .slice(0, 4);
+  const tokens = titleSearchWords(title);
   if (tokens.length < 2) return null;
   const rows = await prisma.kickDBProduct
     .findMany({
@@ -111,7 +136,7 @@ async function resolveSlugByTitle(title: string): Promise<{ urlKey: string; styl
         AND: tokens.map((w) => ({ name: { contains: w, mode: "insensitive" as const } })),
       },
       select: { urlKey: true, styleId: true, name: true },
-      take: 50,
+      take: 200,
     })
     .catch(() => []);
   const hits = rows.filter((r) => r.urlKey && galaxusTitleMatchesProductName(title, String(r.name ?? "")));
@@ -146,11 +171,11 @@ export function sizeEuFromGalaxusLine(line: {
     return "OS";
   }
   const m =
-    title.match(/\(\s*EU\s*([0-9]+(?:[.,][0-9]+)?)\s*\)/i) ||
-    title.match(/\(\s*([0-9]+(?:[.,][0-9]+)?)\s*\)\s*$/) ||
-    title.match(/\(\s*([0-9]+(?:[.,][0-9]+)?)\s*\)/);
+    title.match(/\(\s*EU\s*([0-9]+(?:[.,][0-9]+)?(?:\s+[12]\/3)?)\s*\)/i) ||
+    title.match(/\(\s*([0-9]+(?:[.,][0-9]+)?(?:\s+[12]\/3)?)\s*\)\s*$/) ||
+    title.match(/\(\s*([0-9]+(?:[.,][0-9]+)?(?:\s+[12]\/3)?)\s*\)/);
   if (!m?.[1]) return null;
-  return m[1].replace(",", ".").trim();
+  return m[1].replace(",", ".").replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -242,8 +267,11 @@ export async function resolveGalaxusStxBuyCandidate(input: {
   }
 
   const gtin = String(line.gtin ?? "").trim() || null;
+  /** The EU size Galaxus itself wrote (line or title), before any StockX row is read. */
+  const soldEu = sizeEuFromGalaxusLine({ size: line.size, productName: line.productName, description: line.description });
   let sv: {
     supplierVariantId: string;
+    gtin: string | null;
     providerKey: string | null;
     supplierSku: string | null;
     sizeRaw: string | null;
@@ -254,11 +282,13 @@ export async function resolveGalaxusStxBuyCandidate(input: {
   } | null = null;
 
   if (gtin) {
-    sv = await prisma.supplierVariant.findFirst({
+    const rows = await prisma.supplierVariant.findMany({
       where: { gtin: { in: gtinLookupVariants(gtin) }, supplierVariantId: { startsWith: STX_PREFIX } },
       orderBy: [{ lastSyncAt: "desc" }, { updatedAt: "desc" }],
+      take: 10,
       select: {
         supplierVariantId: true,
+        gtin: true,
         providerKey: true,
         supplierSku: true,
         sizeRaw: true,
@@ -268,6 +298,19 @@ export async function resolveGalaxusStxBuyCandidate(input: {
         deliveryType: true,
       },
     });
+    // The EU size comes from the StockX chart row: sizeRaw is the US size on many of our rows ("9W").
+    const euById = new Map<string, string | null>();
+    if (rows.length > 1) {
+      const chart = await prisma.kickDBVariant.findMany({
+        where: { kickdbVariantId: { in: rows.map((r) => r.supplierVariantId.slice(STX_PREFIX.length)) } },
+        select: { kickdbVariantId: true, sizeEu: true },
+      });
+      for (const c of chart) euById.set(c.kickdbVariantId, c.sizeEu);
+    }
+    sv = pickRowForSoldSize(
+      rows.map((r) => ({ ...r, sizeEu: euById.get(r.supplierVariantId.slice(STX_PREFIX.length)) ?? r.sizeRaw })),
+      { gtin, sizeEu: soldEu }
+    );
     // The buyer pays StockX: a size we list at a GOAT price keeps StockX's own price here.
     if (sv) sv = await stockxRowAlone(sv);
   }
@@ -278,12 +321,14 @@ export async function resolveGalaxusStxBuyCandidate(input: {
   /** EU size on the same KickDB row as the label: what StockX says this barcode is. */
   let codeEu: string | null = null;
   if (gtin) {
-    const kv = await prisma.kickDBVariant
-      .findFirst({
+    const kvRows = await prisma.kickDBVariant
+      .findMany({
         where: { gtin: { in: gtinLookupVariants(gtin) }, sizeUs: { not: null } },
-        select: { sizeUs: true, sizeEu: true },
+        select: { gtin: true, sizeUs: true, sizeEu: true },
+        take: 10,
       })
-      .catch(() => null);
+      .catch(() => []);
+    const kv = pickRowForSoldSize(kvRows, { gtin, sizeEu: soldEu });
     sizeUsLabel = kv?.sizeUs?.trim() || null;
     if (sizeUsLabel) codeEu = kv?.sizeEu?.trim() || null;
   }
@@ -350,7 +395,7 @@ export async function resolveGalaxusStxBuyCandidate(input: {
           // NB 990v5 W, EU 40.5). sizeRaw only when neither the line nor the name has a size.
           size:
             line.size ??
-            (sizeEuFromGalaxusLine({ productName: line.productName, description: line.description }) ? null : sv?.sizeRaw) ??
+            (soldEu ? null : sv?.sizeRaw) ??
             null,
           productName: line.productName,
           description: line.description,
@@ -362,10 +407,9 @@ export async function resolveGalaxusStxBuyCandidate(input: {
   // Only a size Galaxus itself wrote (line or title) is the sold size; the StockX sizeRaw fallback
   // is the same mis-sized source as the label, so a disagreement there cannot be settled.
   if (!input.oneSize && sizeUsLabel && codeSizeDisagrees(codeEu, sizeEU)) {
-    const soldByGalaxus = sizeEuFromGalaxusLine({ size: line.size, productName: line.productName, description: line.description });
-    const verdict = soldByGalaxus ? await kickdbSizeVerdict(slug, sizeEU).catch(() => null) : null;
+    const verdict = soldEu ? await kickdbSizeVerdict(slug, sizeEU).catch(() => null) : null;
     console.warn(
-      `[STOCKX-AUTO] galaxus size conflict ${order.galaxusOrderId} gtin=${gtin} code=EU ${codeEu} (${sizeUsLabel}) sold=EU ${sizeEU} from=${soldByGalaxus ? "galaxus" : "stockx"} chart=${verdict?.kind ?? "-"}`
+      `[STOCKX-AUTO] galaxus size conflict ${order.galaxusOrderId} gtin=${gtin} code=EU ${codeEu} (${sizeUsLabel}) sold=EU ${sizeEU} from=${soldEu ? "galaxus" : "stockx"} chart=${verdict?.kind ?? "-"}`
     );
     if (verdict?.kind === "exact") sizeUsLabel = labelFromChartToken(verdict.us);
     else if (verdict?.kind === "eu_only") sizeUsLabel = null;

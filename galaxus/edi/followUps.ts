@@ -6,8 +6,12 @@ import { flag } from "./followUpRules";
 /**
  * The EDI messages we send after the order, on the worker's clock:
  *   CANR  answer to a Galaxus cancel request       GALAXUS_EDI_CANR_AUTO     default on  (a CANP must be answered)
- *   EOLN  we cancel what we cannot deliver          GALAXUS_EDI_EOLN_AUTO     default off until Galaxus enables it
- *   ORDR  new arrival dates from the StockX buys    GALAXUS_EDI_ORDR_UPDATES  default off until Galaxus enables it
+ *   EOLN  we cancel what we cannot deliver          GALAXUS_EDI_EOLN_AUTO     default off
+ *   ORDR  new arrival dates from the StockX buys    GALAXUS_EDI_ORDR_UPDATES  default on since 2026-12-30
+ *
+ * 2026-12-30: Galaxus validated the tests and reads EOLN on Live. Théo: date updates go on; "aucune annulation
+ * automatique" before we are fully sure it is the right choice, so EOLN stays off and nothing is cancelled by itself.
+ * ORDR is a base message: it never needed an activation on the Galaxus side.
  */
 
 export type FollowUpSummary = {
@@ -40,7 +44,7 @@ export async function runEdiFollowUps(opts: { dryRun?: boolean; now?: Date; only
     } else summary.skipped.push("eoln");
   }
   if (only.includes("ordr")) {
-    if (flag("GALAXUS_EDI_ORDR_UPDATES", false)) {
+    if (flag("GALAXUS_EDI_ORDR_UPDATES", true)) {
       try {
         summary.ordr = await sendOrdrUpdates({ dryRun: opts.dryRun, now: opts.now });
       } catch (err) {

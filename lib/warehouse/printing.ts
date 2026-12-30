@@ -999,7 +999,13 @@ export async function runLocalPrintJobs(
       error = (err instanceof Error ? err.message : String(err)).slice(0, 280) || "Échec d'impression";
     }
     for (const job of batch) {
-      await reportPrintJob(db, { jobId: job.id, claimToken: job.claimToken, outcome: error ? "FAILED" : "SENT", error }, ctx);
+      // One report that cannot be written (busy database, claim past its deadline) never stops the run: the labels
+      // claimed after it would all stay unsent and turn « incertain », which nothing sends again by itself.
+      try {
+        await reportPrintJob(db, { jobId: job.id, claimToken: job.claimToken, outcome: error ? "FAILED" : "SENT", error }, ctx);
+      } catch {
+        // The sweep marks this one « incertain » for a person; the others go on.
+      }
       if (error) failed += 1;
       else sent += 1;
     }
