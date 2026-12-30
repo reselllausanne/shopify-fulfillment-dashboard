@@ -572,7 +572,19 @@ export default function PackingPage() {
     }
     for (const key of keys) {
       const s = others.find((o) => o.row.key === key);
-      if (s) await intoOrderParcel(s.row, null, null, "MANUAL");
+      if (!s) continue;
+      // A piece of a stock box: it leaves the stock with the parcel, reserved for its line as when it is scanned.
+      const piece = isBoxPiece(s.row) ? s.row.pair!.unitId : null;
+      const got = await intoOrderParcel(s.row, piece, null, "MANUAL");
+      // Refused (said on the screen): the parcel stays open, it never leaves without a pair the person ticked.
+      if (!got) return;
+      if (!piece || !linked) continue;
+      const refused = await holdPair(piece, s.row, Boolean(s.row.pair?.allocationId));
+      if (refused) {
+        await orders.store.remove([got.parceled]);
+        flow.notify("error", "Paire non réservée.", errorMessage(refused.error));
+        return;
+      }
     }
     await closeOrder(parcelNow());
   };
