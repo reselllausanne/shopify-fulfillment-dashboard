@@ -90,11 +90,12 @@ export async function findGoatJobs(order?: string): Promise<Array<GoatJob & { or
   const wanted = units.filter((u) => sales.has(u.id));
   if (!wanted.length) return [];
   const [todo, prices] = await Promise.all([buildTodo(prisma, new Date(), { elsewhere: false }), salePrices(wanted)]);
+  const styles = new Map(await Promise.all(wanted.map(async (u) => [u.id, styleOfSku(u.sku, u.sizeLabel) ?? (await styleOfUnit(u.gtin).catch(() => null))] as const)));
   const toBuy = new Set(todo.units.filter((u) => u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED").map((u) => u.id));
   return wanted.flatMap((u) => {
     const s = sales.get(u.id)!;
     if (!toBuy.has(u.id) || !s.slug) return [];
-    return [{ key: unitKey(u)!, unitId: u.id, orderRef: u.orderRef, title: u.productName, channel: u.channel === "SHOPIFY" ? ("SHOPIFY" as const) : ("GALAXUS" as const), saleChf: prices.get(u.id) ?? null, goatId: s.goatId, slug: s.slug, sizeUs: s.sizeUs, url: s.url, knownChf: s.chf, stuck: Date.now() - u.orderedAt.getTime() >= ALERT_MAX_AGE_MS, orderedAt: u.orderedAt }];
+    return [{ key: unitKey(u)!, unitId: u.id, orderRef: u.orderRef, title: u.productName, channel: u.channel === "SHOPIFY" ? ("SHOPIFY" as const) : ("GALAXUS" as const), saleChf: prices.get(u.id) ?? null, goatId: s.goatId, slug: s.slug, sizeUs: s.sizeUs, style: styles.get(u.id) ?? null, sizeEu: u.sizeLabel, url: s.url, knownChf: s.chf, stuck: Date.now() - u.orderedAt.getTime() >= ALERT_MAX_AGE_MS, orderedAt: u.orderedAt }];
   });
 }
 

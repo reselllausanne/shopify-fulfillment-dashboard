@@ -119,7 +119,7 @@ export function heldMessage(items: readonly Held[]): NtfyMessage {
   if (items.length === 1) return { title: items[0]!.title, message: items[0]!.message, priority: items[0]!.priority, ...(items[0]!.click ? { click: items[0]!.click } : {}) };
   const hour = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", hour: "2-digit", minute: "2-digit" });
   return {
-    title: `${items.length} alertes en attente`,
+    title: `${items.length} messages arrivés en retard`,
     message: items.map((h) => `• ${hour.format(new Date(h.at))} ${h.title} : ${h.message.replace(/\s*\n\s*/g, " ").slice(0, 220)}`).join("\n"),
     priority: items.some((h) => h.priority === "urgent" || h.priority === "high") ? "high" : "default",
   };

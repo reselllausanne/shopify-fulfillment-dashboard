@@ -17,7 +17,7 @@ Chaque point a un numéro. Pour en faire corriger un, il suffit de donner le num
 | A8 | Règle « page stable » appliquée même après un release. |
 | A9 | Une ligne Galaxus refusée dans les dernières 24 h ne retient plus les Shopify standard. |
 | A10 | Notif « En revue #… » dès qu'une ligne passe en revue, avec la raison. Express non achetée : notif après 3 h (avant 12 h). |
-| E1 | Rapport du matin à 08:00 (achetées 24 h, Express en attente, lignes en revue par raison, échecs). |
+| E1 | (Remplacé le 30.12.2026 par la liste du matin, `troubleWatch.ts`.) Rapport du matin à 08:00 (achetées 24 h, Express en attente, lignes en revue par raison, échecs). |
 
 ## A. Bugs à corriger (liste du 14.12)
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrivalChanges, arrivalDays, eolnEligible, flag } from "./followUpRules";
+import { arrivalChanges, arrivalDays, eolnEligible, eolnLineServedByStockxBuyer, flag } from "./followUpRules";
 
 const h = 3_600_000;
 const now = new Date("2026-12-15T12:00:00Z");
@@ -16,6 +16,21 @@ describe("eolnEligible", () => {
     expect(eolnEligible([{ status: "held", decidedAt: at(1) }, { status: "no_sellers", decidedAt: at(70) }], now, 48 * h)).toBe(false);
     expect(eolnEligible([{ status: "needs_review", decidedAt: at(1) }, { status: "no_sellers", decidedAt: at(70) }], now, 48 * h)).toBe(false);
     expect(eolnEligible([], now, 48 * h)).toBe(false);
+  });
+  it("never reads \"not bought on StockX\" as undeliverable: partner and shelf lines are delivered another way", () => {
+    expect(eolnEligible([{ status: "not_stockx", decidedAt: at(1) }, { status: "not_stockx", decidedAt: at(70) }], now, 48 * h)).toBe(false);
+    expect(eolnEligible([{ status: "not_stockx", decidedAt: at(1) }, { status: "no_sellers", decidedAt: at(70) }], now, 48 * h)).toBe(false);
+  });
+});
+
+describe("eolnLineServedByStockxBuyer", () => {
+  it("lets only StockX lines be cancelled on the buyer's verdicts", () => {
+    expect(eolnLineServedByStockxBuyer({ supplierPid: "STX_193151663511", providerKey: "STX_193151663511", gtin: "193151663511" })).toBe(true);
+    expect(eolnLineServedByStockxBuyer({ supplierPid: "NER_196565669568", providerKey: "NER_196565669568", gtin: "196565669568" })).toBe(false);
+    expect(eolnLineServedByStockxBuyer({ supplierPid: "WHS_196565669568", providerKey: "WHS_196565669568" })).toBe(false);
+    expect(eolnLineServedByStockxBuyer({ supplierPid: "GLD_123", providerKey: "GLD_123" })).toBe(false);
+    expect(eolnLineServedByStockxBuyer({ supplierPid: "THE_889645123456", providerKey: "THE_889645123456" })).toBe(false);
+    expect(eolnLineServedByStockxBuyer({ supplierPid: null, providerKey: null })).toBe(false);
   });
 });
 

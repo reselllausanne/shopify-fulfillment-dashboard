@@ -8,7 +8,8 @@ type Line = { variantId: string; title: string; size: string; price: number; qua
 
 const DISCOUNT = 10;
 const chf = (n: number) => `CHF ${n.toFixed(2)}`;
-const share = (n: number) => Math.round(n * DISCOUNT) / 100;
+// What the shop pays us for a pair sold at n. Same rounding as the draft (lib/pro/portal.ts).
+const pay = (n: number) => Math.round(n * (100 - DISCOUNT)) / 100;
 const field = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
 const card = "rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900";
 const LETTERS = ["XXS", "XS", "S", "M", "L", "XL", "XXL", "XXXL"];
@@ -123,13 +124,14 @@ export default function ProPage() {
     });
   };
   const patch = (i: number, change: Partial<Line>) => setLines((all) => all.map((l, j) => (j === i ? { ...l, ...change } : l)));
-  // What the customer pays; the shop keeps DISCOUNT % of it.
+  // The sale price: what the shop's customer pays.
   const unit = (l: Line) => (l.isOffer && Number(l.offer) > 0 ? Math.min(Number(l.offer), l.price) : l.price);
   const total = lines.reduce((s, l) => s + unit(l) * l.quantity, 0);
+  const due = lines.reduce((s, l) => s + pay(unit(l)) * l.quantity, 0);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (lines.some((l) => l.isOffer && !(Number(l.offer) > 0))) return setError("Indiquez le prix client.");
+    if (lines.some((l) => l.isOffer && !(Number(l.offer) > 0))) return setError("Indiquez le prix de vente.");
     setBusy(true);
     setError("");
     try {
@@ -155,7 +157,7 @@ export default function ProPage() {
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-semibold">Resell Lausanne</h1>
         <a href="#panier" className="text-sm font-medium underline">
-          Panier ({lines.reduce((n, l) => n + l.quantity, 0)}) · {chf(total)}
+          Panier ({lines.reduce((n, l) => n + l.quantity, 0)}) · vous payez {chf(due)}
         </a>
       </header>
       <div className="flex gap-2">
@@ -174,8 +176,11 @@ export default function ProPage() {
               {p.imageUrl && <img src={p.imageUrl} alt="" loading="lazy" className="mx-auto h-28 object-contain" />}
               <div className="mt-2 text-sm font-medium">{p.title}</div>
               {p.price != null && (
-                <div className="text-sm">
-                  dès <b>{chf(p.price)}</b>
+                <div className="mt-1">
+                  <div className="text-xs text-slate-500">Vente dès {chf(p.price)}</div>
+                  <div className="text-sm font-semibold">
+                    Vous payez <span className="whitespace-nowrap">{chf(pay(p.price))}</span>
+                  </div>
                 </div>
               )}
             </button>
@@ -186,7 +191,12 @@ export default function ProPage() {
                 {open.variants?.map((v) => (
                   <button key={v.variantId} type="button" onClick={() => add(p, v)} className="rounded-lg border border-slate-300 px-3 py-1 text-sm hover:border-slate-900 active:bg-slate-200 dark:border-slate-700">
                     <b>{v.optionLabel}</b>
-                    <span className="block text-xs">{v.unitPrice != null && chf(v.unitPrice)}</span>
+                    {v.unitPrice != null && (
+                      <>
+                        <span className="block text-xs text-slate-500">Vente {chf(v.unitPrice)}</span>
+                        <span className="block text-xs font-semibold">Vous payez {chf(pay(v.unitPrice))}</span>
+                      </>
+                    )}
                   </button>
                 ))}
               </div>
@@ -212,22 +222,40 @@ export default function ProPage() {
             <div className="min-w-40 flex-1">
               <div className="font-medium">{l.title}</div>
               <div className="text-slate-500">
-                Taille {l.size} · {chf(l.price)}
+                Taille {l.size}
+                {l.isOffer && ` · site ${chf(l.price)}`}
               </div>
             </div>
-            {l.isOffer && <input type="number" min="1" step="0.05" required value={l.offer} onChange={(e) => patch(i, { offer: e.target.value })} placeholder="Prix client" aria-label="Prix client" className={`${field} !w-32`} />}
+            {l.isOffer && <input type="number" min="1" step="0.05" required value={l.offer} onChange={(e) => patch(i, { offer: e.target.value })} placeholder="Prix de vente" aria-label="Prix de vente" className={`${field} !w-32`} />}
             <input type="number" min="1" max="20" value={l.quantity} onChange={(e) => patch(i, { quantity: Math.max(1, Math.min(20, Math.floor(Number(e.target.value)) || 1)) })} aria-label="Quantité" className={`${field} !w-20`} />
-            <b className="w-28 text-right">{chf(unit(l) * l.quantity)}</b>
+            <div className="ml-auto w-44 text-right">
+              {l.isOffer && !(Number(l.offer) > 0) ? (
+                "—"
+              ) : (
+                <>
+                  <div className="text-slate-500">Vente {chf(unit(l) * l.quantity)}</div>
+                  <b>Vous payez {chf(pay(unit(l)) * l.quantity)}</b>
+                </>
+              )}
+            </div>
             <button type="button" onClick={() => setLines((all) => all.filter((_, j) => j !== i))} aria-label="Retirer" className="px-2 text-lg">×</button>
           </div>
         ))}
         {lines.length > 0 && (
-          <div className="text-right">
-            <div className="text-base font-semibold">Total {chf(total)}</div>
-            <div className="text-sm text-emerald-600">
-              Votre part {DISCOUNT} % : {chf(share(total))}
+          <dl className="ml-auto max-w-xs space-y-1 text-sm">
+            <div className="flex justify-between gap-4">
+              <dt>Prix de vente</dt>
+              <dd>{chf(total)}</dd>
             </div>
-          </div>
+            <div className="flex justify-between gap-4 text-emerald-600">
+              <dt>Votre gain {DISCOUNT} %</dt>
+              <dd>− {chf(total - due)}</dd>
+            </div>
+            <div className="flex justify-between gap-4 border-t border-slate-200 pt-1 text-lg font-semibold dark:border-slate-700">
+              <dt>Vous payez</dt>
+              <dd>{chf(due)}</dd>
+            </div>
+          </dl>
         )}
         <div className="grid gap-2 sm:grid-cols-2">
           {input("customerName", "Nom du client *", { required: true })}

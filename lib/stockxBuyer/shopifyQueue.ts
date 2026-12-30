@@ -539,15 +539,6 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
             ...(link ? { click: link } : {}),
           }).catch(() => undefined);
         }
-        if (status === "needs_review" && (reason === "no_slug" || reason === "no_size")) {
-          await notifyNtfy({
-            title: `Shopify ${orderName} non achetable`,
-            message: `${line.title.slice(0, 80)} — ${reason}${detail ? ` (${detail.slice(0, 60)})` : ""}${line.express ? " — EXPRESS" : ""}`,
-            priority: line.express ? "high" : "default",
-            tags: ["warning"],
-            dedupeKey: `queueskip:${line.lineItemId ?? orderName}:${reason}:${new Date().toISOString().slice(0, 10)}`,
-          }).catch(() => undefined);
-        }
         return recordVerdict({
           channel: "shopify",
           orderRef: orderName,
