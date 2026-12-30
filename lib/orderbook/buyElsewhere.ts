@@ -1,11 +1,12 @@
 import { MARKET_COUNTRY, SERPAPI_KEY } from "@/market-pricing/config";
 import { chfRates, currencyOfPriceText, toChf } from "@/lib/fx/chf";
+import { hasReference, referencesOf, spacedReference } from "@/lib/orderbook/articleReference";
 
 /**
  * Where else a pair can be bought, with proof. Google (through SerpAPI) only says which shops talk about an
  * article; a shop's own page says whether it sells this very barcode or this very size, in stock, right now.
- * So: gather candidate shop pages (Google Shopping on the name, Google web on the exact barcode, the shops we
- * know), then open each page and read what the shop itself publishes:
+ * So: gather candidate shop pages (Google Shopping on the name, Google web on the exact barcode and on the maker's
+ * reference, the shops we know), then open each page and read what the shop itself publishes:
  *   - a Shopify shop: /products/<handle>.js lists every variant with its barcode, its options and its stock;
  *     a match gives a cart link (/cart/<variantId>:1) that opens the checkout with that very size;
  *   - any shop: the JSON-LD "Product" block carries gtin, availability, price and the offer's own link;
@@ -31,6 +32,8 @@ export type BuyableOffer = {
   sizeSeen: string | null;
   /** Short words for the screen: what was checked and how. */
   evidence: string;
+  /** The shop writes the maker's reference of our article on this offer: the same article, whatever its title. */
+  sameRef?: boolean;
   isSelf: boolean;
   /** The price in Swiss francs (converted at the ECB rate when the shop sells in another currency). */
   priceChf?: number | null;
@@ -71,7 +74,7 @@ export function deliversChOrFr(d: Delivery | null | undefined): boolean {
 /** `searchLink`: the url is a search for the article, not the shop's own page of it. */
 export type ShopListing = { seller: string | null; title: string | null; priceChf: number | null; url: string | null; isSelf: boolean; searchLink?: boolean };
 
-export type BuyElsewhereInput = { gtin: string | null; name: string; sizeLabel: string | null };
+export type BuyElsewhereInput = { gtin: string | null; name: string; sizeLabel: string | null; /** Our sku: it holds the maker's reference. */ sku?: string | null };
 
 export type BuyElsewhereResult = {
   offers: BuyableOffer[];
@@ -302,7 +305,10 @@ export type ShopifyVariant = {
 };
 export type ShopifyProduct = { id?: number | string; title?: string | null; handle?: string | null; vendor?: string | null; variants?: ShopifyVariant[] | null };
 
-export type ShopifyMatch = { variant: ShopifyVariant; verdict: Verdict | "SOLD_OUT"; sizeSeen: string | null; evidence: string };
+/** What is looked for on a page. `refs`: the maker's references of the article. */
+export type Want = { gtin: string | null; name: string; size: string | null; refs?: readonly string[] };
+
+export type ShopifyMatch = { variant: ShopifyVariant; verdict: Verdict | "SOLD_OUT"; sizeSeen: string | null; evidence: string; sameRef?: boolean };
 
 export function shopifyPrice(v: ShopifyVariant): number | null {
   if (typeof v.price === "number") return Number.isFinite(v.price) ? v.price / 100 : null;
@@ -324,7 +330,7 @@ const variantSizeTexts = (v: ShopifyVariant): string[] => [v.option1, v.option2,
  * The variant to buy, from a Shopify product: the one with our barcode when it is in stock; else, when the
  * product is our article, the one in stock whose option names our size.
  */
-export function shopifyMatch(product: ShopifyProduct, want: { gtin: string | null; name: string; size: string | null }): ShopifyMatch | null {
+export function shopifyMatch(product: ShopifyProduct, want: Want): ShopifyMatch | null {
   const variants = product.variants ?? [];
   const byBarcode = want.gtin ? variants.filter((v) => sameGtin(v.barcode, want.gtin)) : [];
   if (byBarcode.length) {
@@ -335,11 +341,15 @@ export function shopifyMatch(product: ShopifyProduct, want: { gtin: string | nul
     }
     return { variant: byBarcode[0], verdict: "SOLD_OUT", sizeSeen: null, evidence: "variante Shopify au même code-barres, épuisée" };
   }
-  if (!want.size || !looksLikeArticle(want.name, product.title)) return null;
+  if (!want.size) return null;
+  const refs = want.refs ?? [];
+  const productRef = hasReference(`${product.handle ?? ""} ${product.title ?? ""}`, refs);
+  const alike = looksLikeArticle(want.name, product.title);
   for (const v of variants) {
-    if (v.available !== true) continue;
+    const sameRef = productRef || hasReference(v.sku, refs);
+    if (v.available !== true || !(sameRef || alike)) continue;
     const seen = variantSizeTexts(v).map((t) => sizeMatch(want.size, t)).find(Boolean);
-    if (seen) return { variant: v, verdict: "SIZE_IN_STOCK", sizeSeen: seen, evidence: `variante Shopify « ${seen} » en stock, code-barres absent` };
+    if (seen) return { variant: v, verdict: "SIZE_IN_STOCK", sizeSeen: seen, evidence: `variante Shopify « ${seen} » en stock, ${sameRef ? "même référence" : "code-barres absent"}`, ...(sameRef ? { sameRef } : {}) };
   }
   return null;
 }
@@ -366,7 +376,7 @@ export function jsonLdBlocks(html: string): unknown[] {
   return out;
 }
 
-export type LdOffer = { title: string | null; url: string | null; price: number | null; currency: string | null; inStock: boolean; gtins: string[]; sizes: string[]; shipsTo?: string[] | null; shipRates?: Record<string, { value: number; currency: string | null }> };
+export type LdOffer = { title: string | null; url: string | null; price: number | null; currency: string | null; inStock: boolean; gtins: string[]; sizes: string[]; /** Its sku and mpn, as written. */ codes?: string[]; shipsTo?: string[] | null; shipRates?: Record<string, { value: number; currency: string | null }> };
 
 /**
  * Countries an offer's structured data says it ships to (OfferShippingDetails → shippingDestination), with the
@@ -408,6 +418,8 @@ function gtinsOf(o: Json): string[] {
   return out;
 }
 
+const codesOf = (o: Json): string[] => [o.sku, o.mpn, o.productID].map(str).filter((s): s is string => Boolean(s));
+
 function sizesOf(o: Json): string[] {
   const out: string[] = [];
   const s = str(o.size);
@@ -436,12 +448,13 @@ function priceOf(offer: Json): { price: number | null; currency: string | null }
 export function jsonLdOffers(html: string): LdOffer[] {
   const out: LdOffer[] = [];
   const seen = new Set<unknown>();
-  const visitProduct = (p: Json, inherited: { gtins: string[]; sizes: string[]; title: string | null; url: string | null }) => {
+  const visitProduct = (p: Json, inherited: { gtins: string[]; sizes: string[]; codes: string[]; title: string | null; url: string | null }) => {
     if (seen.has(p)) return;
     seen.add(p);
     const ctx = {
       gtins: [...inherited.gtins, ...gtinsOf(p)],
       sizes: [...inherited.sizes, ...sizesOf(p)],
+      codes: [...inherited.codes, ...codesOf(p)],
       title: str(p.name) ?? inherited.title,
       url: str(p.url) ?? inherited.url,
     };
@@ -464,6 +477,7 @@ export function jsonLdOffers(html: string): LdOffer[] {
         inStock: /InStock|InStoreOnly|OnlineOnly/i.test(availability),
         gtins: [...new Set([...ctx.gtins, ...gtinsOf(o), ...(item ? gtinsOf(item) : [])])],
         sizes: [...new Set([...ctx.sizes, ...(item ? sizesOf(item) : []), ...(ctx.title ? [ctx.title] : [])])],
+        codes: [...new Set([...ctx.codes, ...codesOf(o), ...(item ? codesOf(item) : [])])],
         ...((sh) => ({ shipsTo: sh.countries, shipRates: sh.rates }))(shippingOf(o)),
       });
     }
@@ -477,17 +491,17 @@ export function jsonLdOffers(html: string): LdOffer[] {
       return;
     }
     if (!isObj(node)) return;
-    if (types(node).some((t) => PRODUCT_TYPES.has(t))) visitProduct(node, { gtins: [], sizes: [], title: null, url: null });
+    if (types(node).some((t) => PRODUCT_TYPES.has(t))) visitProduct(node, { gtins: [], sizes: [], codes: [], title: null, url: null });
     for (const [k, v] of Object.entries(node)) if (k !== "offers" && k !== "hasVariant" && (Array.isArray(v) || isObj(v))) walk(v, depth + 1);
   };
   for (const b of jsonLdBlocks(html)) walk(b, 0);
   return out;
 }
 
-export type LdMatch = { offer: LdOffer; verdict: Verdict | "SOLD_OUT"; sizeSeen: string | null; evidence: string };
+export type LdMatch = { offer: LdOffer; verdict: Verdict | "SOLD_OUT"; sizeSeen: string | null; evidence: string; sameRef?: boolean };
 
 /** The structured offer to buy: same barcode in stock first; else our article in our size, in stock. */
-export function jsonLdMatch(offers: LdOffer[], want: { gtin: string | null; name: string; size: string | null }): LdMatch | null {
+export function jsonLdMatch(offers: LdOffer[], want: Want): LdMatch | null {
   const key = gtinKey(want.gtin);
   if (key) {
     const same = offers.filter((o) => o.gtins.includes(key));
@@ -497,9 +511,10 @@ export function jsonLdMatch(offers: LdOffer[], want: { gtin: string | null; name
   }
   if (!want.size) return null;
   for (const o of offers) {
-    if (!o.inStock || !looksLikeArticle(want.name, o.title)) continue;
+    const sameRef = hasReference([o.title, o.url, ...(o.codes ?? [])].filter(Boolean).join(" | "), want.refs ?? []);
+    if (!o.inStock || !(sameRef || looksLikeArticle(want.name, o.title))) continue;
     const seen = o.sizes.map((s) => sizeMatch(want.size, s)).find(Boolean);
-    if (seen) return { offer: o, verdict: "SIZE_IN_STOCK", sizeSeen: seen, evidence: `fiche produit de la boutique, taille « ${seen} » en stock, code-barres absent` };
+    if (seen) return { offer: o, verdict: "SIZE_IN_STOCK", sizeSeen: seen, evidence: `fiche produit de la boutique, taille « ${seen} » en stock, ${sameRef ? "même référence" : "code-barres absent"}`, ...(sameRef ? { sameRef } : {}) };
   }
   return null;
 }
@@ -577,12 +592,14 @@ export function shopifyHandle(url: string): string | null {
 
 /**
  * What may be shown to a person (Théo 2026-12-14): the same barcode only, never a look-alike. An article without
- * a barcode has no such proof: then the size in stock counts, under a title carrying every word of the name.
+ * a barcode has no such proof: then the size in stock counts, on an offer that carries the maker's reference of
+ * the article or a title with every word of the name.
  */
 export function exactOffers(offers: BuyableOffer[], want: { gtin: string | null; name: string }): BuyableOffer[] {
   if (gtinKey(want.gtin)) return offers.filter((o) => o.verdict !== "SIZE_IN_STOCK");
   const words = articleWords(want.name);
   return offers.filter((o) => {
+    if (o.sameRef) return true;
     const have = new Set(articleWords(o.title ?? ""));
     return words.length > 0 && words.every((w) => have.has(w));
   });
@@ -668,7 +685,7 @@ type Candidate = { url: string; seller: string | null; title: string | null };
  */
 type ShopMeta = { ships_to_countries?: string[] };
 
-async function verifyPage(f: Fetcher, c: Candidate, want: { gtin: string | null; name: string; size: string | null }, timeoutMs: number, log?: (l: string) => void, rates: Record<string, number> = {}): Promise<{ offer: BuyableOffer | null; fetched: boolean }> {
+async function verifyPage(f: Fetcher, c: Candidate, want: Want, timeoutMs: number, log?: (l: string) => void, rates: Record<string, number> = {}): Promise<{ offer: BuyableOffer | null; fetched: boolean }> {
   const host = hostOf(c.url);
   if (!host) return { offer: null, fetched: false };
   const page = await fetchPage(f, c.url, timeoutMs);
@@ -715,6 +732,7 @@ async function verifyPage(f: Fetcher, c: Candidate, want: { gtin: string | null;
           currency: currencyFromHtml,
           sizeSeen: m.sizeSeen,
           evidence: m.evidence,
+          ...(m.sameRef ? { sameRef: true } : {}),
           isSelf,
         },
       };
@@ -735,7 +753,7 @@ async function verifyPage(f: Fetcher, c: Candidate, want: { gtin: string | null;
       offer: {
         delivery: deliveryFromCountries(ld.offer.shipsTo, "page"),
         shipChf: shipRate ? toChf(shipRate.value, shipRate.currency ?? ld.offer.currency ?? currencyFromHtml, rates) : null,
-        seller: c.seller ?? host, title: ld.offer.title ?? c.title, url: page.url, checkoutUrl: url, direct: false, verdict: ld.verdict, price: ld.offer.price, currency: ld.offer.currency ?? currencyFromHtml, sizeSeen: ld.sizeSeen, evidence: ld.evidence, isSelf },
+        seller: c.seller ?? host, title: ld.offer.title ?? c.title, url: page.url, checkoutUrl: url, direct: false, verdict: ld.verdict, price: ld.offer.price, currency: ld.offer.currency ?? currencyFromHtml, sizeSeen: ld.sizeSeen, evidence: ld.evidence, ...(ld.sameRef ? { sameRef: true } : {}), isSelf },
     };
   }
 
@@ -767,7 +785,8 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
   const name = cleanArticleName(input.name);
   const size = input.sizeLabel?.trim() || sizeFromName(input.name);
   const gtinDigits = gtinKey(input.gtin) ? String(input.gtin).replace(/\D/g, "") : null;
-  const want = { gtin: gtinDigits, name, size };
+  const refs = referencesOf(input.sku, size);
+  const want: Want = { gtin: gtinDigits, name, size, refs };
   const home = MARKET_COUNTRY.toLowerCase();
   const countries = [...new Set((opts.countries?.length ? opts.countries : [home]).map((c) => c.toLowerCase()))];
   const ratesP = opts.rates ? Promise.resolve(opts.rates) : chfRates(f as typeof fetch);
@@ -779,6 +798,9 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
     ? Promise.all(countries.map(async (gl) => ({ gl, res: await fetchJsonAt<SerpShoppingResponse>(f, serpIn(gl, { engine: "google_shopping", q: name, ...(gl === home ? { currency: "CHF" } : {}) }), serpTimeout) })))
     : Promise.resolve([]);
   const webP: Promise<SerpWebResponse | null> = key && gtinDigits ? fetchJsonAt<SerpWebResponse>(f, serp({ engine: "google", q: `"${gtinDigits}"`, num: "10" }), serpTimeout) : Promise.resolve(null);
+  // The maker's reference, as shops write it and glued: one search, the answers hardly change with the country.
+  const refSpellings = [...new Set(refs.slice(0, 3).flatMap((r) => [spacedReference(r), r]))];
+  const refP: Promise<SerpWebResponse | null> = key && refSpellings.length ? fetchJsonAt<SerpWebResponse>(f, serp({ engine: "google", q: refSpellings.map((r) => `"${r}"`).join(" OR "), num: "20" }), serpTimeout) : Promise.resolve(null);
   const shops = [...new Set([...(opts.shops ?? []), ...envShops()])];
   const suggestP = Promise.all(
     gtinDigits
@@ -788,7 +810,7 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
         })
       : []
   );
-  const [shoppingByCountry, web, suggested, rates] = await Promise.all([shoppingP, webP, suggestP, ratesP]);
+  const [shoppingByCountry, web, byRef, suggested, rates] = await Promise.all([shoppingP, webP, refP, suggestP, ratesP]);
   const shopping = shoppingByCountry.find((s) => s.gl === home)?.res ?? shoppingByCountry[0]?.res ?? null;
   if (!key) notes.push("Clé SerpAPI absente : seules les boutiques connues ont été interrogées.");
   // "No results" is an ordinary answer for a barcode nobody wrote on a page; other errors are worth a word.
@@ -843,6 +865,8 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
     candidates.push({ url: direct, seller, title });
   };
   for (const c of suggested.flat()) add(c.url, c.seller, c.title);
+  // First: a page Google knows by the reference is our article, where a name only looks like it.
+  for (const r of byRef?.organic_results ?? []) add(r.link, r.source ?? null, r.title ?? null);
   for (const r of kept) add(r.link, r.source ?? null, r.title ?? null);
   // Google's stores behind the cheapest listings that look like the article (one call each, in parallel).
   if (key && opts.deep !== false) {

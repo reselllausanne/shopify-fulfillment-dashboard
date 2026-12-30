@@ -83,7 +83,7 @@ export async function GET(req: NextRequest) {
   }
   try {
     // Google Shopping of every country of BUY_ELSEWHERE_COUNTRIES (Théo 2026-12-20: "Google Shopping monde").
-    const r = await findBuyableOffers({ gtin: gtin || null, name, sizeLabel: size }, { countries: countriesFromEnv(), budgetMs: 45_000 });
+    const r = await findBuyableOffers({ gtin: gtin || null, name, sizeLabel: size, sku }, { countries: countriesFromEnv(), budgetMs: 45_000 });
     const at = new Date();
     const fresh = toFresh({ ...r, at: at.toISOString() }, false, { gtin: gtin || null, name });
     cache.set(key, fresh);
