@@ -1,6 +1,6 @@
 import { prisma } from "@/app/lib/prisma";
 import { buildArrivalByGtinForOrder, sendOutgoingEdi } from "./service";
-import { arrivalChanges, arrivalDays, type ArrivalSent } from "./followUpRules";
+import { arrivalChanges, arrivalDays, countPostponements, isPostponement, receivedGtins, type ArrivalSent } from "./followUpRules";
 
 /**
  * Delivery-date updates to Galaxus. The only message Galaxus accepts for "the pair arrives later / sooner" is a new
@@ -9,6 +9,11 @@ import { arrivalChanges, arrivalDays, type ArrivalSent } from "./followUpRules";
  * date differs by a day or more from the last ORDR we uploaded.
  *
  * The dates come from the StockX purchases (see buildArrivalByGtinForOrder, + 3 days of handling).
+ *
+ * Galaxus shows the date to the end customer, so two more rules (2026-12-30, before the switch went on):
+ * - a date is pushed back at most GALAXUS_ORDR_MAX_POSTPONES times per order (2); after that a person decides;
+ * - no date for a pair that has already reached us: its StockX estimate is a week late by then, the pair leaves
+ *   with the next parcel and the dispatch note says so.
  */
 
 export type OrdrUpdateCandidate = {
@@ -23,6 +28,7 @@ export async function findOrdrUpdateCandidates(opts: { now?: Date; limit?: numbe
   const now = opts.now ?? new Date();
   const minIntervalMs = opts.minIntervalMs ?? Number(process.env.GALAXUS_ORDR_UPDATE_MIN_H ?? 24) * 3_600_000;
   const limit = opts.limit ?? Number(process.env.GALAXUS_ORDR_UPDATE_MAX_PER_RUN ?? 25);
+  const maxPostpones = Math.max(0, Number(process.env.GALAXUS_ORDR_MAX_POSTPONES ?? 2) || 0);
   const orders = await prisma.galaxusOrder.findMany({
     where: {
       cancelledAt: null,
@@ -42,11 +48,20 @@ export async function findOrdrUpdateCandidates(opts: { now?: Date; limit?: numbe
     orderBy: { createdAt: "desc" },
   });
   const lastByOrder = new Map<string, { createdAt: Date; arrival: ArrivalSent }>();
+  // Every dated ORDR of the order, oldest first: how often its date was already pushed back.
+  const historyByOrder = new Map<string, ArrivalSent[]>();
   for (const f of lastFiles) {
-    if (!f.orderId || lastByOrder.has(f.orderId)) continue;
+    if (!f.orderId) continue;
     const arrival = ((f.payloadJson as { arrival?: ArrivalSent } | null)?.arrival ?? {}) as ArrivalSent;
-    lastByOrder.set(f.orderId, { createdAt: f.createdAt, arrival });
+    if (!lastByOrder.has(f.orderId)) lastByOrder.set(f.orderId, { createdAt: f.createdAt, arrival });
+    const history = historyByOrder.get(f.orderId) ?? [];
+    history.unshift(arrival);
+    historyByOrder.set(f.orderId, history);
   }
+  const matches = await prisma.galaxusStockxMatch.findMany({
+    where: { galaxusOrderId: { in: orders.map((o) => o.id) } },
+    select: { galaxusOrderId: true, galaxusOrderLineId: true, galaxusGtin: true, stockxStatus: true },
+  });
   const shippedCounts = await prisma.shipmentItem.groupBy({ by: ["orderId"], where: { orderId: { in: orders.map((o) => o.id) } }, _count: { _all: true } });
   const shipped = new Set(shippedCounts.map((s) => s.orderId));
 
@@ -58,9 +73,15 @@ export async function findOrdrUpdateCandidates(opts: { now?: Date; limit?: numbe
     const openLines = order.lines.filter((l) => !l.closedAt && !l.warehouseMarkedShippedAt);
     const arrivalByGtin = await buildArrivalByGtinForOrder({ ...order, lines: openLines });
     const next = arrivalDays(arrivalByGtin, now);
+    const gtinByLine = new Map(order.lines.map((l) => [l.id, l.gtin]));
+    const inOurHands = receivedGtins(
+      matches.filter((m) => m.galaxusOrderId === order.id).map((m) => ({ gtin: m.galaxusGtin || gtinByLine.get(m.galaxusOrderLineId ?? ""), stockxStatus: m.stockxStatus }))
+    );
+    for (const gtin of inOurHands) delete next[gtin];
     if (!Object.keys(next).length) continue;
     const changes = arrivalChanges(last?.arrival ?? null, next);
     if (!changes.length) continue;
+    if (isPostponement(changes) && countPostponements(historyByOrder.get(order.id) ?? []) >= maxPostpones) continue;
     out.push({ orderId: order.id, galaxusOrderId: order.galaxusOrderId, orderNumber: order.orderNumber, changes, lastSentAt: last?.createdAt ?? null });
     if (out.length >= limit) break;
   }
