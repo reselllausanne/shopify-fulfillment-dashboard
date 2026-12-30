@@ -3,7 +3,7 @@ import { isSalesLinkEnabled } from "./config";
 import type { WarehouseConn, WarehouseDb } from "./db";
 import { invalid, isWarehouseError, notFound } from "./errors";
 import { assertWritesEnabled } from "./operations";
-import { listAllocationsForLines, listSaleCandidates, shipReservation, type SaleAllocationView, type SaleCandidate } from "./sales";
+import { listAllocationsForLines, listSaleCandidates, releaseReservation, reservationTouched, shipReservation, type SaleAllocationView, type SaleCandidate } from "./sales";
 import { SYSTEM_ACTOR } from "./types";
 
 /**
@@ -76,6 +76,11 @@ export type SaleLineSource = {
    * so that the pairs of a line shipped in several parcels leave the stock one by one, each with its own parcel.
    */
   leftPairs?(): Promise<LeftPair[]>;
+  /**
+   * How many units of each of these lines really left (a line of two with one unit cancelled left with one). Asked for
+   * shipped lines that still hold reserved pairs, so that no more pairs leave the stock than units left.
+   */
+  goneUnits?(lines: { channel: string; lineRef: string }[]): Promise<{ channel: string; lineRef: string; gone: number }[]>;
 };
 
 export type LeftPair = { allocationId: string; channel: string; lineRef: string; gone: number };
@@ -219,30 +224,72 @@ export async function restoreLine(conn: WarehouseConn, input: { channel: string;
 
 export type SettleProblem = { allocationId: string; unitId: string; channel: string; lineRef: string; orderRef: string; code: string; message: string };
 
+type HeldRow = { id: string; unitId: string; channel: string; lineRef: string; orderRef: string; terms: unknown; createdAt: Date; out: number };
+
 /**
  * A reserved pair whose parcel left leaves the stock, with no gesture: the reservation said which pair it was.
- * One action key per reservation, so a second pass changes nothing. A pair that cannot leave (declared missing
- * meanwhile) is reported, not forced.
+ * One action key per reservation, so a second pass changes nothing. A pair that cannot leave is reported, not forced.
+ *
+ * `gone` (line id → units of the line that left, from the source): never more pairs out than units that left. A line
+ * of two whose customer cancelled one unit held two reserved pairs and sent both out of the stock, one of them still on
+ * its shelf. Past that number the pairs a person handled leave first; a pair reserved automatically that nobody
+ * touched goes back on sale by itself; any other stays reserved for a person to say which one left. Without `gone`
+ * for a line, every reserved pair of it leaves, as before.
  */
-export async function settleShippedLines(db: WarehouseDb): Promise<{ shipped: number; problems: SettleProblem[] }> {
-  const rows = await db.$queryRaw<{ id: string; unitId: string; channel: string; lineRef: string; orderRef: string }[]>(Prisma.sql`
-    SELECT a."id", a."unitId", a."channel", a."lineRef", a."orderRef"
+export async function settleShippedLines(db: WarehouseDb, opts: { gone?: Map<string, number> } = {}): Promise<{ shipped: number; released: number; problems: SettleProblem[] }> {
+  const rows = await db.$queryRaw<HeldRow[]>(Prisma.sql`
+    SELECT a."id", a."unitId", a."channel", a."lineRef", a."orderRef", a."terms", a."createdAt",
+           (SELECT COUNT(*)::int FROM "WarehouseSaleAllocation" o WHERE o."channel" = a."channel" AND o."lineRef" = a."lineRef" AND o."status" = 'SHIPPED') AS "out"
     FROM "WarehouseSaleAllocation" a
     JOIN "WarehouseSaleLine" l ON l."channel" = a."channel" AND l."lineRef" = a."lineRef"
     WHERE a."status" = 'ACTIVE' AND l."state" = 'SHIPPED'
     ORDER BY a."createdAt"`);
-  let shipped = 0;
-  const problems: SettleProblem[] = [];
+  const byLine = new Map<string, HeldRow[]>();
   for (const r of rows) {
-    try {
-      await shipReservation(db, { opKey: `settle:${r.id}`, allocationId: r.id, note: `Commande ${r.orderRef} expédiée` }, SYSTEM_ACTOR);
-      shipped += 1;
-    } catch (err) {
-      if (!isWarehouseError(err)) throw err;
-      problems.push({ allocationId: r.id, unitId: r.unitId, channel: r.channel, lineRef: r.lineRef, orderRef: r.orderRef, code: err.code, message: err.message });
+    const key = saleLineId(r.channel, r.lineRef);
+    byLine.set(key, [...(byLine.get(key) ?? []), r]);
+  }
+  let shipped = 0;
+  let released = 0;
+  const problems: SettleProblem[] = [];
+  for (const [key, held] of byLine) {
+    const gone = opts.gone?.get(key);
+    if (gone === 0) {
+      // The line is closed as shipped but the source counts no unit gone: nothing leaves and nothing is given back by
+      // itself. A person says what happened.
+      for (const r of held) {
+        problems.push({ allocationId: r.id, unitId: r.unitId, channel: r.channel, lineRef: r.lineRef, orderRef: r.orderRef, code: "LINE_NOT_LEFT", message: `Commande ${r.orderRef} notée expédiée, mais aucune unité partie : paire laissée réservée.` });
+      }
+      continue;
+    }
+    let room = gone === undefined ? Number.POSITIVE_INFINITY : Math.max(0, gone - Number(held[0].out));
+    let order = held.map((r) => ({ r, touched: false }));
+    if (held.length > room) {
+      order = [];
+      for (const r of held) order.push({ r, touched: await reservationTouched(db, r) });
+      // The pair a person scanned for the parcel is the one that left.
+      order.sort((a, b) => Number(b.touched) - Number(a.touched));
+    }
+    for (const { r, touched } of order) {
+      const base = { allocationId: r.id, unitId: r.unitId, channel: r.channel, lineRef: r.lineRef, orderRef: r.orderRef };
+      try {
+        if (room > 0) {
+          await shipReservation(db, { opKey: `settle:${r.id}`, allocationId: r.id, note: `Commande ${r.orderRef} expédiée` }, SYSTEM_ACTOR);
+          shipped += 1;
+          room -= 1;
+        } else if ((r.terms as { auto?: unknown } | null)?.auto === true && !touched) {
+          await releaseReservation(db, { opKey: `settle-surplus:${r.id}`, allocationId: r.id, reason: `Commande ${r.orderRef} : unité annulée, paire restée en stock` }, SYSTEM_ACTOR);
+          released += 1;
+        } else {
+          problems.push({ ...base, code: "SURPLUS_RESERVATION", message: `Commande ${r.orderRef} : plus de paires réservées que d'unités parties. Dire laquelle est partie.` });
+        }
+      } catch (err) {
+        if (!isWarehouseError(err)) throw err;
+        problems.push({ ...base, code: err.code, message: err.message });
+      }
     }
   }
-  return { shipped, problems };
+  return { shipped, released, problems };
 }
 
 /**
@@ -291,8 +338,17 @@ export async function syncSaleLines(db: WarehouseDb): Promise<SyncResult> {
     const fates = (await source.resolveFates(absent)).filter((f) => known.has(saleLineId(f.channel, f.lineRef)));
     closed = (await applyLineFates(db, fates)).closed;
   }
-  const settled = await settleShippedLines(db);
+  // First the pairs whose own label went into a parcel that left (the surest evidence of which pair it was), then the
+  // other reserved pairs of shipped lines, never past the number of units that left.
   const left = source.leftPairs ? await settleLeftPairs(db, await source.leftPairs()) : { shipped: 0, problems: [] };
+  const held = source.goneUnits
+    ? await db.$queryRaw<{ channel: string; lineRef: string }[]>(Prisma.sql`
+        SELECT DISTINCT a."channel", a."lineRef" FROM "WarehouseSaleAllocation" a
+        JOIN "WarehouseSaleLine" l ON l."channel" = a."channel" AND l."lineRef" = a."lineRef"
+        WHERE a."status" = 'ACTIVE' AND l."state" = 'SHIPPED'`)
+    : [];
+  const gone = source.goneUnits && held.length ? new Map((await source.goneUnits(held)).map((g) => [saleLineId(g.channel, g.lineRef), g.gone])) : undefined;
+  const settled = await settleShippedLines(db, { gone });
   return { enabled: true, listed: open.length, recorded, closed, shipped: settled.shipped + left.shipped, problems: [...settled.problems, ...left.problems], at };
 }
 

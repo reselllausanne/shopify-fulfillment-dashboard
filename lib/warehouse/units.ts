@@ -1487,11 +1487,19 @@ export async function setUnitQcState(
     const saleState: UnitSaleState = input.qcState === "QUARANTINE" ? "BLOCKED" : unit.saleState;
     // W-50: a pair in quarantine is not put away, and one released from quarantine must not be forgotten on the cart.
     if (input.qcState === "QUARANTINE") await releaseActiveTaskTx(tx, unit.id, "QUARANTINE");
+    // A pair put aside for a defect does not leave for the order that held it: the order takes another pair. It used to
+    // stay reserved and passed the picking and packing desks as « réservée pour cette commande ».
+    const released = input.qcState === "QUARANTINE" ? await releaseActiveReservationTx(tx, unit.id) : null;
     await applyUnitChangeTx(
       tx,
       unit,
       { qcState: input.qcState, saleState },
-      { type: "QC", reason: input.reason, note: input.note, changes: { qcState: [unit.qcState, input.qcState], saleState: [unit.saleState, saleState] } },
+      {
+        type: "QC",
+        reason: input.reason,
+        note: input.note,
+        changes: { qcState: [unit.qcState, input.qcState], saleState: [unit.saleState, saleState], ...(released ? { releasedAllocationId: released.id, orderRef: released.orderRef } : {}) },
+      },
       ctx,
       input.opKey
     );
@@ -1644,6 +1652,14 @@ export async function changeUnitOwner(
   });
 }
 
+/** The pair's open reservation, given back (the pair is locked by the caller). Null when it holds none. */
+async function releaseActiveReservationTx(tx: WarehouseTx, unitId: string): Promise<{ id: string; orderRef: string } | null> {
+  const rows = await tx.$queryRaw<{ id: string; orderRef: string }[]>(Prisma.sql`
+    UPDATE "WarehouseSaleAllocation" SET "status" = 'RELEASED', "releasedAt" = now(), "updatedAt" = now()
+    WHERE "unitId" = ${unitId} AND "status" = 'ACTIVE' RETURNING "id", "orderRef"`);
+  return rows[0] ?? null;
+}
+
 /**
  * Variant correction (wrong size received, renamed / merged reference — A14, A17). Same UUID,
  * same QR. Prices of the old variant never follow: they are superseded and sale is suspended.
@@ -1670,6 +1686,9 @@ export async function correctUnitItem(
     const src = (await tx.$queryRaw<{ boxProfileSource: string | null }[]>(Prisma.sql`SELECT "boxProfileSource" FROM "WarehouseUnit" WHERE "id" = ${unit.id}`))[0]?.boxProfileSource ?? null;
     const reformat = src === "RULE" || src === "DEFAULT" ? await suggestBoxProfile(tx, { siteId: unit.currentSiteId ?? unit.issuingSiteId, itemId: input.itemId }) : null;
     const nextProfile = reformat && reformat.profile !== unit.boxProfile ? reformat.profile : unit.boxProfile;
+    // The order reserved the variant this pair was believed to be (a 44-45 that is a 42-43): it must not leave for it.
+    // The line is free again and takes a pair of the right variant; this pair is free for an order of its own.
+    const released = await releaseActiveReservationTx(tx, unit.id);
     await applyUnitChangeTx(
       tx,
       unit,
@@ -1678,7 +1697,11 @@ export async function correctUnitItem(
         type: "ITEM_CORRECTION",
         reason,
         note: input.note,
-        changes: { itemId: [unit.itemId, input.itemId], ...(nextProfile !== unit.boxProfile ? { boxProfile: [unit.boxProfile, nextProfile] } : {}) },
+        changes: {
+          itemId: [unit.itemId, input.itemId],
+          ...(nextProfile !== unit.boxProfile ? { boxProfile: [unit.boxProfile, nextProfile] } : {}),
+          ...(released ? { releasedAllocationId: released.id, orderRef: released.orderRef } : {}),
+        },
       },
       ctx,
       input.opKey
@@ -1705,12 +1728,15 @@ export async function markUnitMissing(db: WarehouseDb, input: GestureBase, ctx: 
       throw conflict("UNIT_NOT_PRESENT", "Seule une paire présente peut être déclarée introuvable.", { presence: unit.presence });
     }
     await releaseTaskKeepBoxTx(tx, unit, "MISSING", ctx);
+    // Its order must get another pair: a reservation left on a pair nobody finds keeps the line « served », so no
+    // other pair is taken for it, and the twin on the shelf stays offered on every channel.
+    const released = await releaseActiveReservationTx(tx, unit.id);
     await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id, correction: true });
     await applyUnitChangeTx(
       tx,
       unit,
       { presence: "MISSING", currentLocationId: null },
-      { type: "MARK_MISSING", reason, note: input.note },
+      { type: "MARK_MISSING", reason, note: input.note, changes: released ? { releasedAllocationId: released.id, orderRef: released.orderRef } : null },
       ctx,
       input.opKey
     );

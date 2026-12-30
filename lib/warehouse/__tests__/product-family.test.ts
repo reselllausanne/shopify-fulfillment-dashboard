@@ -53,7 +53,11 @@ describe("Crocs have their own levels (2026-12-29)", () => {
   });
   it("sends Crocs to a shoe level when theirs are full, never a shoe to a Crocs level", () => {
     expect(levelFamiliesFor("CROCS")).toEqual(["CROCS", "SHOES"]);
-    for (const f of PRODUCT_FAMILIES.filter((x) => x !== "CROCS")) expect(levelFamiliesFor(f)).toEqual([f]);
+    for (const f of PRODUCT_FAMILIES.filter((x) => x !== "CROCS" && x !== "GOODS")) expect(levelFamiliesFor(f)).toEqual([f]);
+  });
+  it("games and other goods take their own levels first, then the general stock (2026-12-30)", () => {
+    expect(levelFamiliesFor("GOODS")).toEqual(["GOODS", "SHOES"]);
+    expect(resolveProductFamily({ brand: "NeeDoh", name: "NeeDoh Nice Ice Baby Squishy Fidget Toy Set of 4", sizeLabel: null })).toBe("GOODS");
   });
   it("reads Crocs clothing and shoes with a plain size as what they are", () => {
     expect(resolveProductFamily({ brand: "Crocs", name: "Crocs Socks 3 Pack", sizeLabel: "38-42" })).toBe("APPAREL");

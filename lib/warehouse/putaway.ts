@@ -4,10 +4,10 @@ import { getPutawayBacklog, type PutawayBacklog } from "./boxRules";
 import { itemFamilyOnSite } from "./familyFilter";
 import { BOXES_FAMILY, familyLabel, levelFamiliesFor } from "./productFamily";
 import { reservationTtlMinutes } from "./config";
-import { knownHoleSql, levelCapacitySql } from "./levelRoom";
+import { hasRoomSql, knownHoleSql } from "./levelRoom";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
-import { openExceptionTx } from "./exceptions";
+import { openExceptionTx, resolveNotFoundTx } from "./exceptions";
 import { assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import { isStorageKind, type ActorContext, type LocationKind, type UnitSummary } from "./types";
 import {
@@ -80,15 +80,16 @@ async function reserveOnFamilyTx(tx: WarehouseTx, input: { siteId: string; itemI
   const exclude = input.excludeLocationIds.length
     ? Prisma.sql`AND l."id" NOT IN (${Prisma.join(input.excludeLocationIds)})`
     : Prisma.empty;
-  // Room = the size a person gave, else (shoe levels) the size of the biggest level of the row: see levelRoom.ts.
+  // Room = the size a person gave, else (shoe levels) the size of the biggest level of the row; a level nobody sized at
+  // all stays open until someone says it is full: see levelRoom.ts.
   const free = Prisma.sql`
     l."productFamily" = ${input.family} AND l."siteId" = ${input.siteId} AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."kind" = 'LEVEL'
-    AND l."occupiedCount" + l."reservedCount" < ${levelCapacitySql("l")} AND l."manuallyFull" = false ${exclude}`;
+    AND ${hasRoomSql("l")} AND l."manuallyFull" = false ${exclude}`;
   const reserve = async (candidate: Prisma.Sql, skipLocked: boolean) =>
     tx.$queryRaw<Slot[]>(Prisma.sql`
       UPDATE "WarehouseLocation" w SET "reservedCount" = w."reservedCount" + 1, "updatedAt" = now()
       WHERE w."id" = (${candidate} FOR UPDATE OF l ${skipLocked ? Prisma.sql`SKIP LOCKED` : Prisma.empty})
-        AND w."status" = 'ACTIVE' AND w."manuallyFull" = false AND w."occupiedCount" + w."reservedCount" < ${levelCapacitySql("w")}
+        AND w."status" = 'ACTIVE' AND w."manuallyFull" = false AND ${hasRoomSql("w")}
       RETURNING w."id", w."code", w."shortCode"`);
 
   // A place a pair left (sold, moved) comes first: it is known for sure, the room of a level is only estimated.
@@ -610,6 +611,8 @@ export async function relocateUnit(
       ctx,
       input.opKey
     );
+    // Found again: its « introuvable » alert closes, or the list keeps sending someone after a pair that is on its shelf.
+    if (found) await resolveNotFoundTx(tx, unit.id, "Retrouvée", reason || null);
     if (temporary && !quarantine && unit.qcState !== "QUARANTINE") {
       taskId = await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: loc.siteId, batchId: unit.originBatchId, fromLocationId: loc.id, fromKind: loc.kind }, ctx);
     }
@@ -697,6 +700,36 @@ async function setLevelFullTx(tx: WarehouseTx, loc: FullLevelRow, full: boolean,
         "capacity" = "occupiedCount", "updatedAt" = now()
     WHERE "id" = ${loc.id}`);
   return released.length;
+}
+
+/**
+ * « Il reste N places ici », said by the person standing at the shelf (2026-12-30).
+ *
+ * The app never sees a shelf: it knows what was counted on a level, and a count is not a size. This is the one gesture
+ * that gives the real size: what the level holds now plus the places the person sees. 0 is « Plein ». From then on the
+ * level is exact (each pair out opens one place, each pair in fills one) and is never estimated again.
+ */
+export async function setLevelRoom(
+  db: WarehouseDb,
+  input: { opKey: string; locationId: string; free: number },
+  ctx: ActorContext
+): Promise<OperationResult<{ locationCode: string; occupiedCount: number; capacity: number; free: number; releasedReservations: number }>> {
+  const free = Number(input.free);
+  if (!Number.isInteger(free) || free < 0 || free > 500) throw invalid("Places libres : un nombre entier, 0 pour « plein ».");
+  return runOperation(db, { opKey: input.opKey, kind: "LEVEL_SET_ROOM", request: { ...input, free }, ctx }, async (tx) => {
+    const loc = await lockFullLevelTx(tx, input.locationId);
+    if (free === 0) {
+      const released = await setLevelFullTx(tx, loc, true, "Plus de place (dit au rayon)");
+      return { locationCode: loc.shortCode, occupiedCount: loc.occupiedCount, capacity: loc.occupiedCount, free: 0, releasedReservations: released };
+    }
+    // Pairs already promised this level keep their place: the places seen free are those nobody holds yet.
+    const capacity = loc.occupiedCount + loc.reservedCount + free;
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseLocation"
+      SET "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL, "capacity" = ${capacity}, "capacityConfirmed" = true, "updatedAt" = now()
+      WHERE "id" = ${loc.id}`);
+    return { locationCode: loc.shortCode, occupiedCount: loc.occupiedCount, capacity, free, releasedReservations: 0 };
+  });
 }
 
 /** "Marquer plein" / "Libérer" from the locations list (one or several levels) or the level detail. */

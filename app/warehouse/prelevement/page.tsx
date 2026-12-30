@@ -68,9 +68,12 @@ export default function PickingPage() {
   // The pair scanned is the one the line expects, or an identical one: it is reserved for the line when the board only
   // proposed a pair, and the reservation moves to it when it is another identical pair (the server refuses any other).
   const take = async (line: PickLine, unitId: string, where?: string | null) => {
-    if (line.pair.allocationId === null || line.pair.unitId !== unitId) {
-      await whGesture("shipping/reserve", { opKey: newOpKey("pk"), unitId, channel: line.channel, lineRef: line.lineRef });
-    }
+    // Sent also when the line already holds this pair: the server keeps the reservation and records that a person took
+    // it. Without that trace, an order cancelled later gave the pair back « before preparation » and showed it on its
+    // shelf while it lay on the cart. A refusal of that repeat changes nothing.
+    const held = line.pair.allocationId !== null && line.pair.unitId === unitId;
+    const reserving = whGesture("shipping/reserve", { opKey: newOpKey("pk"), unitId, channel: line.channel, lineRef: line.lineRef });
+    await (held ? reserving.catch(() => undefined) : reserving);
     const book = await markBook(line, "PICKED", { note: `Prélevée en rayon (${where ?? locationLabel(line.pair)}).` });
     const next = nextStop(rows, line);
     const head = `${line.orderRef} · ${line.productName}${line.sizeLabel ? ` ${line.sizeLabel}` : ""}`;
@@ -81,9 +84,8 @@ export default function PickingPage() {
 
   // A box of identical pieces: one scan (box label or article barcode) takes ONE piece; the screen says how many are left.
   const takeBox = async (line: PickLine, left: number, total: number) => {
-    if (line.pair.allocationId === null) {
-      await whGesture("shipping/reserve", { opKey: newOpKey("pk"), unitId: line.pair.unitId, channel: line.channel, lineRef: line.lineRef });
-    }
+    const reserving = whGesture("shipping/reserve", { opKey: newOpKey("pk"), unitId: line.pair.unitId, channel: line.channel, lineRef: line.lineRef });
+    await (line.pair.allocationId === null ? reserving : reserving.catch(() => undefined));
     const book = await markBook(line, "PICKED", { note: `Prélevée dans la boîte ${line.pair.caseCode ?? ""} (${locationLabel(line.pair)}).` });
     const head = `${line.orderRef} · ${line.productName}${line.sizeLabel ? ` ${line.sizeLabel}` : ""}`;
     const next = nextStop(rows, line);

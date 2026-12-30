@@ -76,12 +76,14 @@ export async function deskBatchOfTheDay(
   if (input.ownerKind === "PARTNER" && !input.ownerPartnerId) throw invalid("Choisir le déposant.");
   const flow = input.ownerKind === "PARTNER" ? "CONSIGNMENT" : "OWN_STOCK";
   const partnerId = input.ownerKind === "PARTNER" ? (input.ownerPartnerId as string) : null;
-  // The same day in the site's own time zone (a batch opened at 23:50 is not today's at 00:10).
+  // The same day in the site's own time zone (a batch opened at 23:50 is not today's at 00:10). `createdAt` is stored
+  // in UTC without a zone: read as UTC first. Read as local time it gave yesterday's date for the first hours after
+  // midnight, and every pair scanned then opened a batch of its own.
   const today = await db.$queryRaw<{ id: string; reference: string }[]>(Prisma.sql`
     SELECT b."id", b."reference" FROM "WarehouseBatch" b JOIN "WarehouseSite" s ON s."id" = b."siteId"
     WHERE b."siteId" = ${input.siteId} AND b."kind" = 'RECEIVING' AND b."status" = 'OPEN' AND b."flow" = ${flow}
       AND b."ownerKind" = ${input.ownerKind} AND b."ownerPartnerId" IS NOT DISTINCT FROM ${partnerId} AND b."title" = ${DESK_TITLE}
-      AND (b."createdAt" AT TIME ZONE s."timezone")::date = (now() AT TIME ZONE s."timezone")::date
+      AND (b."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE s."timezone")::date = (now() AT TIME ZONE s."timezone")::date
     ORDER BY b."createdAt" DESC LIMIT 1`);
   if (today[0]) return { id: today[0].id, reference: today[0].reference, created: false };
   const zone = await receivingZone(db, input.siteId);
@@ -123,7 +125,13 @@ export async function deskReceive(db: WarehouseDb, input: DeskReceiveInput, ctx:
     ctx
   );
   // A grade-A pair has a putaway task: reserve its level now so the screen can say where it goes.
-  const placed = received.taskId && received.unit?.currentSiteId ? await placeReturnedPair(db, { siteId: received.unit.currentSiteId, unitId: received.unit.id, itemId: received.unit.itemId }, ctx) : { place: null, noRoom: null };
+  // The pair is recorded and its label queued from here on. A place that cannot be reserved this second (busy database)
+  // must not turn the answer into « rien n'a été enregistré »: the desk would scan the box again and get a second pair.
+  // Without a place the screen says so and Rangement proposes one.
+  const placed =
+    received.taskId && received.unit?.currentSiteId
+      ? await placeReturnedPair(db, { siteId: received.unit.currentSiteId, unitId: received.unit.id, itemId: received.unit.itemId }, ctx).catch(() => ({ place: null, noRoom: null }))
+      : { place: null, noRoom: null };
   return { ...received, batch: { id: batch.id, reference: batch.reference }, place: placed.place, noRoom: placed.noRoom };
 }
 
@@ -138,7 +146,9 @@ export async function listReceivedToday(db: WarehouseDb, siteId: string): Promis
   const site = await db.$queryRaw<{ start: Date }[]>(Prisma.sql`
     SELECT (date_trunc('day', now() AT TIME ZONE "timezone") AT TIME ZONE "timezone") AS "start" FROM "WarehouseSite" WHERE "id" = ${siteId}`);
   if (!site[0]) throw notFound("Site");
-  const { items } = await listUnits(db, { siteId, originType: DESK_ORIGINS, receivedSince: site[0].start, limit: 150 });
+  const all = await listUnits(db, { siteId, originType: DESK_ORIGINS, receivedSince: site[0].start, limit: 150 });
+  // A scan cancelled at the desk (« Scannée deux fois : annuler ») is no pair of the day.
+  const items = all.items.filter((u) => !(u.presence === "OUT" && u.outReason === "OTHER"));
   if (!items.length) return { items: [] };
   const places = await db.$queryRaw<{ unitId: string; code: string; shortCode: string }[]>(Prisma.sql`
     SELECT t."unitId", l."code", l."shortCode" FROM "WarehousePutawayTask" t JOIN "WarehouseLocation" l ON l."id" = t."proposedLocationId"

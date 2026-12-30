@@ -12,8 +12,8 @@ import { Prisma } from "@prisma/client";
  * therefore never caps a shelf at 6. « Pas de place ici » corrects it on the spot (and confirms it).
  *
  * Crocs levels (bags, not boxes) follow the same rule among themselves: a bag shelf says nothing of a box shelf.
- * Other families (pulls, Pokémon, boxes) keep their stored capacity: their shelves are marked by hand.
- * NULL means no limit known: such a level is never proposed by putaway.
+ * Other families (pulls, Pokémon, games, boxes) keep their stored capacity: their shelves are marked by hand.
+ * NULL means no limit known: the level is open until a person says « Plein » (hasRoomSql).
  *
  * `alias` is the SQL alias of the "WarehouseLocation" row in the calling query (a fixed literal).
  */
@@ -33,6 +33,16 @@ export function levelCapacitySql(alias: string): Prisma.Sql {
           0)
       ), 0)
     ELSE ${l}."capacity" END)`;
+}
+
+/**
+ * The level takes one more pair. A level without any size (nobody typed one, nothing estimated: a pulls, games or new
+ * level) is open until a person says « Plein »: the same reading as the locations list and as a pair put there by hand.
+ */
+export function hasRoomSql(alias: string): Prisma.Sql {
+  const cap = levelCapacitySql(alias);
+  const l = Prisma.raw(alias);
+  return Prisma.sql`(${cap} IS NULL OR ${l}."occupiedCount" + ${l}."reservedCount" < ${cap})`;
 }
 
 /**

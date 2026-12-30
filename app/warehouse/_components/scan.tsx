@@ -145,10 +145,28 @@ export function useScanFlow(handler: (code: string) => Promise<void>) {
     [run]
   );
 
+  /**
+   * Like `submit`, but a code read while the one before is being treated waits its turn instead of being lost. For desks
+   * where every scan stands alone (a parcel at the door): a scan that depends on the answer of the one before
+   * (place, then pair) keeps `submit`.
+   */
+  const submitQueued = useCallback(
+    (raw: string) => {
+      const code = cleanScan(raw);
+      if (!code) return;
+      const now = Date.now();
+      const last = lastRef.current;
+      if (last && last.code === code && now - last.at < DOUBLE_READ_MS) return;
+      lastRef.current = { code, at: now };
+      enqueue(() => handlerRef.current(code));
+    },
+    [enqueue]
+  );
+
   const clearFeedback = useCallback(() => setTold((t) => ({ ...t, feedback: null })), []);
   const clearMissed = useCallback(() => setTold((t) => ({ ...t, missed: [] })), []);
 
-  return { busy, feedback, missed, waiting, notify, notifyError, clearFeedback, clearMissed, submit, run, enqueue };
+  return { busy, feedback, missed, waiting, notify, notifyError, clearFeedback, clearMissed, submit, submitQueued, run, enqueue };
 }
 
 export type ScanFlow = ReturnType<typeof useScanFlow>;

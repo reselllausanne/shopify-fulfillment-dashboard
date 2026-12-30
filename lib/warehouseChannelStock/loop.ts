@@ -191,6 +191,16 @@ export function startWarehouseChannelStockLoop(origin: string): void {
         next = 10 * 60_000;
       } else if (r.refused) {
         console.error(`[warehouse-channel-stock] REFUSED: ${r.refused}`);
+        // A refusal used to be a line in a log: every pass refused again, the channels kept the old quantities and
+        // nobody knew. Said once a day on the phone, in plain words.
+        const n = r.refused.match(/from (\d+) to (\d+)/);
+        const { notifyNtfy } = await import("@/lib/notify/ntfy");
+        await notifyNtfy({
+          title: "Stock entrepôt : envoi aux canaux arrêté",
+          message: `Les paires en vente passeraient de ${n?.[1] ?? "?"} à ${n?.[2] ?? "?"} d'un coup : rien n'est envoyé à Galaxus, Decathlon et au site tant que ce n'est pas confirmé. Les quantités affichées restent les anciennes.`,
+          priority: "high",
+          dedupeKey: "warehouse-mirror-refused",
+        }).catch(() => false);
       } else {
         console.info("[warehouse-channel-stock] pass", {
           mode: r.mode,

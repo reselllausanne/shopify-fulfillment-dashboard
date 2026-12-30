@@ -83,6 +83,14 @@ export async function openExceptionTx(tx: WarehouseTx, input: OpenExceptionInput
   return existing[0].id;
 }
 
+/** The pair was found again (moved, counted): its open « introuvable » alert closes with it. */
+export async function resolveNotFoundTx(tx: WarehouseTx, unitId: string, resolution: string, reason: string | null): Promise<void> {
+  await tx.$executeRaw(Prisma.sql`
+    UPDATE "WarehouseException"
+    SET "status" = 'RESOLVED', "resolution" = ${resolution}, "resolutionReason" = ${reason}, "resolvedAt" = now(), "updatedAt" = now()
+    WHERE "unitId" = ${unitId} AND "type" = 'UNIT_NOT_FOUND' AND "status" = 'OPEN'`);
+}
+
 /** Operator-raised discrepancy (unknown code, surplus box, lost label…). */
 export async function openException(db: WarehouseDb, input: OpenExceptionInput, ctx: ActorContext): Promise<{ id: string }> {
   assertWritesEnabled();

@@ -37,6 +37,30 @@ d("W-54: racks dedicated to a product family", () => {
     await expectCode(putaway.relocateUnit(w.db, { opKey: op("mv"), unitId: shoe.unit.id, toLocationId: w.levels[0].id }, w.ctx), "FAMILY_MISMATCH");
   });
 
+  it("games go to their own level first, to the general stock when it is full, and may be put on a shoe level by hand (2026-12-30)", async () => {
+    const w = await makeWorld({ levelsPerRack: 2, capacity: 5 });
+    const [goods, shoes] = w.levels;
+    await locations.setLevelsFamily(w.db, { ids: [goods.id], productFamily: "GOODS" });
+    // A games level nobody sized is open until someone says it is full.
+    await w.db.$executeRaw`UPDATE "WarehouseLocation" SET "capacity" = NULL, "capacityConfirmed" = false WHERE "id" = ${goods.id}`;
+    const batch = await makeReceivingBatch(w);
+    const toy = (await makeItem(w.db, { brand: "NeeDoh", name: "NeeDoh Nice Ice Baby Squishy Fidget Toy", sizeLabel: null })).id;
+    const a = await receiveOne(w, batch.id, toy);
+    const shoe = await receiveOne(w, batch.id, (await makeItem(w.db)).id);
+    await putaway.proposeDestinations(w.db, { siteId: w.site.id }, w.ctx);
+    expect(await proposed(w, a.unit.id)).toBe(goods.id);
+    expect(await proposed(w, shoe.unit.id)).toBe(shoes.id);
+    await putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: a.unit.id, locationId: goods.id }, w.ctx);
+
+    // « Plein »: the next toy falls back on the general stock instead of waiting without a place.
+    await putaway.setLevelFull(w.db, { opKey: op("full"), locationIds: [goods.id], full: true }, w.ctx);
+    const b = await receiveOne(w, batch.id, toy);
+    await putaway.proposeDestinations(w.db, { siteId: w.site.id }, w.ctx);
+    expect(await proposed(w, b.unit.id)).toBe(shoes.id);
+    // A shoe is still refused on the games level.
+    await expectCode(putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: shoe.unit.id, locationId: goods.id, acceptMismatch: true, acceptManualFull: true }, w.ctx), "FAMILY_MISMATCH");
+  });
+
   it("without a dedicated rack nothing changes; dedicating or correcting releases wrong reservations", async () => {
     const w = await makeWorld({ levelsPerRack: 2, capacity: 5 });
     const batch = await makeReceivingBatch(w);
