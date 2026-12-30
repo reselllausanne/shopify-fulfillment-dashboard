@@ -88,6 +88,8 @@ describe("the other pairs of the order", () => {
     expect(s[0].words).toContain("B-02-03");
     expect(s[0].words).toContain("à prendre avec");
     expect(s[2].words).toContain("14.12");
+    // The expected delivery comes before the parcel number: a screen that cuts the line still shows the date.
+    expect(s[2].words).toBe("En route · livraison prévue 14.12 · suivi 1ZCCC333333333.");
     // No buyer words at the table: no late alert, no purchase action.
     expect(s.map((x) => x.words).join(" ")).not.toMatch(/retard|acheter|Compléter|client/i);
   });

@@ -106,9 +106,18 @@ export function Siblings({ siblings }: { siblings: Sibling[] }) {
         {siblings.map((s) => (
           <li key={s.row.key} className="flex items-center justify-between gap-2">
             <Article r={s.row} size={36} />
-            <Chip tone={SIBLING_TONE[s.state]} title={s.words}>
-              <span className="max-w-[16rem] truncate">{s.words}</span>
-            </Chip>
+            {s.state === "ON_THE_WAY" ? (
+              // The expected delivery is what the table needs: it comes first, whole; the parcel number goes under it
+              // (one line with both was cut after the number, so the date never showed).
+              <div className="flex shrink-0 flex-col items-end gap-0.5" title={s.words}>
+                <Chip tone={SIBLING_TONE[s.state]}>En route{s.row.eta ? ` · livraison prévue ${day(s.row.eta)}` : ""}</Chip>
+                {s.row.tracking ? <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">{s.row.tracking}</span> : null}
+              </div>
+            ) : (
+              <Chip tone={SIBLING_TONE[s.state]} title={s.words}>
+                <span className="max-w-[16rem] truncate">{s.words}</span>
+              </Chip>
+            )}
           </li>
         ))}
       </ul>
