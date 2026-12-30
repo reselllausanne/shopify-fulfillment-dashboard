@@ -1,17 +1,19 @@
 /**
  * Galaxus listing identity alias.
  *
- * When a SupplierVariant GTIN/providerKey is remapped, Galaxus often still has the
- * *old* ProviderKey (master ingest). Stock/offer must keep updating that key so we
- * do not trigger a catalog re-ingest. Internal catalog (SV/mapping) may use the
- * current barcode; feeds emit under the listing key Galaxus already knows.
+ * When a SupplierVariant GTIN/providerKey is remapped, the product file (GalaxusFeedMasterSnapshot)
+ * follows the current code at its next build and drops the old one; Galaxus then empties the old record.
+ * Stock/offer must go out under the code that carries the product sheet: a price sent under a code without
+ * a sheet reaches an empty record and the product is invisible (2026-12-30: 1,733 StockX products).
+ * The old code is only used until the current one has its sheet.
  */
 import { prisma } from "@/app/lib/prisma";
+import { loadMasterSnapshotKeySet } from "@/galaxus/exports/gtinElection";
 import { buildProviderKey } from "@/galaxus/supplier/providerKey";
 
 export type GalaxusListingIdentity = {
   supplierVariantId: string;
-  /** Key Galaxus already ingested — use in stock/offer ProviderKey. */
+  /** Key that carries the product sheet — use in stock/offer ProviderKey. */
   listingProviderKey: string;
   /** GTIN embedded in listingProviderKey (digits after PREFIX_). */
   listingGtin: string | null;
@@ -30,36 +32,64 @@ function gtinFromProviderKey(providerKey: string | null | undefined): string | n
 }
 
 /**
- * Pick listing ProviderKey for one SV among its Galaxus CLS rows.
- * Prefer a key that still exists in master feed snapshot (Galaxus catalog),
- * else the oldest non-archived Galaxus CLS, else the current catalog key.
+ * Pick listing ProviderKey for one SV among its Galaxus CLS rows: the current catalog key, unless it has no
+ * product sheet yet while an older key of the same variant still has one.
+ * `masterProviderKeys` = keys with a product sheet that belongs to this variant.
  */
 export function pickGalaxusListingProviderKey(input: {
   currentProviderKey: string | null | undefined;
   clsProviderKeys: string[];
-  masterProviderKeys: Set<string>;
+  masterProviderKeys: ReadonlySet<string>;
 }): string | null {
   const current = String(input.currentProviderKey ?? "").trim() || null;
   const clsKeys = Array.from(
     new Set(input.clsProviderKeys.map((k) => String(k ?? "").trim()).filter(Boolean))
   );
-  if (clsKeys.length === 0) return current;
+  if (current && input.masterProviderKeys.has(current)) return current;
+  const withSheet = clsKeys.find((k) => input.masterProviderKeys.has(k));
+  return withSheet ?? current ?? clsKeys[0] ?? null;
+}
 
-  const inMaster = clsKeys.filter((k) => input.masterProviderKeys.has(k));
-  if (inMaster.length === 1) return inMaster[0]!;
-  if (inMaster.length > 1) {
-    // Prefer non-current master key (the pre-remap Galaxus identity).
-    const notCurrent = inMaster.filter((k) => k !== current);
-    return notCurrent[0] ?? inMaster[0]!;
-  }
+/**
+ * Product-sheet keys usable for the variants that have a Galaxus key other than their current one.
+ * An old key can have become the code of another size (StockX barcode corrections): its sheet then describes
+ * that other size, so it never counts for this variant.
+ */
+async function loadSheetKeysForRemappedVariants(
+  currentBySv: ReadonlyMap<string, string | null>,
+  clsBySv: ReadonlyMap<string, string[]>
+): Promise<Set<string>> {
+  const remapped = Array.from(clsBySv.entries()).filter(([svId, keys]) =>
+    keys.some((key) => key !== currentBySv.get(svId))
+  );
+  if (remapped.length === 0) return new Set();
 
-  // No master hit: prefer ghost key ≠ current when both exist.
-  if (current && clsKeys.includes(current) && clsKeys.length > 1) {
-    const ghost = clsKeys.find((k) => k !== current);
-    if (ghost) return ghost;
+  const currentKeys = remapped
+    .map(([svId]) => currentBySv.get(svId))
+    .filter((key): key is string => Boolean(key));
+  const sheets = await loadMasterSnapshotKeySet(currentKeys);
+
+  const svIdByOldKey = new Map<string, string>();
+  for (const [svId, keys] of remapped) {
+    const current = currentBySv.get(svId);
+    if (current && sheets.has(current)) continue;
+    for (const key of keys) if (key !== current) svIdByOldKey.set(key, svId);
   }
-  if (current && clsKeys.includes(current)) return current;
-  return clsKeys[0] ?? current;
+  const oldSheets = Array.from(await loadMasterSnapshotKeySet(svIdByOldKey.keys()));
+  const takenByOther = new Set<string>();
+  for (let i = 0; i < oldSheets.length; i += CLS_CHUNK_SIZE) {
+    const owners: Array<{ supplierVariantId: string; providerKey: string }> = await (
+      prisma as any
+    ).supplierVariant.findMany({
+      where: { providerKey: { in: oldSheets.slice(i, i + CLS_CHUNK_SIZE) } },
+      select: { supplierVariantId: true, providerKey: true },
+    });
+    for (const owner of owners) {
+      if (owner.supplierVariantId !== svIdByOldKey.get(owner.providerKey)) takenByOther.add(owner.providerKey);
+    }
+  }
+  for (const key of oldSheets) if (!takenByOther.has(key)) sheets.add(key);
+  return sheets;
 }
 
 export function buildGalaxusListingIdentity(input: {
@@ -161,42 +191,8 @@ export async function loadGalaxusListingIdentities(
     clsBySv.set(svId, list);
   }
 
-  // Master-presence is only ever consulted for CLS providerKeys (pickGalaxusListingProviderKey
-  // calls masterProviderKeys.has(k) for k in clsProviderKeys — never for a SV's current key).
-  // The old `.concat(bySv.values())` added the current providerKey of all ~1.2M SVs, so this
-  // membership loop ran ~4800 IN(500) round-trips (the 21min `listingAlias` phase). CLS keys
-  // only exist for remapped/listed SVs (tens of thousands), so scoping to them is identical in
-  // result and cuts the loop to a handful of queries.
-  const allKeys = Array.from(new Set(Array.from(clsBySv.values()).flat()));
-
-  // "Master catalog keys" = providerKeys Galaxus already ingested. There is no
-  // GalaxusFeedMasterSnapshot model (schema only has Stock/Offer snapshots), so the
-  // old reference was `undefined.findMany` — it only ever ran once the CLS query
-  // succeeded, which is why chunking the CLS IN list (bind-var fix) unmasked this
-  // crash and killed every push. Use the pushed snapshot keys (stock ∪ offer) as the
-  // master-presence proxy, and guard the model so a missing table degrades to the
-  // CLS-only fallback in pickGalaxusListingProviderKey instead of throwing.
-  const masterKeys = new Set<string>();
-  const snapshotModels = [
-    (prisma as any).galaxusFeedStockSnapshot,
-    (prisma as any).galaxusFeedOfferSnapshot,
-  ].filter((m) => m && typeof m.findMany === "function");
-  if (allKeys.length > 0 && snapshotModels.length > 0) {
-    const chunkSize = 500;
-    for (const model of snapshotModels) {
-      for (let i = 0; i < allKeys.length; i += chunkSize) {
-        const chunk = allKeys.slice(i, i + chunkSize);
-        const snapRows = await model.findMany({
-          where: { providerKey: { in: chunk } },
-          select: { providerKey: true },
-        });
-        for (const row of snapRows as Array<{ providerKey: string }>) {
-          const pk = String(row.providerKey ?? "").trim();
-          if (pk) masterKeys.add(pk);
-        }
-      }
-    }
-  }
+  // Only remapped variants need a lookup: every other one goes out under its current key anyway.
+  const masterKeys = await loadSheetKeysForRemappedVariants(bySv, clsBySv);
 
   const out = new Map<string, GalaxusListingIdentity>();
   for (const [svId, currentPk] of bySv.entries()) {

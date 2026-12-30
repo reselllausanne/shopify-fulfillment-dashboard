@@ -6,31 +6,36 @@ import {
 } from "@/galaxus/exports/listingAlias";
 
 describe("pickGalaxusListingProviderKey", () => {
-  it("prefers master-snapshot key over current catalog key", () => {
-    const key = pickGalaxusListingProviderKey({
-      currentProviderKey: "STX_6931571025366",
-      clsProviderKeys: ["STX_6931571022945", "STX_6931571025366"],
-      masterProviderKeys: new Set(["STX_6931571022945"]),
+  const OLD = "STX_6931571022945";
+  const CURRENT = "STX_6931571025366";
+  const pick = (currentProviderKey: string | null, clsProviderKeys: string[], sheets: string[]) =>
+    pickGalaxusListingProviderKey({
+      currentProviderKey,
+      clsProviderKeys,
+      masterProviderKeys: new Set(sheets),
     });
-    expect(key).toBe("STX_6931571022945");
+
+  it("uses the current key once it has its product sheet, whatever the old key has", () => {
+    expect(pick(CURRENT, [OLD, CURRENT], [CURRENT])).toBe(CURRENT);
+    expect(pick(CURRENT, [OLD, CURRENT], [OLD, CURRENT])).toBe(CURRENT);
+    // First push after the remap: the current key has no listing row yet.
+    expect(pick(CURRENT, [OLD], [CURRENT])).toBe(CURRENT);
   });
 
-  it("falls back to ghost CLS when current and ghost both exist and master empty", () => {
-    const key = pickGalaxusListingProviderKey({
-      currentProviderKey: "STX_6931571025366",
-      clsProviderKeys: ["STX_6931571022945", "STX_6931571025366"],
-      masterProviderKeys: new Set(),
-    });
-    expect(key).toBe("STX_6931571022945");
+  it("keeps the old key while it is the only one with a product sheet", () => {
+    expect(pick(CURRENT, [OLD, CURRENT], [OLD])).toBe(OLD);
+    expect(pick(CURRENT, [OLD], [OLD])).toBe(OLD);
   });
 
-  it("uses current when it is the only CLS key", () => {
-    const key = pickGalaxusListingProviderKey({
-      currentProviderKey: "STX_6931571025366",
-      clsProviderKeys: ["STX_6931571025366"],
-      masterProviderKeys: new Set(["STX_6931571025366"]),
-    });
-    expect(key).toBe("STX_6931571025366");
+  it("never falls back to an old key without a sheet: Galaxus emptied that record", () => {
+    expect(pick(CURRENT, [OLD, CURRENT], [])).toBe(CURRENT);
+    expect(pick(CURRENT, [OLD], [])).toBe(CURRENT);
+  });
+
+  it("uses a listing key when the variant has no current key", () => {
+    expect(pick(null, [OLD], [])).toBe(OLD);
+    expect(pick(null, [OLD, CURRENT], [CURRENT])).toBe(CURRENT);
+    expect(pick(null, [], [])).toBeNull();
   });
 });
 
