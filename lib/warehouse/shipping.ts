@@ -606,7 +606,16 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts
       return nothing(`Rien à expédier pour ce code : ${h.orderRef} · ${h.stateLabel.toLowerCase()}${others ? ` (et ${others} autre${others > 1 ? "s" : ""} unité${others > 1 ? "s" : ""})` : ""}.`);
     }
   }
-  const found = matchRows(board.rows, code, (c) => src!.trackingKeys(c));
+  let found = matchRows(board.rows, code, (c) => src!.trackingKeys(c));
+  if (found.kind === "NOTHING" && /^\d{8,14}$/.test(code)) {
+    // Another barcode of an article of the stock (its second code, our internal one): the orders wait under the first.
+    const codes = await conn.$queryRaw<{ value: string }[]>(Prisma.sql`
+      SELECT DISTINCT b."value" FROM "WarehouseItemAlias" a JOIN "WarehouseItemAlias" b ON b."itemId" = a."itemId" AND b."namespace" = 'GTIN'
+      WHERE a."namespace" = 'GTIN' AND ltrim(a."value", '0') = ${gtinKey(code)}`);
+    const keys = new Set(codes.map((c) => gtinKey(c.value)));
+    const rows = keys.size ? board.rows.filter((r) => r.gtin && keys.has(gtinKey(r.gtin))) : [];
+    if (rows.length) found = { kind: "PRODUCT", rows };
+  }
   if (found.kind === "NOTHING") return nothing("Aucune commande à expédier ne correspond.");
   const message =
     found.kind === "PARCEL" ? "Colis reconnu." : found.kind === "PRODUCT" ? "Code-barres reconnu." : "Commande trouvée.";

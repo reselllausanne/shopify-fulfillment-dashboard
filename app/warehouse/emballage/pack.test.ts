@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PACKING_SESSION_STORAGE_KEY } from "@/lib/packing/types";
-import type { ShippingPair, ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
+import { buildShippingRows, type ShippingPair, type ShippingRow, type ShippingScan } from "@/lib/warehouse/shipping";
 import {
   SCAN_SESSION_KEY,
   addToSession,
@@ -11,6 +11,7 @@ import {
   boxRejectWords,
   chooseRow,
   isHere,
+  openParcelOf,
   orderParcelKey,
   ORDER_STORAGE_KEY,
   orderEntriesOf,
@@ -23,6 +24,7 @@ import {
   sessionPayload,
   sessionUnitKey,
   shelfPairNeedsLabel,
+  withPackedPairs,
   wrongPairMessage,
   type OrderEntry,
   type PackEntry,
@@ -73,6 +75,7 @@ const scan = (kind: ShippingScan["kind"], rows: ShippingRow[], pairId: string | 
 
 const picked = (ref: string, unitId: string) => row(ref, { step: "PICK", bookState: "PICKED", pair: pair(unitId, { allocationId: `al-${unitId}` }) });
 const NONE = new Set<string>();
+const packedEntry = (r: ShippingRow): PackEntry => ({ key: r.key, parcel: orderParcelKey(r), parcelLabel: r.orderRef, at: "2026-12-30T12:00:00Z", row: r, unitId: null, box: null, station: null });
 
 describe("packing — the unit a scan puts in a parcel", () => {
   it("a picked pair goes to the order it was picked for", () => {
@@ -81,7 +84,7 @@ describe("packing — the unit a scan puts in a parcel", () => {
   });
 
   it("a pair already in an open parcel is not added twice", () => {
-    const c = chooseRow(scan("PAIR", [picked("1", "u1")], "u1"), new Set(["SHOPIFY:L1:0"]));
+    const c = chooseRow(scan("PAIR", [picked("1", "u1")], "u1"), new Set(["SHOPIFY:L1:0"]), new Set(["u1"]));
     expect(c).toEqual({ ok: false, tone: "warn", message: "Cette paire est déjà dans un colis." });
   });
 
@@ -137,7 +140,7 @@ describe("packing — the unit a scan puts in a parcel", () => {
   it("exact pair: the desk reserves a pair only after the pair was accepted for its own line, and never frees another line's reservation for it", () => {
     const desk = readFileSync(join(process.cwd(), "app", "warehouse", "emballage", "page.tsx"), "utf8");
     expect(desk).toContain("routeLineTakesPair(");
-    expect(desk).toContain("packBox(scanCode, picked.unitId, code.trim(), false, cartons, reserved)");
+    expect(desk).toContain("packBox(row.gtin, unitId, labelCode, false, cartons, reserved)");
     expect(desk).not.toContain("allocations/");
     expect(desk).not.toContain("Paire mise dans le carton d'une commande plus ancienne");
     // The reservation comes after the claim of the pair in the shared session, never before.
@@ -192,7 +195,54 @@ describe("packing — the unit a scan puts in a parcel", () => {
     const c = chooseRow(scan("PAIR", [picked("8", "u2"), picked("1", "u1")], "u2"), NONE);
     expect(c.ok && [c.row.orderRef, c.unitId]).toEqual(["#8", "u2"]);
     // A pair reserved for a line already in a parcel is not given to another line.
-    expect(chooseRow(scan("PAIR", [picked("8", "u2")], "u2"), new Set(["SHOPIFY:L8:0"]))).toMatchObject({ ok: false, message: "Cette paire est déjà dans un colis." });
+    expect(chooseRow(scan("PAIR", [picked("8", "u2")], "u2"), new Set(["SHOPIFY:L8:0"]))).toMatchObject({ ok: false, message: "Commande #8 : toutes ses paires sont déjà dans un colis." });
+  });
+
+  it("2026-12-30, 219459306: two identical boxes, the second one is never refused as « déjà dans un colis »", () => {
+    // The order book's own dealing: the reserved pairs go first to the pieces already picked or packed.
+    const line = (states: (string | null)[]) => ({ channel: "GALAXUS_DIRECT", channelLabel: "Galaxus direct", orderRef: "219459306", orderKey: "k", lineRef: "L", productName: "Booster Bundle", sizeLabel: null, gtin: "196214145245", sku: null, imageUrl: null, customerName: null, countryCode: "CH", express: true, orderDate: "2026-12-30T07:42:13Z", labelScreen: "", units: states.map((state, index) => ({ index, stage: "IN_STOCK", state, tracking: null, supplierRef: null, eta: null, purchasedAt: null })) });
+    const held = (unitId: string) => ({ id: `al-${unitId}`, unitId, shortRef: unitId, channel: "GALAXUS_DIRECT", lineRef: "L", status: "ACTIVE", ownerKind: "OWN", locationCode: "C", locationShortCode: "C" });
+    const boardOf = (states: (string | null)[]) => buildShippingRows([line(states)] as never, [], [held("7649"), held("5bc9")] as never, Date.parse("2026-12-30T13:00:00Z"));
+    // Every state the two pieces went through that day, and either box in the parcel, as either piece.
+    for (const states of [["ORDERED", "PACKED"], ["PACKED", "PICKED"], ["PICKED", "PACKED"], ["ORDERED", "ORDERED"], ["PACKED", "ORDERED"]]) {
+      for (const inParcel of ["5bc9", "7649"]) {
+        for (const at of [0, 1]) {
+          const other = inParcel === "5bc9" ? "7649" : "5bc9";
+          const key = (i: number) => `GALAXUS_DIRECT:L:${i}`;
+          const packed = new Map([[key(at), inParcel]]);
+          const board = withPackedPairs(boardOf(states), packed);
+          expect(board.map((r) => [r.key, r.pair?.unitId])).toEqual([0, 1].map((i) => [key(i), i === at ? inParcel : other]));
+          // The server's answer names the raw row of the box in hand.
+          const c = chooseRow(scan("PAIR", boardOf(states).filter((r) => r.pair?.unitId === other), other), new Set([key(at)]), new Set([inParcel]), board);
+          expect(c.ok && [c.row.key, c.row.pair?.unitId, c.unitId]).toEqual([key(1 - at), other, other]);
+        }
+      }
+    }
+  });
+
+  it("the pair in the parcel is scanned again: its parcel is found, at this station only", () => {
+    const inside = { ...packedEntry(picked("1", "u1")), unitId: "u1" };
+    expect(openParcelOf([inside], { pairs: ["u1"] })).toBe("SHOPIFY:1");
+    expect(openParcelOf([inside], { key: "SHOPIFY:L1:0" })).toBe("SHOPIFY:1");
+    expect(openParcelOf([inside], { pairs: ["u2"] })).toBeNull();
+    expect(openParcelOf([{ ...inside, station: { id: "s2", label: "Poste 2" } }], { pairs: ["u1"] })).toBeNull();
+  });
+
+  it("2026-12-30, #8369: pieces of a stock box go by the barcode, or by the label of any box of the article", () => {
+    const hood = row("8369", { gtin: "887791072221", step: "PICK", bookState: "IN_STOCK", pair: pair("a1", { allocationId: "al", caseCode: "BOX-A" }) });
+    // The barcode: the reserved piece leaves.
+    const byCode = chooseRow(scan("PRODUCT", [hood]), NONE);
+    expect(byCode.ok && [byCode.row.orderRef, byCode.unitId]).toEqual(["#8369", "a1"]);
+    // Its own box, then the other box of the same article, whose pieces nobody waits for.
+    const box = (named: string, ids: string[]) => ({ ...scan("PAIR", [hood], named), pair: { ...scan("PAIR", [hood], named).pair!, boxUnitIds: ids } });
+    expect(chooseRow(box("a1", ["a1", "a2"]), NONE, NONE, [hood])).toMatchObject({ ok: true, unitId: "a1" });
+    expect(chooseRow(box("b1", ["b1", "b2"]), NONE, NONE, [hood])).toMatchObject({ ok: true, unitId: "b1", row: { orderRef: "#8369" } });
+    // Two orders: the first piece is in its parcel, the same box label takes the second order.
+    const second = row("8400", { gtin: "887791072221", step: "PICK", pair: pair("a2", { allocationId: "al2", caseCode: "BOX-A" }) });
+    expect(chooseRow(box("a1", ["a1", "a2", "a3"]), new Set([hood.key]), new Set(["a1"]), [hood, second])).toMatchObject({ ok: true, row: { orderRef: "#8400" } });
+    // Nobody waits any more.
+    expect(chooseRow(box("b1", ["b1"]), new Set([hood.key]), new Set(["a1"]), [hood])).toMatchObject({ ok: false });
+    expect(shelfPairNeedsLabel(hood, null)).toBe(false);
   });
 
   it("the carton route's own choice of unit may not take a shelf pair without its label", () => {
