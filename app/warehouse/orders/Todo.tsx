@@ -680,10 +680,7 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search, init
                   <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
                     {shops.result.offers.map((o, i) => (
                       <li key={`${o.seller}-${i}`} className="flex flex-wrap items-center gap-3 py-2">
-                        <span className="min-w-[10rem] font-semibold">
-                          {o.seller}
-                          {o.isSelf ? <Chip tone="slate" className="ml-1.5">nous</Chip> : null}
-                        </span>
+                        <span className="min-w-[10rem] font-semibold">{o.seller}</span>
                         <span className="tabular-nums">
                           {o.price != null ? `${o.price.toFixed(2)} ${o.currency ?? "(devise à vérifier)"}` : "prix sur la boutique"}
                           {o.priceChf != null && o.currency !== "CHF" ? <span className="ml-1 text-xs text-slate-500 dark:text-slate-400">≈ {chf(o.priceChf)}</span> : null}

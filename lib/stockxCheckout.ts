@@ -37,6 +37,8 @@ import {
   classifyEmptyLaneReason,
   classifyLaneLabel,
   isNoSellersPage,
+  isRegionRefusedPage,
+  REGION_REFUSED_DETAIL,
   isBidModeBody,
   isSizeGridBody,
   euSizeTilePattern,
@@ -1104,7 +1106,7 @@ export async function selectAndVerifyStockxLane(
 
   if (options.policy === "galaxus_noloss") {
     if (!lanes.length && isNoSellersPage(body)) {
-      return { ok: false, reason: "oos_no_ask", lanes, detail: "no sellers (offer-only page, not clicked)" };
+      return { ok: false, reason: "oos_no_ask", lanes, detail: isRegionRefusedPage(body) ? REGION_REFUSED_DETAIL : "no sellers (offer-only page, not clicked)" };
     }
     // Wrong size token = size grid ("Select Size"), not a blank page. Needs the exact StockX size.
     if (!lanes.length && /Select Size|Choose Size|Sélectionner la taille/i.test(body) && !/Review Order|Subtotal/i.test(body) && !isNoSellersPage(body)) {
@@ -1240,7 +1242,9 @@ export async function selectAndVerifyStockxLane(
             lanes,
             detail:
               refined === "oos_no_ask"
-                ? "page: aucune demande / no ask — true OOS"
+                ? isRegionRefusedPage(body)
+                  ? REGION_REFUSED_DETAIL
+                  : "page: aucune demande / no ask — true OOS"
                 : refined === "express_only"
                   ? "page shows buyable price/Xpress but STANDARD not parsed"
                   : refined === "proxy_blank"

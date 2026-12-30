@@ -263,6 +263,11 @@ describe("exactOffers", () => {
     expect(exactOffers(offers, { gtin: "195021032878", name: "Saucony ProGrid Omni 9 Silver Pink" }).map((o) => o.title)).toEqual(["a", "b"]);
   });
 
+  it("never lists our own shop as a place to buy", () => {
+    expect(exactOffers([{ ...offer("GTIN_IN_STOCK", "us"), isSelf: true }, offers[0]], { gtin: "673419409858", name: "x" }).map((o) => o.title)).toEqual(["a"]);
+    expect(exactOffers([{ ...offer("SIZE_IN_STOCK", "x"), isSelf: true }], { gtin: null, name: "x" })).toEqual([]);
+  });
+
   it("without a barcode, asks for every word of the name", () => {
     expect(exactOffers(offers, { gtin: null, name: "Saucony ProGrid Omni 9 Silver Pink" }).map((o) => o.title)).toEqual(["Saucony ProGrid Omni 9 Silver Pink"]);
   });

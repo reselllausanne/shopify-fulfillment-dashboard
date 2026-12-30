@@ -8,7 +8,7 @@ import {
   stateBlocks,
   surplusDecision,
 } from "@/lib/stockxAutoCheckout/galaxusNightBuyer";
-import { chooseLaneByGalaxusNoLoss, isNoSellersPage } from "@/lib/stockxAutoCheckout/chooseLane";
+import { chooseLaneByGalaxusNoLoss, isNoSellersPage, isRegionRefusedDetail, isRegionRefusedPage, REGION_REFUSED_DETAIL } from "@/lib/stockxAutoCheckout/chooseLane";
 import { convertEuToUs } from "@/lib/stockxAutoCheckout/sizeUsFallback";
 
 const lane = (label: "EXPRESS" | "STANDARD", totalChf: number) => ({
@@ -58,6 +58,14 @@ describe("night buyer lane rule", () => {
 describe("no-sellers page", () => {
   it("detects bid-only page", () => {
     expect(isNoSellersPage("There are no sellers to buy from right now\nGood Offer\nReview Offer")).toBe(true);
+  });
+  it("an item StockX does not sell in Switzerland has its own words, same verdict", () => {
+    const page = "LEGO Disney Castle\nThis item is not available to be bought in your region.";
+    expect(isNoSellersPage(page)).toBe(true);
+    expect(isRegionRefusedPage(page)).toBe(true);
+    expect(isRegionRefusedPage("There are no sellers to buy from right now")).toBe(false);
+    expect(isRegionRefusedDetail(REGION_REFUSED_DETAIL)).toBe(true);
+    expect(isRegionRefusedDetail("no sellers (offer-only page, not clicked)")).toBe(false);
   });
   it("checkout with Review Order is not no-sellers", () => {
     expect(isNoSellersPage("Subtotal CHF 152\nReview Order")).toBe(false);
