@@ -1279,6 +1279,7 @@ export default function PackingPage() {
                 key={`${surplus.code}-${surplus.seq}`}
                 code={surplus.code}
                 verdict={surplus.verdict}
+                run={flow.run}
                 onClose={() => {
                   setSurplus(null);
                   setUnknownCode(null);

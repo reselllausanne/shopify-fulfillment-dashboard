@@ -38,7 +38,20 @@ function pairOf(res: ScanResolution): Pair | null {
  * rack place reserved; « boîte abîmée / paire pas neuve » sends it to quarantine instead. The action key is the parcel's
  * (AWB, else StockX order number): a retry or a second scan of the same parcel gives the same pair, never two.
  */
-export function SurplusCard({ code, verdict, onClose, onDone }: { code: string; verdict: SurplusTrue; onClose?: () => void; onDone?: (answer: IntakeAnswer) => void }) {
+export function SurplusCard({
+  code,
+  verdict,
+  onClose,
+  onDone,
+  run,
+}: {
+  code: string;
+  verdict: SurplusTrue;
+  onClose?: () => void;
+  onDone?: (answer: IntakeAnswer) => void;
+  /** The desk's scan lock (`flow.run`): the entry is saved under it, so the next box read meanwhile waits its turn instead of closing this card before « Ranger en … » is shown. */
+  run?: (fn: () => Promise<void>) => Promise<boolean>;
+}) {
   const id = verdict.identity;
   const gtin = id.gtin;
   const words = surplusWords(verdict);
@@ -72,6 +85,18 @@ export function SurplusCard({ code, verdict, onClose, onDone }: { code: string; 
     if (!gtin || !name) return;
     setBusy(true);
     setError(null);
+    if (run) {
+      const started = await run(save);
+      if (!started) {
+        setError("Une autre boîte est en cours d'enregistrement : réessayez dans un instant.");
+        setBusy(false);
+      }
+      return;
+    }
+    await save();
+  };
+  const save = async () => {
+    if (!gtin || !name) return;
     try {
       const refs = [id.stockxOrderNumber ? { namespace: "STOCKX_ORDER", value: id.stockxOrderNumber, note: "Achat StockX sans commande" } : null, id.awb ? { namespace: "AWB", value: id.awb, note: "Colis StockX" } : null].filter(Boolean);
       const answer = await whGesture<IntakeAnswer>("sales/return-intake", {

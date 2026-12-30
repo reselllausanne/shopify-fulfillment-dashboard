@@ -74,6 +74,22 @@ export const channelSaleLineSource: SaleLineSource = {
     }
     return out;
   },
+  async goneUnits(lines) {
+    if (!lines.length || !(await bookTablesExist(prisma))) return [];
+    const units = await prisma.orderBookUnit.findMany({
+      where: { OR: lines.slice(0, 500).map((l) => ({ channel: l.channel, lineRef: l.lineRef })) },
+      select: { channel: true, lineRef: true, state: true },
+    });
+    // A line the book does not know is left out: without a count, nothing is held back.
+    const gone = new Map<string, { channel: string; lineRef: string; gone: number }>();
+    for (const u of units) {
+      const key = `${u.channel}:${u.lineRef}`;
+      const row = gone.get(key) ?? { channel: u.channel, lineRef: u.lineRef, gone: 0 };
+      if (LEFT.has(u.state as UnitState)) row.gone += 1;
+      gone.set(key, row);
+    }
+    return [...gone.values()];
+  },
   async leftPairs() {
     if (!(await bookTablesExist(prisma))) return [];
     return prisma.$queryRaw<LeftPair[]>(Prisma.sql`

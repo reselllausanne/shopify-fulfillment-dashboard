@@ -19,13 +19,15 @@ async function shelved(w: World, itemId: string, level = 0) {
 
 /** A source the test drives by hand: what is open, and what became of the rest. */
 function fakeSource() {
-  const state = { open: [] as saleLines.SaleLineInput[], fates: [] as saleLines.LineFate[], asked: [] as string[] };
+  const state = { open: [] as saleLines.SaleLineInput[], fates: [] as saleLines.LineFate[], asked: [] as string[], gone: null as Record<string, number> | null };
   saleLines.setSaleLineSource({
     listOpen: async () => state.open,
     resolveFates: async (lines) => {
       state.asked = lines.map((l) => l.id);
       return state.fates;
     },
+    // Units of a line that really left (lineRef → count); a line not named is unknown to the source.
+    goneUnits: async (lines) => lines.filter((l) => state.gone && l.lineRef in state.gone).map((l) => ({ ...l, gone: state.gone![l.lineRef] })),
   });
   return state;
 }
@@ -255,6 +257,59 @@ d("sale lines — the order lines the stock must serve", () => {
     expect(board.toPrepare[0].missing).toBe(1);
     expect(board.toPrepare[0].candidates.map((c) => c.unitId)).toEqual([second.id]);
     expect(board.toPrepare[0].shipped.map((a) => a.unitId)).toEqual([first.id]);
+  });
+
+  it("a line of two with one unit cancelled sends ONE pair out: the one a person took; the other goes back on sale", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const first = await shelved(w, item.id, 0);
+    const second = await shelved(w, item.id, 1);
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "7201", item.gtin as string, { openQuantity: 2 })];
+    await saleLines.syncSaleLines(w.db);
+    // Both reserved by the automatic pass; a person then takes the SECOND one for the parcel.
+    const auto = { channel: ch, orderRef: "#7201", lineRef: "line-7201", allowStorageOnly: true, terms: { auto: true } };
+    await sales.reserveUnitForLine(w.db, { opKey: `${sales.AUTO_RESERVE_PREFIX}${randomUUID()}`, unitId: first.id, ...auto }, w.ctx);
+    await sales.reserveUnitForLine(w.db, { opKey: `${sales.AUTO_RESERVE_PREFIX}${randomUUID()}`, unitId: second.id, ...auto }, w.ctx);
+    await sales.reserveUnitForLine(w.db, { opKey: op("pk"), unitId: second.id, channel: ch, orderRef: "#7201", lineRef: "line-7201", allowStorageOnly: true }, w.ctx);
+    // The customer cancels one unit; the parcel leaves with the other.
+    src.open = [];
+    src.fates = [{ channel: ch, lineRef: "line-7201", fate: "SHIPPED", note: "Expédition confirmée au canal" }];
+    src.gone = { "line-7201": 1 };
+    const r = await saleLines.syncSaleLines(w.db);
+    expect(r.problems.filter((p) => p.channel === ch)).toEqual([]);
+    expect((await unitState(w, second.id)).presence).toBe("OUT");
+    expect(await unitState(w, first.id)).toMatchObject({ presence: "PRESENT", currentLocationId: w.levels[0].id });
+    expect(await count(w.db, `"WarehouseSaleAllocation" WHERE "unitId" = $1 AND "status" = 'ACTIVE'`, first.id)).toBe(0);
+    // A second pass changes nothing.
+    await saleLines.syncSaleLines(w.db);
+    expect((await unitState(w, first.id)).presence).toBe("PRESENT");
+  });
+
+  it("past the units that left, a pair reserved by a person stays reserved for a person to decide; unknown counts change nothing", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const a = await shelved(w, item.id, 0);
+    const b = await shelved(w, item.id, 1);
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "7301", item.gtin as string, { openQuantity: 2 }), line(ch, "7302", item.gtin as string)];
+    await saleLines.syncSaleLines(w.db);
+    const mineLine = { channel: ch, orderRef: "#7301", lineRef: "line-7301", allowStorageOnly: true };
+    await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: a.id, ...mineLine }, w.ctx);
+    await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: b.id, ...mineLine }, w.ctx);
+    src.open = [line(ch, "7302", item.gtin as string)];
+    src.fates = [{ channel: ch, lineRef: "line-7301", fate: "SHIPPED", note: "Expédition confirmée au canal" }];
+    src.gone = { "line-7301": 1 };
+    const r = await saleLines.syncSaleLines(w.db);
+    expect(r.problems.filter((p) => p.channel === ch).map((p) => p.code)).toEqual(["SURPLUS_RESERVATION"]);
+    expect([(await unitState(w, a.id)).presence, (await unitState(w, b.id)).presence].sort()).toEqual(["OUT", "PRESENT"]);
+    expect(await count(w.db, `"WarehouseSaleAllocation" WHERE "lineRef" = 'line-7301' AND "channel" = $1 AND "status" = 'ACTIVE'`, ch)).toBe(1);
+    // The source cannot count the line any more: as before, the reserved pair of a shipped line leaves.
+    src.gone = null;
+    await saleLines.syncSaleLines(w.db);
+    expect([(await unitState(w, a.id)).presence, (await unitState(w, b.id)).presence]).toEqual(["OUT", "OUT"]);
   });
 
   it("a reserved pair declared missing no longer holds its line: nothing is forced out when the parcel leaves", async () => {

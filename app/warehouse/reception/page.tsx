@@ -448,7 +448,7 @@ export default function ReceptionPage() {
         <ScanInput prompt="Scanner le colis, la paire ou le code-barres de la boîte" hint="Numéro de colis StockX / UPS / DHL, étiquette d'une paire, ou code-barres de la boîte." busy={flow.busy} queued={flow.waiting} disabled={wh.readOnly} onScan={onScan} />
         <FeedbackBanner feedback={flow.feedback} />
 
-        {mode.kind === "surplus" ? <SurplusCard key={`${mode.code}-${mode.seq}`} code={mode.code} verdict={mode.verdict} onClose={() => setMode({ kind: "idle" })} onDone={() => void today.reload()} /> : null}
+        {mode.kind === "surplus" ? <SurplusCard key={`${mode.code}-${mode.seq}`} code={mode.code} verdict={mode.verdict} onClose={() => setMode({ kind: "idle" })} onDone={() => void today.reload()} run={flow.run} /> : null}
 
         {mode.kind === "order" ? (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-blue-400 bg-blue-50 p-4 text-blue-950 dark:bg-blue-950 dark:text-blue-100">
