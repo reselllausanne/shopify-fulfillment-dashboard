@@ -4,7 +4,6 @@
  *
  * Two lists come from that search and must say the same thing: the articles with their sizes, and the sizes alone.
  */
-import { GALAXUS_SHELF_OVER_NET } from "@/app/lib/companysOffers";
 import { germanText, isValidEan13, offerDescription, offeredPieces, type ScrapedOffer } from "@/app/lib/scrapedShop";
 import { galaxusSizes, tallyKind } from "@/app/lib/scrapedShopKinds";
 import { scraperMarginPercent } from "@/app/lib/scraperCheapFloor";
@@ -278,25 +277,19 @@ export function tallyHealth(read: TallyRead, lastCompleteProducts: number | null
 /**
  * cost   the shop's price: bought in groups, delivered free
  * price  cost + 30 %, at least 10 CHF: what is sent to Galaxus, VAT excluded
- * limit  the Galaxus customer never pays more than the shop's own normal price
- *        (SCRAPER_TLY_MAX_OVER_NORMAL=1.4 would allow 40 % more)
+ * limit  none: our price may pass the shop's normal price (Théo, 2026-12-30)
  */
-export function tallyPrice(buyChf: number): { landedChf: number; sellChf: number; shelfChf: number } | null {
+export function tallyPrice(buyChf: number): { landedChf: number; sellChf: number } | null {
   if (!Number.isFinite(buyChf) || buyChf <= 0) return null;
   const percent = scraperMarginPercent(process.env.SCRAPER_TLY_MARGIN_PERCENT);
   const round2 = (n: number) => Math.round(n * 100) / 100;
   const sellChf = round2(buyChf + Math.max(TALLY_MIN_MARGIN_CHF, (buyChf * percent) / 100));
-  return { landedChf: round2(buyChf), sellChf, shelfChf: round2(sellChf * GALAXUS_SHELF_OVER_NET) };
-}
-
-function maxOverNormal(): number {
-  const n = Number(process.env.SCRAPER_TLY_MAX_OVER_NORMAL);
-  return n >= 1 && n <= 2 ? n : 1;
+  return { landedChf: round2(buyChf), sellChf };
 }
 
 export type TallyRefusal =
   | "not_for_sale" | "sold_out" | "no_barcode" | "barcode_twice" | "lists_disagree" | "last_piece" | "no_photo"
-  | "above_normal_price" | "no_category" | "size_unclear";
+  | "no_price" | "no_category" | "size_unclear";
 
 function refuse(p: TallyProduct, s: TallySize): TallyRefusal | null {
   if (s.stock <= 0) return "sold_out";
@@ -305,8 +298,7 @@ function refuse(p: TallyProduct, s: TallySize): TallyRefusal | null {
   if (!tallyListsAgree(s)) return "lists_disagree";
   if (offeredPieces(s.stock) === 0) return "last_piece";
   if (!p.images.length) return "no_photo";
-  const price = tallyPrice(s.priceChf);
-  if (!price || price.shelfChf > p.normalPriceChf * maxOverNormal()) return "above_normal_price";
+  if (!tallyPrice(s.priceChf)) return "no_price";
   return null;
 }
 

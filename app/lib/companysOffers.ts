@@ -3,7 +3,7 @@
  *
  *  cost   shop price + 5.50 delivery (free above 69 CHF)
  *  price  cost + 30 %, at least 15 CHF: what is sent to Galaxus, VAT excluded
- *  limit  the Galaxus customer never pays more than the brand's own normal price
+ *  limit  none: our price may pass the brand's normal price (Théo, 2026-12-30)
  *  pieces half of what the shop has, rounded down: a last piece is never offered
  */
 import { companysSourcesAgree } from "@/app/lib/companysCatalog";
@@ -16,10 +16,8 @@ export const COMPANYS_SUPPLIER_KEY = "cpy";
 export const COMPANYS_FREE_SHIPPING_ABOVE_CHF = 69;
 export const COMPANYS_SHIPPING_CHF = 5.5;
 export const COMPANYS_MIN_MARGIN_CHF = 15;
-/** Galaxus shelf price over what we are paid, measured on our own articles on 2026-12-27 (1.10 to 1.18). */
-export const GALAXUS_SHELF_OVER_NET = 1.14;
 
-export type CompanysPrice = { buyChf: number; shippingChf: number; landedChf: number; sellChf: number; shelfChf: number };
+export type CompanysPrice = { buyChf: number; shippingChf: number; landedChf: number; sellChf: number };
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -29,7 +27,7 @@ export function companysPrice(buyChf: number): CompanysPrice | null {
   const landedChf = round2(buyChf + shippingChf);
   const percent = scraperMarginPercent(process.env.SCRAPER_CPY_MARGIN_PERCENT);
   const sellChf = round2(landedChf + Math.max(COMPANYS_MIN_MARGIN_CHF, (landedChf * percent) / 100));
-  return { buyChf: round2(buyChf), shippingChf, landedChf, sellChf, shelfChf: round2(sellChf * GALAXUS_SHELF_OVER_NET) };
+  return { buyChf: round2(buyChf), shippingChf, landedChf, sellChf };
 }
 
 export type CompanysRefusal =
@@ -39,7 +37,7 @@ export type CompanysRefusal =
   | "sold_out"
   | "last_piece"
   | "no_photo"
-  | "above_normal_price"
+  | "no_price"
   /** No Galaxus category (key rings, hair accessories, an unclear title). */
   | "no_category"
   /** A leg length Galaxus has no field for (« 34/LONG »). */
@@ -58,8 +56,7 @@ export function refuseCompanysSize(product: CompanysProduct, size: CompanysSize)
   if (size.stock <= 0) return "sold_out";
   if (offeredPieces(size.stock) === 0) return "last_piece";
   if (!product.images.length) return "no_photo";
-  const price = companysPrice(product.priceChf);
-  if (!price || price.shelfChf > product.normalPriceChf) return "above_normal_price";
+  if (!companysPrice(product.priceChf)) return "no_price";
   return null;
 }
 
@@ -110,7 +107,7 @@ export function selectCompanysOffers(products: CompanysProduct[]): CompanysSelec
   const offers: ScrapedOffer[] = [];
   const notOffered = new Set<string>();
   const refused: Record<CompanysRefusal, number> = {
-    bad_barcode: 0, barcode_twice: 0, sources_disagree: 0, sold_out: 0, last_piece: 0, no_photo: 0, above_normal_price: 0,
+    bad_barcode: 0, barcode_twice: 0, sources_disagree: 0, sold_out: 0, last_piece: 0, no_photo: 0, no_price: 0,
     no_category: 0, size_unclear: 0,
   };
   for (const product of products) {

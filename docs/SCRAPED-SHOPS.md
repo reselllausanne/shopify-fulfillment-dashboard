@@ -7,7 +7,7 @@ Two Swiss fashion shops read once a day to be resold **on Galaxus only**, never 
 | Reader | `scripts/run-companys-scrape.ts`, ~21 min, 17,400 pages | `scripts/run-tally-scrape.ts`, ~3 s, the shop's own product search |
 | Cost | shop price + 5.50 up to 69 CHF | shop price: bought in groups, delivered free above 70 CHF |
 | Price sent | cost + 30 %, at least 15 CHF | cost + 30 %, at least 10 CHF |
-| Limit | never above the brand's normal price | same (`SCRAPER_TLY_MAX_OVER_NORMAL`, 1 to 2) |
+| Limit | none: our price may pass the brand's normal price (Théo, 2026-12-30) | same |
 
 - Quantity: half of the shop's stock, at most 12. A last piece is never offered.
 - Without `--write` a reader only fills `.data/<shop>/`. With it, `SupplierVariant` and `VariantMapping` are updated.

@@ -91,11 +91,8 @@ describe("what we sell", () => {
     expect(refused).toEqual({ sold_out: 1, last_piece: 1 });
     expect(notOffered).toEqual(["tly_7612958160311", "tly_7612958160335"]);
   });
-  it("says no above the normal price, unless allowed", () => {
-    const full = { regular_price: 25.95 };
-    expect(selectTallyOffers([product(full)]).refused.above_normal_price).toBe(1);
-    vi.stubEnv("SCRAPER_TLY_MAX_OVER_NORMAL", "1.6");
-    expect(selectTallyOffers([product(full)]).offers).toHaveLength(1);
+  it("offers an article sold above the shop's normal price", () => {
+    expect(selectTallyOffers([product({ regular_price: 25.95 })]).offers).toHaveLength(1);
   });
   it("says no to a gift card, an article not sold online, one without photo and a barcode on two articles", () => {
     const why = (over: Partial<RawTallyProduct>) => selectTallyOffers([product(over)]).refused;
