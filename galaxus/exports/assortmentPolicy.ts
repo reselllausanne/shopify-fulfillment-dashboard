@@ -45,7 +45,7 @@ import { isWarehouseSupplier } from "@/galaxus/exports/warehouseSupplier";
  * Master + offer skip blocked rows; stock feed pushes QuantityOnStock=0 to delist.
  * Kill switch: GALAXUS_ASSORTMENT_POLICY=0.
  */
-import { classifyGalaxusProductKind, isFootwearKind } from "@/galaxus/exports/productClassification";
+import { classifyGalaxusProductKind, isFootwearKind, nerGearPath } from "@/galaxus/exports/productClassification";
 import { galaxusCategoryPathForKind, type GalaxusProductKind } from "@/galaxus/exports/galaxusCategoryPaths";
 import { classifyStxBrand, normalizeStxBrand } from "@/galaxus/exports/stxBrandBuckets";
 import { bwzShipChfFromManualNote, isBwzUnshippableNote } from "@/app/lib/bwzParcel";
@@ -665,8 +665,13 @@ export function isGalaxusFashionKept(
   if (FASHION_EXEMPT_KINDS.has(kind)) return true;
   if (FASHION_EXEMPT_PROVIDER_KEYS.has(String(input.providerKey ?? "").trim().toUpperCase())) return true;
   // Companys and Tally Weijl name their category themselves: without one, « unknown » would go out as sneakers.
-  // Same for NER since 30.12.2026: "unknown" there is a helmet, a wallet, a water bottle (nerGalaxusCategories.ts).
-  if (kind === "unknown" && (supplierKey === "cpy" || supplierKey === "tly" || supplierKey === "ner")) return false;
+  if (kind === "unknown" && (supplierKey === "cpy" || supplierKey === "tly")) return false;
+  if (supplierKey === "ner") {
+    // "unknown" is glasses, a wetsuit, ski goggles… under their real category (nerGearCategories.ts). What Galaxus asked to
+    // remove is already out (product types, ner_not_apparel): the rest was on sale as "Sneakers" and stays on sale.
+    if (kind === "unknown") return nerGearPath({ title: input.title, brand: input.brand, sizeRaw: input.sizeRaw, supplierKey }) !== null;
+    if (isFootwearKind(kind)) return true; // "40¾": a shoe size our patterns do not read
+  }
   if (hasFashionEvidence(input)) return true;
   // Unclassified falls back to the Sneakers path — only trustworthy for sneaker suppliers.
   if (kind === "unknown") return FASHION_UNKNOWN_KIND_SUPPLIERS.has(supplierKey);
@@ -755,7 +760,9 @@ function galaxusAssortmentBlockReasonRaw(
     supplierKey,
     supplierProductType: input.supplierProductType,
   });
-  const categoryPath = galaxusCategoryPathForKind(kind, supplierKey);
+  const categoryPath =
+    (kind === "unknown" ? nerGearPath({ title: input.title, brand: input.brand, sizeRaw: input.sizeRaw, supplierKey }) : null) ??
+    galaxusCategoryPathForKind(kind, supplierKey);
   const hasShoeSize = SHOE_SIZE_RE.test(String(input.sizeRaw ?? "").trim());
   const keptItItem = IT_COMPONENT_KEEP_RE.test(`${input.title ?? ""} ${input.brand ?? ""}`);
   if (

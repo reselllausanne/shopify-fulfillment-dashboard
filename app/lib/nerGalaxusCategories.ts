@@ -1,3 +1,4 @@
+import { nerGearCategoryPath } from "@/galaxus/exports/nerGearCategories";
 import type { GalaxusProductKind } from "@/galaxus/exports/galaxusCategoryPaths";
 
 /**
@@ -48,14 +49,36 @@ function shoeKind(title: string): GalaxusProductKind {
   return "sneakers";
 }
 
+/** Makers whose shoes, when the title has no noun, are for the bike ("Shimano XC302", "Sidi Genius 10"). */
+const BIKE_SHOE_BRANDS = /^(?:shimano|sidi|gaerne|northwave|fizik|fi'zi:k|lake|dmt|crankbrothers|suplest|nimbl|udog|giro|bontrager|mavic|specialized|scott|met|force|luck|spiuk)$/i;
+
+/**
+ * Sport shoes with a Galaxus type of their own. Until 30.12.2026 they left as "Sneakers", climbing "chaussons" as house
+ * shoes and wellingtons as "Boots + Stiefel". Null: an ordinary shoe.
+ */
+export function nerSportShoeKind(title: string, brand?: string | null): GalaxusProductKind | null {
+  const t = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (/\bchaussons? d.escalade\b|\bescalade\b|\b(?:climbing|bouldering) shoes?\b|kletterschuh/i.test(t)) return "climbing_shoes";
+  if (/\bgolf\b(?! (?:le fleur|wang))|golfschuh/i.test(t)) return "golf_shoes";
+  if (/\bchaussures? (?:de |d.)?ski\b|\bski ?boots?\b|skischuh/i.test(t)) return "ski_boots";
+  if (/\bchaussures? (?:de |pour )?(?:velo|vtt|cyclisme|gravel|triathlon|bmx|spinning)\b|\bchaussures? (?:de )?route\b(?!.*\b(?:running|course)\b)|\b(?:road|mtb|cycling|gravel|bike|triathlon|spinning|bmx) shoes?$|(?:fahrrad|rennrad|velo|mtb|rad)-?schuh/i.test(t)) return "bike_shoes";
+  if (/\b(?:tennis|clay(?: court)?|all ?court|hard ?court|padel|squash|badminton) shoes?$|tennisschuh|\bchaussures? (?:de )?(?:tennis|padel)\b/i.test(t)) return "tennis_shoes";
+  if (/\b(?:indoor(?: court)?|handball|volleyball|court|futsal) shoes?$|hallenschuh|\bchaussures? (?:de )?(?:hand(?:ball)?|volley(?:ball)?|salle)\b/i.test(t)) return "indoor_shoes";
+  if (/\b(?:water|aqua|beach|swim) ?shoes?$|(?:aqua|bade|wasser)-?schuh|\bneoprene (?:booties|boots|shoes)$|\bchaussures? (?:aquatiques?|d.eau)\b/i.test(t)) return "water_shoes";
+  if (/\b(?:rain|rubber|wellington) ?boots?\b|gummistiefel|\bbottes? de pluie\b|\bwell(?:ies|ingtons?)$/i.test(t)) return "rain_boots";
+  if (brand && BIKE_SHOE_BRANDS.test(brand.trim()) && !/\b(?:shoes?|chaussures?|boots?|sandals?|slides?|trail|hik\w*|run\w*|sneakers?|socks?|inserts?|insoles?|pads?|protectors?|closures?|buckles?|covers?|cleats?)\b/i.test(t)) return "bike_shoes";
+  return null;
+}
+
 function swimKind(title: string): GalaxusProductKind {
   if (/\b(jammer|slip de bain|boxer de bain|short de bain)\b/i.test(title)) return "swim_trunks";
   return MEN_RE.test(title) ? "swim_trunks" : "swimsuit";
 }
 
 /**
- * "unknown" as an answer means: we know what it is, and it is not fashion. Galaxus asked for fashion only (13.10.2026)
- * and for wallets, key rings, protectors… to be removed (10.11.2026); the assortment policy does not send it.
+ * "unknown" as an answer means: we know what it is, and it is not fashion. Its category comes from nerGearCategories.ts;
+ * whether it is offered stays with the assortment policy (Galaxus asked for fashion only on 13.10.2026, and for wallets,
+ * key rings, protectors… to be removed on 10.11.2026).
  */
 const NOT_FASHION: GalaxusProductKind = "unknown";
 
@@ -383,6 +406,51 @@ const ONE_SIZE_NOUNS: Array<[RegExp, GalaxusProductKind]> = [
   [/\b(?<!running |hydration |chest |race )belts?\b(?! (?:tape|pouch))/i, "belt"],
 ];
 
+/**
+ * One size, no noun at all: what the maker sells that way ("Barts Witzia", "Fjällräven Räven 28", "D.Franklin Bahamas").
+ * Read on the titles of 30.12.2026, after the names of nerGearCategories.ts.
+ */
+const NECK_WORDS = /\b(?:tubes?|tubular|halsw\S*rmer|neck ?warmers?|schlauch\w*|schal|neck|collar|multy|multicol|multifunktionstuch|col|gait[eo]rs?|cowl|sturmhaube|balaclava|hood|tour de cou|bandana|reversible)\b/i;
+const EAR_WORDS = /\b(?:ear ?(?:muffs?|warmers?|band)|head ?bands?|hair ?bands?|stirnband|mini bands|z-band)\b/i;
+const CAP_WORDS = /\b(?:ball ?caps?|dad ?caps?|caps?|strapback|visors?|adj|adjustable|trucker|snapback|baseball)\b/i;
+const HAT_WORDS = /\b(?:booney|bucket|sun ?hat|bob|fedora|cachalot)\b/i;
+const BAG_WORDS = /\b(?:bags?|totes?|totebag|totepack|reporter|shoulder|weekender|bandolera|bolso|messenger|satchel|sling|carrier|pocket|holster|moonbag|moon bag|schuhtasche|werkzeugtasche|backpac|gear box|fuse box|briefcase|duffel|barrel|haulpack|camera cube|day office)\b/i;
+const PACK_WORDS = /\b(?:\w*packs?|pak.?r|k[åa]nken|re-k[åa]nken|foldsack|rucksack|knapsack|mochila|rolltop|daypack|superbreak|singi|ulv[öo]|skule|vardag|r[äa]ven|big student|cool student|black hole|borealis|jester|hot shot|vault)\b/i;
+const HAT_BRANDS = new Set([
+  "barts", "maloja", "goldbergh", "eisbär", "ziener", "löffler", "kari traa", "daehlie", "odlo", "super.natural", "holebrook", "level", "stöhr", "capu",
+  "sportalm", "bogner", "bogner fire + ice", "hunter", "roeckl", "reusch", "chillouts", "seeberger", "coal", "kangol", "pinewood", "dare2b", "cmp", "rossignol",
+  "helly hansen", "ortovox", "dynafit", "mons royale", "smartwool", "icebreaker", "sätila", "sweet protection", "norrona", "burton", "phenix",
+]);
+const PACK_BRANDS = new Set([
+  "fjällräven", "tatonka", "jack wolfskin", "ternua", "gregory", "evoc", "haglöfs", "thule", "eastpak", "tasmanian tiger", "atomic", "deuter", "jansport",
+  "ergobag", "satch", "the north face", "picture", "côte&ciel", "millet", "mammut", "salomon", "ortlieb", "camelbak", "lowe alpine", "vaude", "osprey", "dakine",
+  "kipling", "berghaus", "columbia", "black diamond", "ferrino", "lafuma", "cabaia", "sandqvist", "herschel", "patagonia", "under armour", "nike", "adidas",
+]);
+const SHADES_BRANDS = new Set(["d.franklin", "goodr", "messyweekend", "chpo brand", "chpo", "hawkers", "bolle", "cébé", "julbo", "komono", "izipizi", "le specs", "sungod", "spektrum"]);
+const WATCH_BRANDS = new Set(["casio", "timex", "swatch", "g-shock", "nixon", "fossil", "festina", "lotus"]);
+
+function oneSizeKindByMaker(title: string, brand: string): GalaxusProductKind | null {
+  const name = title.toLowerCase().startsWith(brand) ? title.slice(brand.length) : title;
+  if (/\bwrist ?bands?\b|\bwrist band\b/i.test(name)) return "wristband";
+  if (/\btrolleys?\b/i.test(name)) return "suitcase";
+  if (EAR_WORDS.test(name)) return "headband";
+  if (/\b(?:suspenders|hosenträger|bretelles)\b/i.test(name)) return "belt";
+  if (PACK_WORDS.test(name)) return "backpack";
+  if (CAP_WORDS.test(name)) return "cap";
+  if (HAT_WORDS.test(name)) return "hat";
+  if (BAG_WORDS.test(name)) return "bag";
+  if (NECK_WORDS.test(name)) return "ski_mask";
+  if (/\b(?:bufanda|schal)\b/i.test(name)) return "scarf";
+  if (/^\s*(?:bracelets?|ringe?)\b|\bring\b/i.test(name)) return /\bring\b/i.test(name) ? "ring" : "watch_strap";
+  if (SHADES_BRANDS.has(brand)) return "sunglasses";
+  if (WATCH_BRANDS.has(brand)) return "watch";
+  if (brand === "côte&ciel" || (brand === "haglöfs" && /\btight\b/i.test(name))) return "backpack"; // "Haglöfs Tight Large" is a daypack
+  // "Skuta 15", "Citro 30 RC", "Backland 22+": a volume in litres.
+  if (PACK_BRANDS.has(brand) && /\b(?:[4-9]|[1-9]\d)(?:\+\d*)?(?: ?l)?(?: (?:rc|small|medium|large|w|sl|[sml](?:\/[sml])?|\d[.]\d))*$/i.test(name.replace(/\/(?:Medium|Large)/gi, ""))) return "backpack";
+  if (HAT_BRANDS.has(brand)) return "beanie";
+  return null;
+}
+
 const ONE_SIZE_RE = /^(?:O\/?S|ONE ?SIZE|UN|ONE|UNI(?:QUE|SIZE)?|T\.?U\.?|KS|1 ?SZ)$/i;
 const LENS_SIZE_RE = /(?:\/CAT ?\d|^CAT ?\d|POLARI[SZ]ED|MIRROR)/i;
 const OPTICAL_SIZE_RE = /^(?:\d{2,3}\/\d{2}MM|[+-]\d(?:[.,]\d+)?)$/i;
@@ -401,10 +469,35 @@ export function isNerSizeNeverAShoe(sizeRaw?: string | null): boolean {
   return ONE_SIZE_RE.test(size) || LITRES_RE.test(size) || LENS_SIZE_RE.test(size) || OPTICAL_SIZE_RE.test(size);
 }
 
+/** Sizes a shop writes its own way, each read on real titles of 30.12.2026. */
+function kindBySizeWriting(size: string, title: string, brand: string): GalaxusProductKind | null {
+  // "WIDE41" (Shimano), "W43WIDE" (Merrell), "462/3(12)" (Hoka 46 2/3), "38Y": worn on a foot.
+  if (/^WIDE ?\d{2}(?:[.,]\d)?$|^W\d{2}WIDE$|^\d{2}[12]\/3(?:\(\d{1,2}(?:[.,]5)?\))?$|^(?:1[6-9]|[2-4]\d)(?:[.,]5)?Y$/i.test(size)) return "sneakers";
+  if (/^X{0,2}[SML]\d{2}(?:[.,]\d)?(?:\+|-\d{2})$/i.test(size) && SOCK_BRANDS.has(brand)) return "sport_socks"; // Injinji "XL47.5+"
+  if (/^X{0,2}[SML]\d{3}-\d{3}$/i.test(size)) return /\btights?\b/i.test(title) ? "trousers" : "apparel"; // Nike children "S128-137"
+  if (/^[4-6] [02468]\/[4-6][02468]$/.test(size) && CLOTHES_ONLY_BRANDS.has(brand)) return "apparel"; // Löffler "5 4/56"
+  if (/^W\d{2}(?: ?L\d{2}|REGULAR|SHORT|LONG|TALL)$/i.test(size)) return "trousers"; // "W48L32", "W40REGULAR"
+  if (/^\d{1,2}(?:TLL|SHT|REG)$/i.test(size)) return "trousers"; // Carhartt women: "16TLL"
+  if (/^\d\((?:[2-4]\d)-(?:[2-5]\d)\)$/.test(size) || /^\d{2}-\d{2}W\d$|^CALF\d$/i.test(size)) return "sport_socks"; // "3(39-42)", "43-46W3"
+  if (/\btights?\b/i.test(title) && !/^(?:3\d|4\d)$/.test(size) && !ONE_SIZE_RE.test(size)) return "trousers";
+  if (brand === "cep" && /^(?:I{1,3}|IV|VI?|\d{2}-\d{2}CM\w*)$/i.test(size)) return /\bsleeves?\b/i.test(title) ? "arm_warmers" : "sport_socks";
+  if (brand === "birkenstock" && /\bEU ?\d{2}\b/i.test(title)) return "sandals";
+  if (/^\d{1,2}\*?\(\d{3}\)$/.test(size)) return "apparel"; // "12(152)": body height
+  if (/^(?:\d{2}\/\dX|[1-6]X|S\d{2}|\d{1,2}(?:\/\d{1,2})?Y|\d{1,2}T|\d{1,2} ?ANN[ÉE]ES?)$/i.test(size)) return "apparel"; // "54/2X", "1X", "S40", "3/4Y", "5T"
+  if (/^Y(?:XS|SM|MD|LG|XL)$/i.test(size)) return "apparel"; // Under Armour children: "YMD"
+  if (/^(?:XS|S|M|L|XL)\d{2}[A-H]$/i.test(size)) return "bikini"; // "L40C"
+  if (/^\d{2}MM$/i.test(size) && /\bring\b/i.test(title)) return "ring";
+  if (/^KXL$/i.test(size) && /\bsleeve\b/i.test(title)) return "sport_socks"; // adidas "Team Sleeve 23": football socks without a foot
+  if (/^\d (?:\d\/\d{2})$/.test(size) && /\b(?:raggsock\w*|bromm[öo]|sundborn)\b/i.test(title)) return "sport_socks";
+  if (/\bearmuffs?|wrist gaiters?\b/i.test(title)) return /wrist/i.test(title) ? "gloves" : "headband";
+  return null;
+}
+
 /**
  * What a NER article is when neither its title nor our keywords say it. It used to be "sneakers" for all of them: on
  * 29.12.2026 some 21,000 one-size articles (water bottles, bike racks, wallets, jewellery) left as shoes.
- * Only a size worn on a foot makes a shoe; "unknown" is not sent.
+ * Only a size worn on a foot makes a shoe; "unknown" takes its
+ * category from nerGearCategories.ts.
  */
 export function nerKindFromSize(input: { title?: string | null; brand?: string | null; sizeRaw?: string | null }): GalaxusProductKind {
   const size = String(input.sizeRaw ?? "").replace(/\s+/g, " ").trim();
@@ -412,7 +505,9 @@ export function nerKindFromSize(input: { title?: string | null; brand?: string |
   const brand = String(input.brand ?? "").replace(/\s+/g, " ").trim().toLowerCase();
   const title = String(input.title ?? "");
 
-  if (LITRES_RE.test(size)) return "backpack";
+  // Glasses, phone cases, helmets… carry a name of their own (nerGearCategories.ts), whatever the size field says.
+  const gear = nerGearCategoryPath({ title, brand }) !== null;
+  if (LITRES_RE.test(size) && !gear) return "backpack";
   if (LENS_SIZE_RE.test(size)) return "sunglasses";
   if (ONE_SIZE_RE.test(size)) {
     if (/\b(prizm|photochromic|polari[sz]ed)\b/i.test(title) || brand === "bliz" || brand === "vuarnet") return "sunglasses";
@@ -425,7 +520,9 @@ export function nerKindFromSize(input: { title?: string | null; brand?: string |
     // "Basil Portland (25 l)": only bags pass the clothing filter with a volume in the title.
     if (/\b\d{1,3}(?:[.,]\d)? ?l\b/i.test(title)) return "bag";
   }
-  if (isNerSizeNeverAShoe(size)) return "unknown";
+  if (isNerSizeNeverAShoe(size)) return gear ? "unknown" : (oneSizeKindByMaker(title, brand) ?? "unknown");
+  const bySize = kindBySizeWriting(size, title, brand);
+  if (bySize) return bySize;
   if (/\b\d{1,3} ?den\b/i.test(title)) return "hosiery";
   // "S/M(30-38,5)", "L/XL(39-47)": letters followed by a shoe range are socks.
   const lettersWithRange = /^[\dXSML/-]+\((\d{2})(?:[.,]\d)?-(\d{2})(?:[.,]\d)?\)$/i.exec(size);

@@ -64,8 +64,8 @@ describe("apparel category leaves", () => {
       ["Supreme Franklin CFX Pro Batting Glove Black", "accessories", "Handschuhe"],
       ["Nike Country Belt Black/Silver", "accessories", "Gürtel"],
       ["Supreme Box Logo Beanie Black", "beanies", "Mütze"],
-      ["Bearbrick Superalloy Keith Haring 200% Multi", "collectibles", "Sammelfiguren"],
-      ["Youtooz Funneh Vinyl Figure", "collectibles", "Sammelfiguren"],
+      ["Bearbrick Superalloy Keith Haring 200% Multi", "collectibles", "Sammelfigur"],
+      ["Youtooz Funneh Vinyl Figure", "collectibles", "Sammelfigur"],
       ["adidas Predator League Fold-Over Tongue Firm Ground", "sneakers", "Fussballschuhe"],
       ["adidas Campus 00s Core Black", "sneakers", "Sneakers"],
     ];
@@ -112,7 +112,8 @@ describe("apparel category leaves", () => {
     ["adidas World Cup Cleats Black White", "Fussballschuhe"],
     ["Nike Hypervenom 3 EA Sports Fifa 18", "Fussballschuhe"],
     // Other sports filed under "cleats" stay where they were.
-    ["Jordan 1 Retro Golf Triple Black", "Sneakers"],
+    ["Jordan 1 Retro Golf Triple Black", "Golfschuhe"],
+    ["Converse One Star Ox Golf le Fleur Color Block Pack Green", "Sneakers"],
     ["adidas RS15 Elite SG Rugby Lucid Red", "Sneakers"],
     ["Brooks Wire 8 Blue Glow Nightlife Red", "Sneakers"],
   ])("cleats leaf: %s → %s", (title, expected) => {

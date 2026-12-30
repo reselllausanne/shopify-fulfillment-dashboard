@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { classifyNerGalaxusKind } from "@/app/lib/nerGalaxusCategories";
-import { classifyGalaxusProductKind, resolveGalaxusProductCategoryPath } from "@/galaxus/exports/productClassification";
+import { classifyGalaxusProductKind, resolveGalaxusDescription, resolveGalaxusProductCategoryPath } from "@/galaxus/exports/productClassification";
 import { buildGalaxusSizeSpecRow } from "@/galaxus/exports/sizeSpecifications";
 import { galaxusAssortmentBlockReason } from "@/galaxus/exports/assortmentPolicy";
 
@@ -243,10 +243,9 @@ describe("NER articles that are not shoes (sent as Sneakers until 30.12.2026)", 
     ["Tommy hilfiger AM0AM14791 wallet", "Tommy hilfiger", "OS"],
     ["Bidon Elite Jet 950 ml Noir/Gris", "Elite", "OS"],
     ["Casque Route Smith Network Mips Noir", "Smith", "M"],
-    ["Typhoon Storm 3 Neoprene booties", "Typhoon", "44-45"],
     ["Oakley Line Miner M Prizm replacement lenses", "Oakley", "PRIZMGARNET/CAT2"],
     ["Jibbitz Pet Turtle charm", "Jibbitz", "OS"],
-  ])("%s is not sent", (title, brand, size) => expect(kind(title, brand, size)).toBe("unknown"));
+  ])("%s is neither clothes nor shoes", (title, brand, size) => expect(kind(title, brand, size)).toBe("unknown"));
 
   it.each([
     ["Radiant RY000011 bracelet", "Radiant", "OS", "bracelet"],
@@ -265,6 +264,53 @@ describe("NER articles that are not shoes (sent as Sneakers until 30.12.2026)", 
     ["Bracelet de Montre Suunto Dive 1 Silicone 22 mm Wildberry - Rose", "Suunto", "OS", "watch_strap"],
     ["Osprey Kestrel 38 Atlas Blue", "Osprey", "S-M", "backpack"],
   ] as const)("%s → %s", (title, brand, size, expected) => expect(kind(title, brand, size)).toBe(expected));
+
+  // 30.12.2026: a wrong category is corrected, the article stays in the product file.
+  const path = (title: string, brand: string, sizeRaw: string) => resolveGalaxusProductCategoryPath({ title, brand, sizeRaw, supplierKey: "ner" }).split(" > ").pop();
+  it.each([
+    ["Safta Real Betis Triple pencil case", "Safta", "OS", "Etui"],
+    ["Dbramante Copenhagen iPhone 15 Pro phone case", "Dbramante", "OS", "Smartphone Hülle"],
+    ["Carrera 1137 55-19-145 mm glasses frame", "Carrera", "OS", "Brillen Zubehör"],
+    ["Polaroid eyewear 0028/R/BB 51-18-140 mm Reading Glasses", "Polaroid eyewear", "+2.50", "Lesebrille"],
+    ["Brn Cargo basket", "Brn", "OS", "Velokorb"],
+    ["Contec Cricker pannier rack", "Contec", "26´´", "Gepäckträger"],
+    ["VAUDE Karakorum Pro pannier", "VAUDE", "OS", "Velotasche"],
+    ["Casque Route Smith Network Mips Noir", "Smith", "M", "Velohelm"],
+    ["Bidon Elite Jet 950 ml Noir/Gris", "Elite", "OS", "Trinkflasche + Thermosflasche"],
+    ["Éclairage Avant Knog Plus Front Noir", "Knog", "OS", "Velolicht"],
+    ["Lunettes de Natation Speedo Fastskin Hyper Elite", "Speedo", "OS", "Schwimmbrille"],
+    ["Seland Polar canyoning neoprene suit", "Seland", "XL", "Neoprenanzug"],
+    ["Occ motorsport Steering wheel Keychain", "Occ motorsport", "OS", "Schlüsselanhänger"],
+    ["Tommy hilfiger AM0AM14791 wallet", "Tommy hilfiger", "OS", "Portemonnaie"],
+    ["Fjällräven Räven 28", "Fjällräven", "OS", "Rucksack"],
+    ["Barts Witzia", "Barts", "OS", "Mütze"],
+    ["Barts Multicol Polar Topographic", "Barts", "OS", "Sturmhaube + Halsschlauch"],
+    ["Under Armour W Blitzing Low ADJ", "Under Armour", "OS", "Cap"],
+    ["Carhartt Relaxed Tapered Rigby", "Carhartt", "W40REGULAR", "Hosen"],
+    ["Puma teamLIGA26 Core", "Puma", "3(39-42)", "Sportsocken"],
+    ["Shimano XC302", "Shimano", "WIDE41", "Veloschuhe"],
+    ["Paire de Chaussures VTT Neatt Basalte Flat Noir", "Neatt", "42", "Veloschuhe"],
+    ["La Sportiva Mantra Chalk chaussons d'escalade", "La Sportiva", "41.5", "Kletterschuhe"],
+    ["Asics Gel-Challenger 15 padel shoes", "Asics", "40", "Tennisschuhe"],
+    ["Hummel Speed Court indoor court shoes", "Hummel", "49", "Hallenschuhe"],
+    ["Aigle Bison 2 rain boots", "Aigle", "45", "Gummistiefel"],
+    ["Typhoon Storm 3 Neoprene booties", "Typhoon", "44-45", "Badeschuhe"],
+    ["Chaussures de course sur route Brooks Ghost", "Brooks", "42", "Laufschuhe"],
+    ["HOKA Bondi 9", "HOKA", "462/3(12)", "Sneakers"],
+  ])("%s (%s, %s) → %s", (title, brand, size, leaf) => expect(path(title, brand, size)).toBe(leaf));
+
+  it("keeps on sale what Galaxus did not ask to remove, under its own category", () => {
+    const why = (title: string, brand: string, sizeRaw: string) => galaxusAssortmentBlockReason({ title, brand, sizeRaw, supplierKey: "ner", providerKey: "NER_1" });
+    expect(why("100percent Strata 2 Goggles", "100percent", "OS")).toBeNull();
+    expect(why("Carrera 1137 55-19-145 mm glasses frame", "Carrera", "OS")).toBeNull();
+    expect(why("Hummel Speed Court indoor court shoes", "Hummel", "49")).toBeNull();
+    expect(why("Shimano XC302 MTB Shoes", "Shimano", "42")).toBeNull();
+    expect(why("Tommy hilfiger AM0AM14791 wallet", "Tommy hilfiger", "OS")).toBe("product_type_block");
+  });
+
+  it("does not describe a bike rack as sneakers", () => {
+    expect(resolveGalaxusDescription({ title: "Contec Cricker pannier rack", brand: "Contec", sizeRaw: "OS", supplierKey: "ner" })).not.toMatch(/sneakers/i);
+  });
 
   it.each([
     ["Air Jordan 1 Low SE", "Jordan", "42", "sneakers"],

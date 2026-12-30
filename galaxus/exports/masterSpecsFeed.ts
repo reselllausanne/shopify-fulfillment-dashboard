@@ -54,7 +54,7 @@ import {
   mergePhysicalWithDropship,
   type PhysicalStockMap,
 } from "@/shopify/inventory/physicalAvailability";
-import { classifyGalaxusProductKind, isNerNotFashion } from "@/galaxus/exports/productClassification";
+import { classifyGalaxusProductKind, isNerWithoutCategory } from "@/galaxus/exports/productClassification";
 import {
   appendGradedTradingCardToTitle,
   extractGradedTradingCardLabel,
@@ -318,7 +318,7 @@ export function buildMasterRowsFromCandidates(
     );
     const signals = extractKickdbClassificationSignals(rawKickdbJson);
     if (
-      isNerNotFashion({
+      isNerWithoutCategory({
         title: fallbackTitle,
         brand: supplierBrand || payload?.brand || product?.brand || null,
         sizeRaw: supplierVariant?.sizeRaw ?? null,
@@ -395,7 +395,7 @@ export function buildSpecsRowsFromCandidates(exportCandidates: FeedExportCandida
     const specSignals = extractKickdbClassificationSignals((product as any)?.rawJson ?? null);
     const specSupplierKey = parseSupplierKeyFromVariantId(String(variant?.supplierVariantId ?? ""));
     if (
-      isNerNotFashion({
+      isNerWithoutCategory({
         title: variant?.supplierProductName ?? product?.name ?? null,
         brand: variant?.supplierBrand ?? product?.brand ?? null,
         sizeRaw: variant?.sizeRaw ?? null,

@@ -1171,7 +1171,7 @@ describe("NER false-positive blocks (plush / food / hobby / pool)", () => {
     expect(ner("Tour de Cou Cairn Malawi Polar Plush Rouge")).toBeNull();
     expect(ner("Nike Plush Knit LM mittens")).toBeNull();
     // Wallets are on the list of types Galaxus asked to remove (« Portemonnaie », 10.11.2026); they left as Sneakers.
-    expect(ner("Pokemon Pikachu wallet")).toBe("non_fashion");
+    expect(ner("Pokemon Pikachu wallet")).toBe("product_type_block");
     expect(ner("Dainese Dry Under Helmet balaclava")).toBeNull();
   });
   it("keeps 226ERS apparel and pool slides", () => {

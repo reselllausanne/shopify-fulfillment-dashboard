@@ -83,6 +83,12 @@ export type GalaxusProductKind =
   | "running_shoes"
   | "trail_shoes"
   | "climbing_shoes"
+  | "bike_shoes"
+  | "golf_shoes"
+  | "tennis_shoes"
+  | "indoor_shoes"
+  | "water_shoes"
+  | "rain_boots"
   | "outdoor_jacket"
   | "rain_jacket"
   | "winter_jacket"
@@ -353,6 +359,13 @@ export const GALAXUS_CATEGORY_PATHS: Record<GalaxusProductKind, string> = {
   running_shoes: "Sport > Running > Laufschuhe",
   trail_shoes: "Sport > Running > Laufschuhe",
   climbing_shoes: "Sport > Outdoor > Outdoorschuhe > Kletterschuhe",
+  // Producttypes.xlsx: 788, 2480, 1444, 1396, 1431, 1448.
+  bike_shoes: "Sport > Bike > Veloschuhe + Zubehör > Veloschuhe",
+  golf_shoes: "Sport > Ballsport > Golfen > Golfschuhe",
+  tennis_shoes: "Sport > Racketsport > Tennis > Tennisschuhe",
+  indoor_shoes: "Sport > Ballsport > Basketball > Hallenschuhe",
+  water_shoes: "Sport > Wassersport > Schwimmen > Badeschuhe",
+  rain_boots: "Mode > Alles in Mode > Schuhe > Gummistiefel",
   outdoor_jacket: "Sport > Outdoor > Outdoorbekleidung > Outdoorjacken",
   rain_jacket: "Mode > Alles in Mode > Bekleidung > Jacken > Regenjacken",
   winter_jacket: "Mode > Alles in Mode > Bekleidung > Jacken > Winterjacken",
@@ -530,7 +543,7 @@ export const GALAXUS_CATEGORY_PATHS: Record<GalaxusProductKind, string> = {
   // Producttypes.xlsx (Partner Help Center): Sports > Ball sports > Football > Football boots
   football_boots: "Sport > Ballsport > Fussball > Fussballschuhe",
   // Producttypes.xlsx: Toys > Dolls + Soft toys > Collectable figures
-  collectible_figure: "Spielzeug > Puppen + Kuscheltiere > Sammelfiguren",
+  collectible_figure: "Spielzeug > Figuren + Puppen > Sammelfigur",
   // Galaxus product type « Fidget Toys » (NeeDoh, squishies): warehouse stock only.
   fidget_toy: "Spielzeug > Fidget Toys",
   gloves: "Mode > Alles in Mode > Accessoires > Handschuhe",

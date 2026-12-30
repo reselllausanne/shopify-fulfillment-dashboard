@@ -13,7 +13,8 @@ import { classifySnowleaderCategoryLabel } from "@/app/lib/snowleaderGalaxusCate
 import { classifyReicheltGalaxusKind } from "@/app/lib/reicheltGalaxusCategories";
 import { classifyNewsoleGalaxusKind } from "@/app/lib/newsoleGalaxusCategories";
 import { classifyXntGalaxusKind } from "@/app/lib/xntGalaxusCategories";
-import { classifyNerGalaxusKind, isNerSizeNeverAShoe, nerKindFromSize } from "@/app/lib/nerGalaxusCategories";
+import { nerGearCategoryPath } from "@/galaxus/exports/nerGearCategories";
+import { classifyNerGalaxusKind, isNerSizeNeverAShoe, nerKindFromSize, nerSportShoeKind } from "@/app/lib/nerGalaxusCategories";
 import { buildLightingDescriptionBits } from "@/galaxus/exports/lightingSpecs";
 
 export type { GalaxusProductKind };
@@ -314,6 +315,12 @@ const FOOTWEAR_KINDS = new Set<GalaxusProductKind>([
   "running_shoes",
   "trail_shoes",
   "climbing_shoes",
+  "bike_shoes",
+  "golf_shoes",
+  "tennis_shoes",
+  "indoor_shoes",
+  "water_shoes",
+  "rain_boots",
 ]);
 
 const CLOTHING_SIZE_KINDS = new Set<GalaxusProductKind>([
@@ -471,16 +478,28 @@ export function warehouseKindFromType(supplierProductType: string | null | undef
 }
 
 export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusProductKind {
-  const kind = classifyKind(input);
+  let kind = classifyKind(input);
   // "Brn Cargo basket" in one size: whatever word matched, it is not worn on a foot.
-  if (String(input.supplierKey ?? "").toLowerCase() !== "ner") return kind;
-  if (FOOTWEAR_KINDS.has(kind) && isNerSizeNeverAShoe(input.sizeRaw)) return "unknown";
+  if (String(input.supplierKey ?? "").toLowerCase() !== "ner") {
+    // "Jordan 5 Retro Low Golf Grape Ice" is a golf shoe; "Golf Le Fleur" and "Golf Wang" are Tyler, the Creator.
+    const golf = kind === "sneakers" && /\bgolf\b(?! ?(?:le ?fleur|wang))/i.test(String(input.title ?? "")) && !/\bgolf (?:le fleur|wang)\b/i.test(String(input.title ?? ""));
+    return golf ? "golf_shoes" : kind;
+  }
+  // The word of the title says "not clothes" but no category fits ("Barts Fur earmuffs"): the maker and the size decide.
+  if (kind === "unknown" && nerGearCategoryPath({ title: input.title, brand: input.brand }) === null) kind = nerKindFromSize(input);
+  if (SPORT_SHOE_CANDIDATES.has(kind) && !isNerSizeNeverAShoe(input.sizeRaw)) {
+    return nerSportShoeKind(String(input.title ?? ""), input.brand) ?? kind;
+  }
+  if (FOOTWEAR_KINDS.has(kind) && isNerSizeNeverAShoe(input.sizeRaw)) return nerKindFromSize(input);
   // "New Balance U2010 753 Grey Day Pack" in 44.5 is a shoe with a colour name.
   if (NEVER_IN_SHOE_SIZES.has(kind) && /^(?:1[6-9]|[2-4]\d)[.,]5$|^(?:3[5-9]|4[0-8])$/.test(String(input.sizeRaw ?? "").trim())) {
     return /\bslides?\b/i.test(String(input.title ?? "")) ? "sandals" : "sneakers";
   }
   return kind;
 }
+
+/** Where a sport shoe lands when only its noun is read ("Chaussons d'escalade" are not house shoes). */
+const SPORT_SHOE_CANDIDATES = new Set<GalaxusProductKind>(["sneakers", "slippers", "boots", "halbschuhe", "running_shoes"]);
 
 const NEVER_IN_SHOE_SIZES = new Set<GalaxusProductKind>([
   "backpack", "bag", "waist_bag", "duffel", "handbag", "suitcase", "pack_sack", "scarf", "tie", "umbrella", "necklace", "pendant",
@@ -615,12 +634,15 @@ function classifyKind(input: ClassificationInput): GalaxusProductKind {
   return classifyFromSizeRaw(input.sizeRaw) ?? defaultGalaxusProductKind(supplierKey);
 }
 
-/**
- * A NER article we recognise as not fashion (helmet, wallet, water bottle): it has no category of ours, and the path of
- * "unknown" is Sneakers. Offers already leave it out; the product file must not carry it as a shoe either.
- */
-export function isNerNotFashion(input: ClassificationInput): boolean {
-  return String(input.supplierKey ?? "").toLowerCase() === "ner" && classifyGalaxusProductKind(input) === "unknown";
+/** Official path of a NER article that is neither clothes nor shoes (glasses, phone case, helmet); null otherwise. */
+export function nerGearPath(input: ClassificationInput): string | null {
+  if (String(input.supplierKey ?? "").toLowerCase() !== "ner" || classifyGalaxusProductKind(input) !== "unknown") return null;
+  return nerGearCategoryPath({ title: input.title, brand: input.brand });
+}
+
+/** A NER article nobody can name from its title. The path of "unknown" is Sneakers: the product file must not say that. */
+export function isNerWithoutCategory(input: ClassificationInput): boolean {
+  return String(input.supplierKey ?? "").toLowerCase() === "ner" && classifyGalaxusProductKind(input) === "unknown" && !nerGearPath(input);
 }
 
 export function isFootwearKind(kind: GalaxusProductKind): boolean {
@@ -629,7 +651,7 @@ export function isFootwearKind(kind: GalaxusProductKind): boolean {
 
 export function resolveGalaxusProductCategoryPath(input: ClassificationInput): string {
   const kind = classifyGalaxusProductKind(input);
-  return galaxusCategoryPathForKind(kind, input.supplierKey);
+  return (kind === "unknown" ? nerGearPath(input) : null) ?? galaxusCategoryPathForKind(kind, input.supplierKey);
 }
 
 export function resolveGalaxusDescription(input: {
@@ -665,6 +687,8 @@ export function resolveGalaxusDescription(input: {
   const subject = title || "Product";
   const prefix = brand ? `${subject} by ${brand}` : subject;
 
+  // Neither clothes nor shoes: the last line of this function would call it "Lifestyle sneakers".
+  if (kind === "unknown" && String(input.supplierKey ?? "").toLowerCase() === "ner") return `${prefix}. Brand-new item.`;
   if (kind === "boardgame" || kind === "cardgame" || kind === "rpg") {
     return `${prefix}. Tabletop game for players and collectors, sealed in original packaging.`;
   }
