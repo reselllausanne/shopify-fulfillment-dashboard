@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrivalChanges, arrivalDays, eolnEligible, eolnLineServedByStockxBuyer, flag } from "./followUpRules";
+import { arrivalChanges, arrivalDays, countPostponements, eolnEligible, eolnLineServedByStockxBuyer, flag, isPostponement, receivedGtins } from "./followUpRules";
 
 const h = 3_600_000;
 const now = new Date("2026-12-15T12:00:00Z");
@@ -44,6 +44,31 @@ describe("ORDR date updates", () => {
     expect(arrivalChanges(null, next)).toEqual([{ gtin: "00195751853606", from: null, to: "2026-12-22" }]);
     expect(arrivalChanges({ "00195751853606": "2026-12-22" }, next)).toEqual([]);
     expect(arrivalChanges({ "00195751853606": "2026-12-19" }, next)).toEqual([{ gtin: "00195751853606", from: "2026-12-19", to: "2026-12-22" }]);
+  });
+});
+
+describe("ORDR dates shown to the customer", () => {
+  const g = "00195751853606";
+  it("counts how often a date was pushed back; a first date or an earlier one is not a push back", () => {
+    expect(countPostponements([])).toBe(0);
+    expect(countPostponements([{}, { [g]: "2027-01-05" }])).toBe(0);
+    expect(countPostponements([{}, { [g]: "2027-01-05" }, { [g]: "2027-01-03" }])).toBe(0);
+    expect(countPostponements([{}, { [g]: "2027-01-05" }, { [g]: "2027-01-08" }, { [g]: "2027-01-12" }])).toBe(2);
+    expect(countPostponements([{ [g]: "2027-01-05" }, {}, { [g]: "2027-01-08" }])).toBe(1);
+  });
+  it("tells a push back from a first or an earlier date", () => {
+    expect(isPostponement([{ from: null, to: "2027-01-05" }])).toBe(false);
+    expect(isPostponement([{ from: "2027-01-05", to: "2027-01-03" }])).toBe(false);
+    expect(isPostponement([{ from: "2027-01-05", to: "2027-01-06" }])).toBe(true);
+  });
+  it("sends no date for a pair that has already reached us", () => {
+    expect([...receivedGtins([{ gtin: "195751853606", stockxStatus: "BUYER_RECEIVED" }])]).toEqual([g]);
+    expect([...receivedGtins([{ gtin: g, stockxStatus: "AC_SHIPPED" }])]).toEqual([]);
+    // Two units of the same size: one arrived, one on its way: the date still matters.
+    expect([...receivedGtins([{ gtin: g, stockxStatus: "BUYER_RECEIVED" }, { gtin: g, stockxStatus: "SELLER_SHIPPED" }])]).toEqual([]);
+    // A cancelled purchase beside the pair that arrived does not bring the date back.
+    expect([...receivedGtins([{ gtin: g, stockxStatus: "BUYER_RECEIVED" }, { gtin: g, stockxStatus: "CANCELED" }])]).toEqual([g]);
+    expect([...receivedGtins([{ gtin: null, stockxStatus: "BUYER_RECEIVED" }])]).toEqual([]);
   });
 });
 

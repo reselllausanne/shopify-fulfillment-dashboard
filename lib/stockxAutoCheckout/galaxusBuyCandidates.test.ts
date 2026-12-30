@@ -6,6 +6,7 @@ import {
   galaxusBuySizeEuOrOs,
   galaxusTitleMatchesProductName,
   pickRowForSoldSize,
+  titleSearchWords,
   sizeEuFromGalaxusLine,
 } from "@/lib/stockxAutoCheckout/galaxusBuyCandidates";
 
@@ -191,5 +192,15 @@ describe("sizes in thirds and barcodes on two sizes (2026-12-30, Hoka Bondi 9 or
     expect(pickRowForSoldSize(rows, { gtin: "197634742465", sizeEu: null })?.sizeUs).toBe("US W 9");
     expect(pickRowForSoldSize(rows, { gtin: "00197634742465", sizeEu: null })?.sizeUs).toBe("US W 10.5");
     expect(pickRowForSoldSize([], { gtin: "1", sizeEu: null })).toBeNull();
+  });
+});
+
+describe("titleSearchWords (2026-12-30, order 212288632)", () => {
+  it("leaves out a brand Galaxus adds and StockX does not write", () => {
+    expect(titleSearchWords("ASICS Onitsuka Tiger Mexico 66 Black White (37)")).toEqual(["mexico", "tiger", "black", "white"]);
+    expect(titleSearchWords("Nike Air Trainer 1 SP Travis Scott Wheat (43)")).not.toContain("nike");
+  });
+  it("short titles keep all their words", () => {
+    expect(titleSearchWords("Crocs Siren (38)")).toEqual(["crocs", "siren"]);
   });
 });

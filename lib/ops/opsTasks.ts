@@ -293,6 +293,12 @@ async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warning
     ).map((r) => r.shopifyOrderId)
   );
   const shippedOrder = (o: { shopifyOrderId: string } | null | undefined) => Boolean(o && fulfilled.has(o.shopifyOrderId));
+  // One label says nothing of the other lines: #8013 and #8047 left in part, and the pair still to buy lost the
+  // buyer's word (« jamais essayée » in the morning list, never looked for elsewhere, 2026-12-30). The order book knows.
+  const stillToBuy = new Set(
+    (await prisma.orderBookUnit.findMany({ where: { channel: "SHOPIFY", state: "ORDERED" }, select: { lineRef: true } })).map((u) => u.lineRef.replace(/\D/g, ""))
+  );
+  const shippedLine = (o: { shopifyOrderId: string } | null | undefined, lineId: string) => shippedOrder(o) && !stillToBuy.has(lineId);
   const alive = (name: string) => {
     const o = byName.get(norm(name));
     return o && !o.cancelledAt && orderIsBuyable(o) ? o : null;
@@ -412,7 +418,7 @@ async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warning
               cancelled: !live && !served,
             }
           : null,
-        shipped: shippedOrder(order),
+        shipped: shippedLine(order, m[1]),
         servedElsewhere: served,
         warehouseInQueue: true,
       },
@@ -455,7 +461,7 @@ async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warning
           checkoutType: match.stockxCheckoutType,
           cancelled,
         },
-        shipped: shippedOrder(order),
+        shipped: shippedLine(order, lineId),
         servedElsewhere: false,
         warehouseInQueue: true,
       },

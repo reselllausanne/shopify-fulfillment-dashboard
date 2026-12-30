@@ -216,7 +216,8 @@ export type GenerateRacksInput = {
   rowTo: number;
   racksPerRow: number;
   levelsPerRack: number;
-  capacityPerLevel: number;
+  /** Pairs a level takes, when known. Left out: the level is filled until a person says « Plein » (levelRoom.ts). */
+  capacityPerLevel?: number | null;
   sizeProfile?: string;
   /** W-54: type of the racks created (existing levels keep theirs). */
   productFamily?: string;
@@ -237,7 +238,8 @@ export async function generateRacks(
   assertWritesEnabled();
   const sector = String(input.sector ?? "").trim().toUpperCase();
   if (!/^[A-Z0-9]{1,4}$/.test(sector)) throw invalid("Secteur attendu : 1 à 4 lettres/chiffres (ex. A).");
-  const ints = [input.rowFrom, input.rowTo, input.racksPerRow, input.levelsPerRack, input.capacityPerLevel];
+  const capacityPerLevel = input.capacityPerLevel ?? null;
+  const ints = [input.rowFrom, input.rowTo, input.racksPerRow, input.levelsPerRack, ...(capacityPerLevel === null ? [] : [capacityPerLevel])];
   if (ints.some((n) => !Number.isInteger(n) || n < 0)) throw invalid("Valeurs entières positives attendues.");
   if (input.rowFrom < 1 || input.rowTo < input.rowFrom || input.rowTo > 99) throw invalid("Rangées attendues entre 1 et 99.");
   if (input.racksPerRow < 1 || input.racksPerRow > 99) throw invalid("Racks par rangée : 1 à 99.");
@@ -320,7 +322,7 @@ export async function generateRacks(
               rowNo,
               rackNo,
               levelNo,
-              capacity: input.capacityPerLevel,
+              capacity: capacityPerLevel,
               sizeProfile: normalizeLevelProfile(input.sizeProfile),
               productFamily: input.productFamily,
               walkSequence: computeWalkSequence({

@@ -75,6 +75,47 @@ export function arrivalDays(arrivalByGtin: Record<string, { start: Date; end: Da
   return out;
 }
 
+/**
+ * How many times the arrival date of an order was already pushed back, read from the ORDRs sent (oldest first).
+ * Galaxus shows the date to the end customer: "the date must not be automatically pushed back again and again".
+ */
+export function countPostponements(history: ArrivalSent[]): number {
+  let n = 0;
+  const last: ArrivalSent = {};
+  for (const sent of history) {
+    let later = false;
+    for (const [gtin, day] of Object.entries(sent)) {
+      if (last[gtin] && day > last[gtin]) later = true;
+      last[gtin] = day;
+    }
+    if (later) n += 1;
+  }
+  return n;
+}
+
+/** A change that moves a date already given to a later day. A first date is not one. */
+export function isPostponement(changes: Array<{ from: string | null; to: string }>): boolean {
+  return changes.some((c) => c.from != null && c.to > c.from);
+}
+
+/** StockX statuses of a pair that has reached us: its StockX estimate no longer says when the customer gets it. */
+export const STOCKX_RECEIVED_STATUSES = new Set(["BUYER_RECEIVED", "DELIVERED", "COMPLETE", "COMPLETED"]);
+
+/**
+ * GTIN-14 of the pairs that are all in our hands already. No date is sent for them: the pair leaves with the next
+ * parcel and the dispatch note (DELR) tells Galaxus. Cancelled and refunded purchases do not count.
+ */
+export function receivedGtins(matches: Array<{ gtin: string | null | undefined; stockxStatus: string | null | undefined }>): Set<string> {
+  const live = new Map<string, boolean>();
+  for (const m of matches) {
+    const key = toGtin14(String(m.gtin ?? "").trim()) ?? String(m.gtin ?? "").trim();
+    const st = String(m.stockxStatus ?? "").trim().toUpperCase();
+    if (!key || st.includes("CANCEL") || st.includes("REFUND")) continue;
+    live.set(key, (live.get(key) ?? true) && STOCKX_RECEIVED_STATUSES.has(st));
+  }
+  return new Set([...live.entries()].filter(([, all]) => all).map(([gtin]) => gtin));
+}
+
 export function flag(name: string, defaultOn: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = String(env[name] ?? "").trim().toLowerCase();
   if (!raw) return defaultOn;

@@ -5,6 +5,7 @@
  * each, USD, US sizes, `lowest_ask`). The legacy KicksDB v3 `/goat/products` call is kept
  * only when STX_DATA_SOURCE is not `pckt`.
  */
+import { spacedReference } from "@/lib/orderbook/articleReference";
 import {
   KICKDB_API_BASE_URL,
   KICKDB_API_KEY,
@@ -191,7 +192,7 @@ type PcktGoatProduct = {
 export async function fetchGoatProductsViaPckt(sku: string): Promise<GoatProduct[]> {
   const client = pcktClient();
   const rows = await client.get<PcktGoatSearchRow[] | { items?: PcktGoatSearchRow[] }>("/v1/catalog/goat/search", {
-    query: sku,
+    query: spacedReference(sku),
     market: GOAT_MARKET,
   });
   const list: PcktGoatSearchRow[] = Array.isArray(rows) ? rows : Array.isArray(rows?.items) ? rows.items : [];
@@ -241,7 +242,7 @@ export async function fetchGoatProducts(
   if (stxDataSource() === "pckt" && fetchImpl === fetch) return fetchGoatProductsViaPckt(sku);
   if (!KICKDB_API_KEY) throw new Error("Missing KICKDB_API_KEY");
   const url = new URL(`${KICKDB_API_BASE_URL.replace(/\/$/, "")}/goat/products`);
-  url.searchParams.set("query", sku);
+  url.searchParams.set("query", spacedReference(sku));
   url.searchParams.set("limit", "5");
   url.searchParams.set("display[variants]", "true");
   const res = await fetchImpl(url.toString(), {
