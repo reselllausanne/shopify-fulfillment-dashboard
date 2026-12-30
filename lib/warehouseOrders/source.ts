@@ -32,7 +32,8 @@ export const channelSaleLineSource: SaleLineSource = {
   async listOpen() {
     if (!(await bookTablesExist(prisma))) return [];
     const lines = new Map<string, SaleLineInput>();
-    for (const u of await listOpenUnits(prisma, { states: FROM_STOCK })) {
+    const served = await listOpenUnits(prisma, { states: FROM_STOCK });
+    for (const u of served) {
       const key = `${u.channel}:${u.lineRef}`;
       const line = lines.get(key);
       if (line) {
@@ -52,6 +53,15 @@ export const channelSaleLineSource: SaleLineSource = {
         orderDate: u.orderedAt.toISOString(),
         openQuantity: 1,
       });
+    }
+    // The channel links one pair per line to our stock: the second piece of the same line stayed « commandée », was
+    // never reserved and could be sold again elsewhere (2026-12-30, #8371 and 219459306, two pieces each).
+    if (lines.size) {
+      const others = await prisma.orderBookUnit.findMany({ where: { state: "ORDERED", lineRef: { in: [...new Set(served.map((u) => u.lineRef))] } }, select: { channel: true, lineRef: true } });
+      for (const u of others) {
+        const line = lines.get(`${u.channel}:${u.lineRef}`);
+        if (line) line.openQuantity += 1;
+      }
     }
     return [...lines.values()];
   },

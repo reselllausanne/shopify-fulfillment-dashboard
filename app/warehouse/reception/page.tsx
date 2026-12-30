@@ -32,7 +32,7 @@ import { fileMatchesModel } from "../returns/match";
  */
 
 type Partner = { id: string; key: string; name: string; active: boolean; agreementId: string | null };
-type CustomerReturn = { id: string; orderName: string; productTitle: string | null; lineItems: { title: string | null; variantTitle: string | null }[]; localStatus: string; intake?: { expected: number; done: number; skipped: boolean } | null; platform?: string };
+type CustomerReturn = { id: string; orderName: string; productTitle: string | null; lineItems: { title: string | null; variantTitle: string | null; gtin?: string | null; sku?: string | null }[]; localStatus: string; intake?: { expected: number; done: number; skipped: boolean } | null; platform?: string };
 const AWAITED = new Set(["pending_receipt", "failed"]);
 
 type Mode =
@@ -280,7 +280,7 @@ export default function ReceptionPage() {
       const g = res?.kind === "GTIN" ? res.resolution : null;
       const model = g?.status === "ITEM" ? g.item : g?.status === "CANDIDATES" ? g.candidates[0] : null;
       const label = model ? `${itemTitle(model.brand ?? null, model.name ?? null)}${model.sizeLabel ? ` · ${model.sizeLabel}` : ""}` : `code ${gtin}`;
-      const files = model ? awaited.filter((r) => fileMatchesModel(r, { brand: model.brand ?? null, name: model.name ?? "", sizeLabel: model.sizeLabel ?? null, sizeEu: "sizeEu" in model ? model.sizeEu : null })) : [];
+      const files = model ? awaited.filter((r) => fileMatchesModel(r, { brand: model.brand ?? null, name: model.name ?? "", sizeLabel: model.sizeLabel ?? null, sizeEu: "sizeEu" in model ? model.sizeEu : null, gtin, styleCode: model.styleCode ?? null })) : [];
       if (files.length) {
         setMode({ kind: "return", files, label, code: gtin });
         flow.notify("info", `${label} : retour client annoncé (${files.map((f) => f.orderName).join(", ")}).`, "Le contrôler sur la page Retours.");

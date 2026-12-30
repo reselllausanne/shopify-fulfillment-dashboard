@@ -125,7 +125,8 @@ async function fetchSnapshots(ids: string[]): Promise<Map<string, ShopifyReturnS
 
 export async function planShopifyReturnStatusSync(now: Date = new Date()): Promise<ReturnSyncPlanRow[]> {
   const rows = await prisma.marketplaceReturn.findMany({
-    where: { platform: "shopify", localStatus: { in: LOCAL_PENDING } },
+    // A parcel the post brought back is our own file, not a Shopify return: one such id refused the whole question.
+    where: { platform: "shopify", localStatus: { in: LOCAL_PENDING }, externalReturnId: { startsWith: "gid://" } },
     select: { id: true, externalReturnId: true, externalOrderId: true, createdAt: true, localStatus: true },
     orderBy: { createdAt: "asc" },
   });

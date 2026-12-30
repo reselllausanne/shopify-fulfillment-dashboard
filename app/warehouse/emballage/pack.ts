@@ -68,11 +68,44 @@ export type Choice = { ok: true; row: ShippingRow; unitId: string | null } | { o
 
 const no = (message: string, tone: "warn" | "error" = "warn"): Choice => ({ ok: false, tone, message });
 
-/** A product barcode names a model, not a pair: the unit whose pair is surely here comes first. */
-const productRank = (r: ShippingRow): number => (r.step === "ARRIVED" ? 0 : r.step === "ON_THE_WAY" ? 1 : r.step === "OTHER_STOCK" ? 2 : 3);
-
-/** The unit is served by a labelled pair of the shelves (reserved, picked or merely proposed). */
+/** The unit is served by a pair of the shelves (reserved, picked or merely proposed). */
 export const isShelfPair = (r: Pick<ShippingRow, "step" | "pair">): boolean => r.step === "PICK" && r.pair !== null;
+
+/**
+ * A piece kept with identical ones in a stock box: the box has a label, the piece has none. The box label or the
+ * product's own barcode names it (2026-12-30, #8369: neither passed).
+ */
+export const isBoxPiece = (r: Pick<ShippingRow, "step" | "pair">): boolean => isShelfPair(r) && Boolean(r.pair?.caseCode);
+
+/** A product barcode names a model, not a pair: the unit whose pair is surely here comes first. */
+const productRank = (r: ShippingRow): number => (r.step === "ARRIVED" ? 0 : isBoxPiece(r) ? 1 : r.step === "ON_THE_WAY" ? 2 : r.step === "OTHER_STOCK" ? 3 : 4);
+
+export const sameGtin = (a: string | null, b: string | null): boolean => Boolean(a && b) && String(a).replace(/^0+/, "") === String(b).replace(/^0+/, "");
+export const sameLine = (a: Pick<ShippingRow, "channel" | "lineRef">, b: Pick<ShippingRow, "channel" | "lineRef">): boolean => a.channel === b.channel && a.lineRef === b.lineRef;
+
+/**
+ * The pieces of one order line are interchangeable, and the board deals the reserved pairs to them by their state: the
+ * pair lying in a parcel as piece 1 could be listed as piece 2, and the OTHER pair was then refused as « déjà dans un
+ * colis » (2026-12-30, two identical boxes of 219459306). What is in the parcels decides: each piece shows the pair
+ * that was put in for it, and the pair it was listed with goes to the piece that pair had.
+ * `packed`: unit key -> the pair in its parcel or carton.
+ */
+export function withPackedPairs(rows: ShippingRow[], packed: ReadonlyMap<string, string>): ShippingRow[] {
+  if (!packed.size) return rows;
+  let out = rows;
+  for (const [key, unitId] of packed) {
+    const at = out.findIndex((r) => r.key === key);
+    if (at < 0 || out[at].pair?.unitId === unitId) continue;
+    const from = out.findIndex((r) => r.pair?.unitId === unitId && sameLine(r, out[at]));
+    if (from < 0) continue;
+    if (out === rows) out = [...rows];
+    const place = (r: ShippingRow) => ({ key: r.key, unitNo: r.unitNo, bookState: r.bookState });
+    const [a, b] = [out[at], out[from]];
+    out[at] = { ...b, ...place(a) };
+    out[from] = { ...a, ...place(b) };
+  }
+  return out;
+}
 
 /**
  * A-Post by default (owner, 2026-12-28, after the holidays): an order sold as express, or a pair that was in our own
@@ -109,15 +142,16 @@ export function routeLineTakesPair(row: ShippingRow | undefined, unitId: string 
  * line itself: if it picked a unit the board serves with a shelf pair, a code without a label may not take it.
  */
 export function shelfPairNeedsLabel(row: ShippingRow | undefined, unitId: string | null): boolean {
-  return Boolean(row && isShelfPair(row) && !unitId);
+  return Boolean(row && isShelfPair(row) && !isBoxPiece(row) && !unitId);
 }
 
 /**
  * The unit a scan puts in a parcel. `taken`: units already in an open parcel or carton (this screen's and the
  * scan screen's); `pairsInParcels`: the shelf pairs already in one.
- * A shelf pair never leaves on a product barcode alone: its own label says which pair it is (see shelfPairNeedsLabel).
+ * A shelf pair never leaves on a product barcode alone: its own label says which pair it is (see shelfPairNeedsLabel),
+ * except a piece of a stock box, which has none. `board`: the open lines this screen shows, for the other pieces of a line.
  */
-export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>, pairsInParcels: ReadonlySet<string> = new Set()): Choice {
+export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>, pairsInParcels: ReadonlySet<string> = new Set(), board: ShippingRow[] = []): Choice {
   const free = scan.rows.filter((r) => !taken.has(r.key));
   const allTaken = scan.rows.length > 0 && free.length === 0;
   switch (scan.kind) {
@@ -136,9 +170,13 @@ export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>, pairsI
       const mine = (r: ShippingRow) => named(r.pair?.unitId) && Boolean(r.pair?.allocationId);
       const held = free.find(mine);
       if (held) return { ok: true, row: held, unitId: held.pair!.unitId };
+      // Reserved for this line, but listed on a piece another pair already fills: it takes the piece still open.
+      const own = scan.rows.find(mine);
+      const open = own && board.find((r) => sameLine(r, own) && !taken.has(r.key));
+      if (own && open) return { ok: true, row: { ...own, key: open.key, unitNo: open.unitNo, bookState: open.bookState }, unitId: own.pair!.unitId };
       const boxProposed = box ? free.find((r) => r.step === "PICK" && named(r.pair?.unitId)) : undefined;
       if (boxProposed) return { ok: true, row: boxProposed, unitId: boxProposed.pair!.unitId };
-      if (scan.rows.some(mine)) return no("Cette paire est déjà dans un colis.");
+      if (own) return no(`Commande ${own.orderRef} : toutes ses paires sont déjà dans un colis.`);
       if (pair.blockers.length) return no(`Cette paire ne peut pas partir : ${pair.blockers.join(", ")}.`, "error");
       // The pair the board chose for a line (proposed, not reserved yet) takes that line.
       const proposed = free.find((r) => r.step === "PICK" && named(r.pair?.unitId));
@@ -146,8 +184,11 @@ export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>, pairsI
       // Any identical pair of the model takes the most urgent line that waits for one (the server lists the lines
       // without a reserved pair first): the reservation moves to the pair in hand, or refuses it when it is not
       // identical (other owner or price), and says so.
-      const twin = box ? undefined : free.find((r) => r.step === "PICK" && r.pair && !pairsInParcels.has(r.pair.unitId));
-      if (twin) return { ok: true, row: twin, unitId: pair.unitId };
+      // A box label: any piece of that box nobody waits for does, also for an order whose piece was named in ANOTHER box.
+      const inHand = box ? spareOf(box, pair.unitId, [...scan.rows, ...board]) : pair.unitId;
+      const others = box && scan.rows[0]?.gtin ? board.filter((r) => !taken.has(r.key) && sameGtin(r.gtin, scan.rows[0].gtin) && !free.some((f) => f.key === r.key)) : [];
+      const twin = inHand ? [...free, ...others].find((r) => r.step === "PICK" && r.pair && !pairsInParcels.has(r.pair.unitId)) : undefined;
+      if (twin) return { ok: true, row: twin, unitId: inHand };
       return no(allTaken ? "Cette paire est déjà dans un colis." : "Aucune commande n'attend cette paire.");
     }
     case "PARCEL": {
@@ -157,9 +198,9 @@ export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>, pairsI
       return no(free.length ? SHELF_PAIR_NEEDS_LABEL : "Ce colis est déjà emballé.");
     }
     case "PRODUCT": {
-      // Shelf pairs (picked or not) are never taken by an EAN: their label says which pair is in hand.
-      const usable = free.filter((r) => !isShelfPair(r));
-      if (usable.length) return { ok: true, row: [...usable].sort((a, b) => productRank(a) - productRank(b))[0], unitId: null };
+      // Shelf pairs (picked or not) are never taken by an EAN: their label says which pair is in hand. A piece of a stock box is.
+      const usable = free.filter((r) => !isShelfPair(r) || (isBoxPiece(r) && !pairsInParcels.has(r.pair!.unitId))).sort((a, b) => productRank(a) - productRank(b));
+      if (usable.length) return { ok: true, row: usable[0], unitId: isBoxPiece(usable[0]) ? usable[0].pair!.unitId : null };
       if (free.length) return no(SHELF_PAIR_NEEDS_LABEL);
       return no("Toutes les paires de ce modèle sont déjà dans un colis.");
     }
@@ -167,6 +208,22 @@ export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>, pairsI
       return no("Code non reconnu.");
   }
 }
+
+/** The piece of a scanned box to take: the one the server named, else any other no order holds. */
+function spareOf(box: ReadonlySet<string>, named: string, rows: ShippingRow[]): string | null {
+  const reserved = new Set(rows.filter((r) => r.pair?.allocationId).map((r) => r.pair!.unitId));
+  return [named, ...box].find((id) => box.has(id) && !reserved.has(id)) ?? null;
+}
+
+/** The customer parcel open at THIS station that holds one of these pairs, or this unit: scanned again, it opens again. */
+export function openParcelOf(entries: readonly PackEntry[], what: { pairs?: readonly string[]; key?: string }): string | null {
+  const at = entries.find((e) => !e.box && !e.station && (e.key === what.key || Boolean(e.unitId && what.pairs?.includes(e.unitId))));
+  return at?.parcel ?? null;
+}
+
+/** Unit key -> the pair in its parcel or carton (see withPackedPairs). */
+export const packedPairs = (orders: readonly Pick<OrderEntry, "key" | "unitId">[], cartons: readonly ScanSessionEntry[]): Map<string, string> =>
+  new Map([...orders.map((e) => [e.key, e.unitId] as const), ...cartons.map((e) => [sessionUnitKey(e), e.warehouseUnitId ?? null] as const)].filter((x): x is readonly [string, string] => Boolean(x[1])));
 
 /** The open parcels of the desk, in the order their first pair was scanned. */
 export function parcelsOf(entries: PackEntry[], rows: ShippingRow[]): Parcel[] {

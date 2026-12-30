@@ -12,7 +12,7 @@ import { orderRef, orderState, type Explanation } from "./explain";
 import { LABEL_ROLLS, dismissPending, labelPrinterName, loadA4Printer, loadLabelRoll, printDoc, printPending, saveA4Printer, saveLabelRoll, usePendingDocs, type PendingDoc } from "./print";
 import { QZ_TRAY_DOWNLOAD_URL, STATION_TEST_LABEL_PDF_BASE64 } from "@/lib/printStation";
 import { checkQz, guessPrinters, setLabelPrinter, type QzCheck } from "@/app/lib/printStationClient";
-import type { PackEntry, Parcel } from "./pack";
+import { isBoxPiece, isShelfPair, type PackEntry, type Parcel } from "./pack";
 import type { Reprint } from "./ship";
 import type { ScanFeedback } from "../_components/scan";
 
@@ -559,7 +559,12 @@ export function ExplainCard({ explanation, scan, onClose }: { explanation: Expla
 }
 
 /** The pairs of one order at the table: the ones already in the parcel and the other open ones, with where each is. */
-export type OrderPairsRequest = { orderLabel: string; inParcel: PackEntry[]; siblings: Sibling[] };
+export type OrderPairsRequest = {
+  orderLabel: string;
+  parcelKey: string;
+  inParcel: PackEntry[];
+  siblings: Sibling[];
+};
 
 /** A pair of the order the person may tick: in the building and not a shelf pair (those leave on their own label). */
 export const tickable = (s: Sibling): boolean => s.state === "ARRIVED" || s.state === "SAME_PARCEL";
@@ -572,6 +577,8 @@ export function OrderPairsDialog({
   request,
   onDone,
   onScan,
+  said,
+  busy,
   express,
   onExpress,
 }: {
@@ -580,20 +587,21 @@ export function OrderPairsDialog({
   /** Swiss Post A-Post for this parcel (Shopify, Switzerland): null when the order cannot take it. */
   express?: boolean | null;
   onExpress?: (on: boolean) => void;
-  /** A code scanned while the window is open: the pair it names joins the parcel (green) or the reason it does not. */
-  onScan?: (code: string) => Promise<{ ok: boolean; text: string }>;
+  /** A code scanned while the window is open. Never refused: codes scanned in a row are treated one after the other. */
+  onScan?: (code: string) => void;
+  /** The pair of the last scan joined the parcel (green), or the reason it did not. */
+  said: { ok: boolean; text: string } | null;
+  /** A scan is being looked up. */
+  busy: boolean;
 }) {
   const [on, setOn] = useState<Set<string>>(new Set());
   const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const input = useRef<HTMLInputElement | null>(null);
   const openFor = useRef<string | null>(null);
   // Opened for an order: every pair already here is ticked. Updated by a scan: the ticks stay, minus the pairs scanned in.
   useEffect(() => {
     if (!request) {
       openFor.current = null;
-      setSaid(null);
       setCode("");
       return;
     }
@@ -605,7 +613,15 @@ export function OrderPairsDialog({
   // The scanner types wherever the focus is: a key typed while a checkbox or a button has it goes to the scan field.
   useEffect(() => {
     if (!request || !onScan) return;
-    const t = window.setTimeout(() => input.current?.focus({ preventScroll: true }), 50);
+    // A code being typed on the page when the window opens is finished there (it comes here by itself).
+    let tries = 0;
+    let t = 0;
+    const take = () => {
+      const at = document.activeElement as HTMLInputElement | null;
+      if (at !== input.current && at?.tagName === "INPUT" && at.type === "text" && at.value && tries++ < 10) t = window.setTimeout(take, 50);
+      else input.current?.focus({ preventScroll: true });
+    };
+    t = window.setTimeout(take, 50);
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
       const el = e.target as HTMLElement | null;
@@ -620,19 +636,10 @@ export function OrderPairsDialog({
   }, [request, onScan]);
   if (!request) return null;
   const count = request.inParcel.length + on.size;
-  const submit = async () => {
+  const submit = () => {
     const c = code.trim();
-    if (!c || busy || !onScan) return;
-    setBusy(true);
     setCode("");
-    try {
-      setSaid(await onScan(c));
-    } catch (err) {
-      setSaid({ ok: false, text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setBusy(false);
-      input.current?.focus({ preventScroll: true });
-    }
+    if (c) onScan?.(c);
   };
   return (
     <Modal
@@ -649,7 +656,7 @@ export function OrderPairsDialog({
             </label>
           ) : null}
           <Btn onClick={() => onDone(null)}>Attendre les autres paires</Btn>
-          <Btn variant="primary" onClick={() => onDone([...on].filter((k) => request.siblings.some((s) => s.row.key === k)))}>
+          <Btn variant="primary" disabled={busy} onClick={() => onDone([...on].filter((k) => request.siblings.some((s) => s.row.key === k)))}>
             {count > 1 ? `Expédier ${count} paires ensemble` : "Expédier cette paire seule"}
           </Btn>
         </div>
@@ -660,7 +667,7 @@ export function OrderPairsDialog({
           className="mb-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void submit();
+            submit();
           }}
         >
           <input
@@ -668,13 +675,12 @@ export function OrderPairsDialog({
             type="text"
             value={code}
             onChange={(e) => setCode(e.target.value)}
-            disabled={busy}
             autoComplete="off"
             placeholder="Scanner les autres paires de la commande"
             aria-label="Scanner une autre paire de la commande"
             className="h-12 w-full rounded-lg border-2 border-slate-300 px-3 font-mono text-lg focus:border-[#02C73A] focus:outline-none dark:border-slate-600 dark:bg-slate-900"
           />
-          {said ? <p className={cx("mt-1 text-sm font-medium", said.ok ? "text-emerald-700 dark:text-emerald-400" : "text-red-700 dark:text-red-400")}>{said.text}</p> : null}
+          {busy ? <p className="mt-1 text-sm font-medium text-slate-500 dark:text-slate-400">Recherche…</p> : said ? <p className={cx("mt-1 text-sm font-medium", said.ok ? "text-emerald-700 dark:text-emerald-400" : "text-red-700 dark:text-red-400")}>{said.text}</p> : null}
         </form>
       ) : null}
       <ul className="space-y-2">
@@ -682,7 +688,8 @@ export function OrderPairsDialog({
           <li key={e.key} className="flex items-center gap-3 rounded-md border border-emerald-400 bg-emerald-50/60 px-3 py-2 text-sm dark:bg-emerald-950/40">
             <input type="checkbox" checked disabled />
             <Article r={e.row} size={40} />
-            <span className="ml-auto text-xs font-semibold uppercase text-emerald-800 dark:text-emerald-300">scannée</span>
+            {e.unitId ? <span className="ml-auto font-mono text-sm font-semibold">{shortRefOf(e.unitId)}</span> : null}
+            <span className={cx(!e.unitId && "ml-auto", "text-xs font-semibold uppercase text-emerald-800 dark:text-emerald-300")}>scannée</span>
           </li>
         ))}
         {request.siblings.map((s) => {
@@ -704,6 +711,8 @@ export function OrderPairsDialog({
                   }
                 />
                 <Article r={s.row} size={40} />
+                {/* Identical boxes look the same: the big code of our label says which one is still missing. */}
+                {isShelfPair(s.row) && !isBoxPiece(s.row) ? <span className="ml-auto font-mono text-sm font-semibold">{shortRefOf(s.row.pair!.unitId)}</span> : null}
               </label>
               <div className={cx("ml-7 mt-1 text-xs", s.here ? "font-medium text-amber-900 dark:text-amber-200" : "text-slate-600 dark:text-slate-400")}>{s.words}</div>
             </li>

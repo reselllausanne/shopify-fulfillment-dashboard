@@ -31,6 +31,7 @@ function serialize(row: any, openOrders?: Map<string, number>) {
     sku: row.sku,
     quantity: row.quantity,
     lineItems: (Array.isArray(raw.lineItems) ? raw.lineItems : []).map((l: any) => ({
+      gtin: l?.gtin ? String(l.gtin) : null,
       title: l?.title ?? null,
       variantTitle: l?.variantTitle ?? null,
       sku: l?.sku ?? null,
