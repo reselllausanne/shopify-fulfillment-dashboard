@@ -39,3 +39,22 @@ export function hasReference(text: string | null | undefined, refs: readonly str
     return parts.length > 0 && new RegExp(`(?<![A-Z0-9])${parts.join("[^A-Z0-9]{0,3}")}(?![A-Z0-9])`).test(hay);
   });
 }
+
+type VariantDb = { supplierVariant: { findFirst(args: object): Promise<{ supplierSku: string | null } | null> } };
+
+/**
+ * The sku that carries the reference: the unit's own, else the one of the StockX catalogue for its barcode (a Galaxus
+ * line only has our key, "STX_0195…"). Best effort: a database that does not answer leaves the search without it.
+ */
+export async function skuWithReference(db: VariantDb, input: { sku?: string | null; gtin?: string | null; size?: string | null }): Promise<string | null> {
+  const own = input.sku ?? null;
+  if (referencesOf(own, input.size).length) return own;
+  const digits = String(input.gtin ?? "").replace(/\D/g, "");
+  if (digits.length < 11) return own;
+  const bare = digits.replace(/^0+/, "");
+  const forms = [...new Set([digits, bare, bare.padStart(12, "0"), bare.padStart(13, "0"), bare.padStart(14, "0")])];
+  const v = await db.supplierVariant
+    .findFirst({ where: { gtin: { in: forms }, supplierVariantId: { startsWith: "stx_" }, supplierSku: { not: null } }, select: { supplierSku: true } })
+    .catch(() => null);
+  return v?.supplierSku && referencesOf(v.supplierSku, null).length ? v.supplierSku : own;
+}

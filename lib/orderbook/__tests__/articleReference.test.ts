@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasReference, referenceKey, referencesOf, spacedReference } from "@/lib/orderbook/articleReference";
+import { hasReference, referenceKey, referencesOf, spacedReference, skuWithReference } from "@/lib/orderbook/articleReference";
 import { exactOffers, findBuyableOffers, jsonLdMatch, jsonLdOffers, shopifyMatch, type BuyableOffer } from "@/lib/orderbook/buyElsewhere";
 
 describe("the maker's reference (2026-12-30, #8265 Saint Laurent Bump)", () => {
@@ -75,5 +75,23 @@ describe("an offer that carries our reference", () => {
     const r = await findBuyableOffers({ gtin: null, name: want.name, sizeLabel: "42", sku: "75731900NAE9051-42" }, { fetch: fetcher, serpKey: "k", rates: { CHF: 1 } });
     expect(asked).toEqual([`"757319 00NAE 9051"`, "Saint Laurent 757319 00NAE 9051", `"75731900NAE9051"`]);
     expect(r.offers[0]).toMatchObject({ seller: "Shop", sameRef: true, verdict: "SIZE_IN_STOCK", price: 624 });
+  });
+});
+
+describe("skuWithReference", () => {
+  const db = (supplierSku: string | null, seen: object[] = []) => ({ supplierVariant: { findFirst: async (a: object) => (seen.push(a), supplierSku ? { supplierSku } : null) } });
+  it("keeps the unit's own reference without asking the database", async () => {
+    const seen: object[] = [];
+    expect(await skuWithReference(db("OTHER123", seen), { sku: "JR4743-43 1/3", gtin: "4068811334116", size: "43 1/3" })).toBe("JR4743-43 1/3");
+    expect(seen).toHaveLength(0);
+  });
+  it("a Galaxus line takes the reference of its barcode, leading zero or not", async () => {
+    const seen: object[] = [];
+    expect(await skuWithReference(db("JR4743", seen), { sku: "STX_4068811334116", gtin: "0195719875732", size: "40" })).toBe("JR4743");
+    expect(JSON.stringify(seen[0])).toContain('"195719875732"');
+  });
+  it("nothing found or a database error changes nothing", async () => {
+    expect(await skuWithReference(db(null), { sku: "STX_1", gtin: "4068811334116" })).toBe("STX_1");
+    expect(await skuWithReference({ supplierVariant: { findFirst: async () => { throw new Error("down"); } } }, { sku: null, gtin: "4068811334116" })).toBeNull();
   });
 });

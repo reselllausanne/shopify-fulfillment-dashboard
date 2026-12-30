@@ -4,6 +4,7 @@ import { prisma } from "@/app/lib/prisma";
 import { getStaffRoleFromRequest } from "@/app/lib/staffAuth";
 import { countriesFromEnv, exactOffers, findBuyableOffers, type BuyableOffer, type ShopListing, type Verdict } from "@/lib/orderbook/buyElsewhere";
 import { isFresh, readFreshSearch, recordSearch, whereToBuyKey, type StoredSearch } from "@/lib/orderbook/buyElsewhereStore";
+import { skuWithReference } from "@/lib/orderbook/articleReference";
 import { SERPAPI_KEY } from "@/market-pricing/config";
 import { aubonneShelfForGtin } from "@/lib/aubonne/opportunity";
 
@@ -51,7 +52,7 @@ export async function GET(req: NextRequest) {
   const gtin = String(url.searchParams.get("gtin") ?? "").replace(/\D/g, "");
   const name = String(url.searchParams.get("q") ?? "").trim().slice(0, 160);
   const size = String(url.searchParams.get("size") ?? "").trim().slice(0, 30) || null;
-  const sku = String(url.searchParams.get("sku") ?? "").trim().slice(0, 64) || null;
+  const askedSku = String(url.searchParams.get("sku") ?? "").trim().slice(0, 64) || null;
   if (!gtin && !name) return NextResponse.json({ ok: false, error: "Code-barres ou nom manquant." }, { status: 400 });
   // The Nike Factory Store Aubonne shelf, from our store scan: a shop to visit, never a sure pair.
   const aubonne = gtin ? await aubonneOffer(gtin).catch(() => null) : null;
@@ -83,6 +84,7 @@ export async function GET(req: NextRequest) {
   }
   try {
     // Google Shopping of every country of BUY_ELSEWHERE_COUNTRIES (Théo 2026-12-20: "Google Shopping monde").
+    const sku = await skuWithReference(prisma, { sku: askedSku, gtin, size });
     const r = await findBuyableOffers({ gtin: gtin || null, name, sizeLabel: size, sku }, { countries: countriesFromEnv(), budgetMs: 45_000 });
     const at = new Date();
     const fresh = toFresh({ ...r, at: at.toISOString() }, false, { gtin: gtin || null, name });
