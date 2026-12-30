@@ -103,6 +103,10 @@ export type ParcelCode = { key: string; lineRef: string; code: string; via: "AWB
  * order from the AWB's own line, so a parcel mixing an AWB pair with a second pair must name the AWB pair's line
  * (taking the AWB from one row and the line from another was refused with 409). A scanned AWB comes first, then
  * a row's inbound tracking, then a product barcode (GTIN path: nothing is written as AWB).
+ *
+ * An article without any of these (Shopify holds some without barcode, sold from our own stock) is still packed:
+ * the order line names the parcel by itself (2026-12-30). The route finds the order from that line; the code sent
+ * is only a reference, unique to the line, never stored as a parcel number.
  */
 export function shopifyAnchor(rows: ShippingRow[], codes: ParcelCode[] = []): { awb: string; lineRef: string; gtinFulfill: boolean; persistAwb: boolean } | null {
   const scannedAwb = codes.find((c) => c.via === "AWB" && rows.some((r) => r.key === c.key));
@@ -114,7 +118,8 @@ export function shopifyAnchor(rows: ShippingRow[], codes: ParcelCode[] = []): { 
   if (scannedGtin) return { awb: scannedGtin.code, lineRef: scannedGtin.lineRef, gtinFulfill: true, persistAwb: false };
   const withGtin = rows.find((r) => r.gtin);
   if (withGtin) return { awb: withGtin.gtin!, lineRef: withGtin.lineRef, gtinFulfill: true, persistAwb: false };
-  return null;
+  const [first] = rows;
+  return first ? { awb: `LIGNE${numeric(first.lineRef)}`, lineRef: first.lineRef, gtinFulfill: true, persistAwb: false } : null;
 }
 
 // ───────────────────────────── Shopify ─────────────────────────────
@@ -192,7 +197,7 @@ export async function fulfillShopify(p: ShopifyFulfill): Promise<ShipResult> {
 async function shipShopify(rows: ShippingRow[], codes: ParcelCode[], express = false, gate?: PrintGate): Promise<ShipResult> {
   const [first] = rows;
   const anchor = shopifyAnchor(rows, codes);
-  if (!anchor) return fail("Ni numéro de colis ni code-barres : impossible de créer l'étiquette.");
+  if (!anchor) return fail("Aucun article dans ce colis.");
   return fulfillShopify({
     awb: anchor.awb,
     orderId: numeric(first.orderKey),

@@ -151,6 +151,15 @@ describe("Shopify parcel: AWB and line from the same pair", () => {
     expect(shopifyAnchor([a], [{ key: a.key, lineRef: a.lineRef, code: "0195866123458", via: "GTIN" }])).toEqual({ awb: "0195866123458", lineRef: a.lineRef, gtinFulfill: true, persistAwb: false });
   });
 
+  it("an article with no parcel number and no barcode is still packed: the order line names the parcel", async () => {
+    const bare = row("7", { gtin: null, tracking: null, key: "SHOPIFY:gid://shopify/LineItem/7:0" });
+    expect(shopifyAnchor([bare])).toEqual({ awb: "LIGNE7", lineRef: bare.lineRef, gtinFulfill: true, persistAwb: false });
+    // A barcode anywhere in the parcel still comes first.
+    const b = row("2", { key: "SHOPIFY:gid://shopify/LineItem/2:0" });
+    expect(shopifyAnchor([bare, b])).toMatchObject({ awb: b.gtin, lineRef: b.lineRef, gtinFulfill: true });
+    expect(shopifyAnchor([])).toBeNull();
+  });
+
   it("sends the parcel's units as the selection, confirmed, and NEEDS_UNIT_SELECTION is reported", async () => {
     const a = row("1");
     const b = row("2", { tracking: "1ZBBB222222222", key: "SHOPIFY:gid://shopify/LineItem/2:0" });
