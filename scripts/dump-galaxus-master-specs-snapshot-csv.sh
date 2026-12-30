@@ -43,6 +43,8 @@ jpeg_sql() {
 
 echo "[dump-master-specs-csv] out=$OUT_DIR network=$NETWORK hard_removed_re=$HARD_REMOVED_RE"
 
+# One line per product, in the order of the table: sorting by key made Postgres follow the index, one disk read per
+# product (55 minutes on 29.12.2026). The properties stay sorted, a product's lines together, but from a plain reading.
 docker run --rm --network "$NETWORK" -v "$OUT_DIR:/out" "$PSQL_IMAGE" \
   psql "$URL" -v ON_ERROR_STOP=1 \
   -c "SET statement_timeout=0" \
@@ -63,12 +65,14 @@ docker run --rm --network "$NETWORK" -v "$OUT_DIR:/out" "$PSQL_IMAGE" \
       $(jpeg_sql ImageUrl_2) AS \"ImageUrl_2\"
     FROM \"GalaxusFeedMasterSnapshot\"
     WHERE \"providerKey\" !~ '$HARD_REMOVED_RE'
-    ORDER BY \"providerKey\"
   ) TO '/out/ProductData_resell_lausanne.csv' WITH (FORMAT csv, HEADER true)"
 
 docker run --rm --network "$NETWORK" -v "$OUT_DIR:/out" "$PSQL_IMAGE" \
   psql "$URL" -v ON_ERROR_STOP=1 \
   -c "SET statement_timeout=0" \
+  -c "BEGIN" \
+  -c "SET LOCAL work_mem='256MB'" \
+  -c "SET LOCAL enable_indexscan=off" \
   -c "\\copy (
     SELECT
       COALESCE(\"rowJson\"->>'ProviderKey', \"providerKey\") AS \"ProviderKey\",
@@ -77,7 +81,8 @@ docker run --rm --network "$NETWORK" -v "$OUT_DIR:/out" "$PSQL_IMAGE" \
     FROM \"GalaxusFeedSpecsSnapshot\"
     WHERE \"providerKey\" !~ '$HARD_REMOVED_RE'
     ORDER BY \"providerKey\", \"specificationKey\"
-  ) TO '/out/SpecificationData_resell_lausanne.csv' WITH (FORMAT csv, HEADER true)"
+  ) TO '/out/SpecificationData_resell_lausanne.csv' WITH (FORMAT csv, HEADER true)" \
+  -c "COMMIT"
 
 # Sanity: Galaxus requires real header names (not coalesce/?column?).
 head -1 "$OUT_DIR/ProductData_resell_lausanne.csv" | grep -q '^ProviderKey,' \

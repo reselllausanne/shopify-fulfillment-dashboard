@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { prisma, prismaDirect } from "@/app/lib/prisma";
+import { heapScanBlockRanges, tidRange } from "@/galaxus/exports/feedHeapScan";
 import { withTransientDbRetry } from "@/galaxus/exports/transientDbRetry";
 import {
   SNAPSHOT_BUCKET_PREFIX_LEN,
@@ -39,11 +42,72 @@ export type SpecsRowInput = {
   rowJson: Record<string, string>;
 };
 
+/** 48 bits of an md5, the same number in SQL (md5Number) and here. */
+const HASH_SEP = "\u0001";
+function hash48(text: string): number {
+  return Number.parseInt(createHash("md5").update(text, "utf8").digest("hex").slice(0, 12), 16);
+}
+const md5Number = (text: string) => `('x' || left(md5(${text}), 12))::bit(48)::bigint`;
+
+export function masterRowHash(row: MasterRowInput, headers: readonly string[]): number {
+  return hash48([row.gtin ?? "", row.supplierKey ?? "", ...headers.map((h) => row.rowJson[h] ?? "")].join(HASH_SEP));
+}
+export function specsRowHash(row: SpecsRowInput): number {
+  return hash48([row.specificationKey, row.rowJson.SpecificationValue ?? ""].join(HASH_SEP));
+}
+
 export class MasterSpecsDiffWriter {
   readonly seenMaster = new Set<string>();
   readonly seenSpecs = new Set<string>();
   masterWritten = 0;
   specsWritten = 0;
+  /** What the tables hold, one number per product; set by loadStoredHashes. */
+  private storedMaster: Map<string, number> | null = null;
+  private storedSpecs: Map<string, number> | null = null;
+  private masterHeaders: readonly string[] = [];
+
+  /**
+   * Reads both tables once, in disk order, so that unchanged rows are not sent back to Postgres: the upsert below looks
+   * every key up on disk even when nothing changed, and 90 % of the 10.7 M rows do not change from one day to the next.
+   */
+  async loadStoredHashes(masterHeaders: readonly string[], client: any = prismaDirect): Promise<{ master: number; specs: number; ms: number }> {
+    const started = Date.now();
+    const sizes: Array<{ master: number; specs: number }> = await client.$queryRawUnsafe(
+      `SELECT (pg_relation_size('"GalaxusFeedMasterSnapshot"'::regclass) / current_setting('block_size')::int)::int AS master,
+              (pg_relation_size('"GalaxusFeedSpecsSnapshot"'::regclass) / current_setting('block_size')::int)::int AS specs`
+    );
+    const sep = "E'\\x01'";
+    const masterText = [`coalesce(t."gtin", '')`, `coalesce(t."supplierKey", '')`, ...masterHeaders.map((h) => `coalesce(t."rowJson"->>'${h}', '')`)].join(", ");
+    const master = new Map<string, number>();
+    for (const range of heapScanBlockRanges(Number(sizes[0]?.master ?? 0), 2560)) {
+      const rows: Array<{ k: string; h: number }> = await withTransientDbRetry("master-hash-range", () =>
+        client.$queryRaw(Prisma.sql`
+          SELECT t."providerKey" AS k, ${Prisma.raw(md5Number(`concat_ws(${sep}, ${masterText})`))}::float8 AS h
+          FROM "GalaxusFeedMasterSnapshot" t WHERE ${tidRange("t", range)}`)
+      );
+      for (const row of rows) master.set(row.k, Number(row.h));
+    }
+    const specs = new Map<string, number>();
+    const specsText = `concat_ws(${sep}, t."specificationKey", coalesce(t."rowJson"->>'SpecificationValue', ''))`;
+    for (const range of heapScanBlockRanges(Number(sizes[0]?.specs ?? 0), 2560)) {
+      // Summed per product: 48-bit numbers, a few rows each, exact in a double.
+      const rows: Array<{ k: string; h: number }> = await withTransientDbRetry("specs-hash-range", () =>
+        client.$queryRaw(Prisma.sql`
+          SELECT t."providerKey" AS k, sum(${Prisma.raw(md5Number(specsText))})::float8 AS h
+          FROM "GalaxusFeedSpecsSnapshot" t WHERE ${tidRange("t", range)} GROUP BY 1`)
+      );
+      for (const row of rows) specs.set(row.k, (specs.get(row.k) ?? 0) + Number(row.h));
+    }
+    this.masterHeaders = masterHeaders;
+    this.storedMaster = master;
+    this.storedSpecs = specs;
+    return { master: master.size, specs: specs.size, ms: Date.now() - started };
+  }
+
+  releaseStoredHashes(): void {
+    this.storedMaster = null;
+    this.storedSpecs = null;
+  }
 
   /** Returns number of distinct keys accepted from this batch (first occurrence wins). */
   async upsertMaster(rows: MasterRowInput[]): Promise<number> {
@@ -53,8 +117,10 @@ export class MasterSpecsDiffWriter {
       this.seenMaster.add(row.providerKey);
       fresh.push(row);
     }
-    for (let i = 0; i < fresh.length; i += MASTER_SPECS_DIFF_CHUNK) {
-      const chunk = fresh.slice(i, i + MASTER_SPECS_DIFF_CHUNK);
+    const stored = this.storedMaster;
+    const changed = stored ? fresh.filter((row) => stored.get(row.providerKey) !== masterRowHash(row, this.masterHeaders)) : fresh;
+    for (let i = 0; i < changed.length; i += MASTER_SPECS_DIFF_CHUNK) {
+      const chunk = changed.slice(i, i + MASTER_SPECS_DIFF_CHUNK);
       const n = await withTransientDbRetry<number>("master-diff-upsert", () =>
         (prisma as any).$executeRawUnsafe(
           `INSERT INTO "GalaxusFeedMasterSnapshot" ("providerKey", "gtin", "supplierKey", "rowJson", "updatedAt")
@@ -86,8 +152,9 @@ export class MasterSpecsDiffWriter {
       this.seenSpecs.add(id);
       fresh.push(row);
     }
-    for (let i = 0; i < fresh.length; i += MASTER_SPECS_DIFF_CHUNK) {
-      const chunk = fresh.slice(i, i + MASTER_SPECS_DIFF_CHUNK);
+    const changed = this.changedSpecs(fresh);
+    for (let i = 0; i < changed.length; i += MASTER_SPECS_DIFF_CHUNK) {
+      const chunk = changed.slice(i, i + MASTER_SPECS_DIFF_CHUNK);
       const n = await withTransientDbRetry<number>("specs-diff-upsert", () =>
         (prisma as any).$executeRawUnsafe(
           `INSERT INTO "GalaxusFeedSpecsSnapshot" ("providerKey", "specificationKey", "rowJson", "updatedAt")
@@ -105,6 +172,15 @@ export class MasterSpecsDiffWriter {
       this.specsWritten += Number(n) || 0;
     }
     return fresh.length;
+  }
+
+  /** All the rows of the products whose set of properties changed; a product keeps its rows together in one batch. */
+  private changedSpecs(rows: SpecsRowInput[]): SpecsRowInput[] {
+    const stored = this.storedSpecs;
+    if (!stored) return rows;
+    const sums = new Map<string, number>();
+    for (const row of rows) sums.set(row.providerKey, (sums.get(row.providerKey) ?? 0) + specsRowHash(row));
+    return rows.filter((row) => stored.get(row.providerKey) !== sums.get(row.providerKey));
   }
 
   /** Delete rows the rebuild did not emit. Call only after the build fully succeeded. */

@@ -1,10 +1,13 @@
 import { prismaDirect } from "@/app/lib/prisma";
 import { loadWarehouseCarriedStxKeys } from "@/galaxus/exports/stxFeedGate";
 import { withTransientDbRetry } from "@/galaxus/exports/transientDbRetry";
-import { buildFeedMappingsWhere } from "@/galaxus/exports/trmExport";
+import { buildFeedMappingsWhere, buildFeedMappingsWhereSql } from "@/galaxus/exports/trmExport";
+import { scanFeedMappingsInHeapOrder } from "@/galaxus/exports/feedHeapScan";
+import { attachHasImageSignalToMappings } from "@/galaxus/exports/variantImagePresence";
 import {
   accumulateBestCandidates,
   accumulateSlimGtinWinners,
+  createSlimGtinElection,
   filterExportCandidates,
   type SlimGtinWinner,
 } from "@/galaxus/exports/gtinSelection";
@@ -496,6 +499,49 @@ export async function scanSlimMasterSpecsWinners(params: {
     pages,
     mappingsScanned,
     ms: Date.now() - scanStarted,
+  };
+}
+
+/** GALAXUS_MASTER_SPECS_HEAP=0 goes back to the paging by mapping id. */
+export function isMasterSpecsHeapEnabled(): boolean {
+  return String(process.env.GALAXUS_MASTER_SPECS_HEAP ?? "1").trim() !== "0";
+}
+
+/**
+ * scanSlimMasterSpecsWinners for the whole catalogue, every table read once in disk order (feedHeapScan.ts).
+ * By mapping id, 4,000 articles took 30 s to load on 30.12.2026 (one disk read each); as neighbours, 0.16 s.
+ */
+export async function scanSlimMasterSpecsWinnersInHeapOrder(): Promise<SlimMasterSpecsWinners> {
+  const started = Date.now();
+  const partners = await (prismaDirect as any).partner.findMany({ select: PARTNER_KEY_SELECT });
+  const options = {
+    keyBy: "gtin" as const,
+    requireProductName: false,
+    galaxusPartnerKeysLower: partnerKeysLowerSet(partners),
+    warehouseCarriedStxKeys: await loadWarehouseCarriedStxKeys(),
+  };
+  const master = createSlimGtinElection({ ...options, requireImage: true });
+  const specs = createSlimGtinElection({ ...options, requireImage: false });
+  const scan = await scanFeedMappingsInHeapOrder({
+    mappingsWhereSql: buildFeedMappingsWhereSql(null, false),
+    kickdbVariantSelect: { product: { select: { id: true, name: true, brand: true } } },
+    extraMappingFields: ["providerKey", "supplierKey"],
+    extraVariantFields: ["providerKey", "gtin", "updatedAt"],
+    logTag: "[GALAXUS][MASTER][SLIM]",
+    onPage: async (mappings) => {
+      await attachHasImageSignalToMappings(mappings);
+      master.add(mappings);
+      specs.add(mappings);
+    },
+  });
+  return {
+    masterByGtin: master.finish(),
+    specsByGtin: specs.finish(),
+    trmExclusionStats: createTrmFeedExclusionStats(),
+    exclusionStats: {},
+    pages: scan.chunks,
+    mappingsScanned: scan.mappings,
+    ms: Date.now() - started,
   };
 }
 

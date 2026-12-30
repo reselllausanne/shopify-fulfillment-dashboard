@@ -4,10 +4,13 @@ import { createReadStream } from "fs";
 import { prisma } from "@/app/lib/prisma";
 import { openCsvWriter, type CsvRow } from "@/galaxus/exports/csvStream";
 import { isValidGtin } from "@/galaxus/exports/feedValidation";
+import { readWinnersInHeapOrder } from "@/galaxus/exports/masterSpecsHeapRead";
 import {
   loadMappingsByIdsForExport,
   hydrateExportCandidateKickdbRawJson,
+  isMasterSpecsHeapEnabled,
   scanSlimMasterSpecsWinners,
+  scanSlimMasterSpecsWinnersInHeapOrder,
   type FeedExportCandidate,
 } from "@/galaxus/exports/feedMappingLoader";
 import { filterExportCandidates } from "@/galaxus/exports/gtinSelection";
@@ -246,11 +249,16 @@ export async function rebuildMasterSpecsSnapshot(params?: {
   console.info("[GALAXUS][FEED][SNAPSHOT][MASTER_SPECS] rebuild phase", {
     phase: "slim-scan",
   });
-  const slim = await scanSlimMasterSpecsWinners({
-    supplier,
-    providerKeys,
-    includeTrmDiagnostics: false,
-  });
+  // The whole catalogue is read in disk order; a scoped run (one supplier, a key list) stays on the index.
+  const scoped = Boolean(supplier) || (providerKeys?.length ?? 0) > 0;
+  const heap = !scoped && isMasterSpecsHeapEnabled();
+  const slim = heap
+    ? await scanSlimMasterSpecsWinnersInHeapOrder()
+    : await scanSlimMasterSpecsWinners({
+        supplier,
+        providerKeys,
+        includeTrmDiagnostics: false,
+      });
   logHeap("slim-scan-done", {
     masterGtins: slim.masterByGtin.size,
     specsGtins: slim.specsByGtin.size,
@@ -313,10 +321,10 @@ export async function rebuildMasterSpecsSnapshot(params?: {
     chunkSize: MATERIALIZE_CHUNK_SIZE,
   });
 
-  for (let offset = 0; offset < unionIds.length; offset += MATERIALIZE_CHUNK_SIZE) {
-    const idChunk = unionIds.slice(offset, offset + MATERIALIZE_CHUNK_SIZE);
+  let done = 0;
+  const materialize = async (mappings: any[]) => {
     materializeChunks += 1;
-    const mappings = await loadMappingsByIdsForExport(idChunk);
+    done += mappings.length;
     const masterFiltered = filterExportCandidates(
       candidatesFromMappings(mappings, masterById)
     );
@@ -332,7 +340,9 @@ export async function rebuildMasterSpecsSnapshot(params?: {
     const masterCandidates = masterFiltered.valid as FeedExportCandidate[];
     const specsCandidates = specsFiltered.valid as FeedExportCandidate[];
 
-    await hydrateExportCandidateKickdbRawJson(masterCandidates, specsCandidates);
+    // The disk-order reading brings the product payload with the row.
+    const hydrated = mappings.every((m) => !m?.kickdbVariant?.product || "rawJson" in m.kickdbVariant.product);
+    if (!hydrated) await hydrateExportCandidateKickdbRawJson(masterCandidates, specsCandidates);
 
     const stockBySupplierVariantId = await withTransientDbRetry("attach-available-stock", () =>
       attachAvailableStock(
@@ -378,10 +388,10 @@ export async function rebuildMasterSpecsSnapshot(params?: {
     masterRowCount += await insertMasterSnapshotRows(masterRows, now, diff);
     specsRowCount += await insertSpecsSnapshotRows(specsRows, now, diff);
 
-    if (materializeChunks % 10 === 0 || offset + MATERIALIZE_CHUNK_SIZE >= unionIds.length) {
+    if (materializeChunks % 10 === 0 || done >= unionIds.length) {
       logHeap("materialize-progress", {
         chunk: materializeChunks,
-        done: Math.min(offset + idChunk.length, unionIds.length),
+        done,
         total: unionIds.length,
         masterRowCount,
         specsRowCount,
@@ -394,6 +404,20 @@ export async function rebuildMasterSpecsSnapshot(params?: {
     specsCandidates.length = 0;
     mappings.length = 0;
     maybeExposeGc();
+  };
+
+  if (heap) {
+    if (diff) {
+      const stored = await diff.loadStoredHashes(MASTER_CSV_HEADERS);
+      logHeap("stored-hashes", stored);
+    }
+    const winners = new Map<string, SlimGtinWinner>([...specsById, ...masterById]);
+    const read = await readWinnersInHeapOrder({ winners: winners.values(), chunkSize: MATERIALIZE_CHUNK_SIZE, onChunk: materialize });
+    logHeap("materialize-read", read);
+  } else {
+    for (let offset = 0; offset < unionIds.length; offset += MATERIALIZE_CHUNK_SIZE) {
+      await materialize(await loadMappingsByIdsForExport(unionIds.slice(offset, offset + MATERIALIZE_CHUNK_SIZE)));
+    }
   }
 
   // NER alternatives — small set; price maps from slim specs winners (no full candidates).
@@ -466,7 +490,6 @@ export async function rebuildMasterSpecsSnapshot(params?: {
 
   if (diff) {
     // Scoped rebuilds (single supplier / key list) only emit a subset: never sweep the rest.
-    const scoped = Boolean(supplier) || (providerKeys?.length ?? 0) > 0;
     const swept = scoped ? { masterDeleted: 0, specsDeleted: 0 } : await diff.sweep();
     console.info("[GALAXUS][FEED][SNAPSHOT][MASTER_SPECS] diff applied", {
       masterKeys: diff.seenMaster.size,
@@ -475,6 +498,7 @@ export async function rebuildMasterSpecsSnapshot(params?: {
       specsWritten: diff.specsWritten,
       ...swept,
     });
+    diff.releaseStoredHashes();
     diff.seenMaster.clear();
     diff.seenSpecs.clear();
   }
