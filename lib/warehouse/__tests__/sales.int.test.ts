@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
 import * as partnerView from "../partnerView";
 import * as putaway from "../putaway";
+import { intakeCustomerReturn } from "../returnIntake";
 import * as sales from "../sales";
 import * as units from "../units";
 import { HAS_DB, admin, closeTestDb, count, expectCode, makeItem, makeReceivingBatch, makeWorld, op, receiveOne, type World } from "./harness";
@@ -164,6 +165,28 @@ d("sales seam — a pair leaves for an order line and can come back", () => {
     expect(await allocationStatus(w, a.allocationId)).toBe("RELEASED");
     await units.correctUnitItem(w.db, { opKey: op("it"), unitId: wrongSize.id, itemId: other.id, reason: "Mauvaise taille à la réception" }, w.ctx);
     expect(await allocationStatus(w, b.allocationId)).toBe("RELEASED");
+  });
+
+  it("a return entered from the customer's file brings back the pair that left for that order, not a new pair of ours", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    // A depositor's pair (the world's default batch) leaves for order #8101.
+    const unit = await shelved(w, item.id);
+    await sales.shipUnitForLine(w.db, { opKey: op("sd"), unitId: unit.id, ...LINE("8101"), allowStorageOnly: true }, w.ctx);
+    const units0 = await count(w.db, `"WarehouseUnit" WHERE "itemId" = $1`, item.id);
+    const key = op("ri");
+    const back = await intakeCustomerReturn(w.db, { opKey: key, gtin: item.gtin as string, name: item.name, sizeLabel: item.sizeLabel, ok: true, orderRef: "8101", print: false }, w.ctx);
+    expect(back.unit.id).toBe(unit.id);
+    expect(back.unit).toMatchObject({ presence: "PRESENT", ownerKind: "PARTNER", labelCode: unit.labelCode });
+    expect(back.print.status).toBe("NOT_QUEUED");
+    expect(await count(w.db, `"WarehouseUnit" WHERE "itemId" = $1`, item.id)).toBe(units0);
+    // The same gesture again (answer lost): the same pair, still no second one.
+    const again = await intakeCustomerReturn(w.db, { opKey: key, gtin: item.gtin as string, name: item.name, sizeLabel: item.sizeLabel, ok: true, orderRef: "8101", print: false }, w.ctx);
+    expect(again).toMatchObject({ replayed: true, unit: { id: unit.id } });
+    // An order the stock never served: the pair is new to the warehouse, ours.
+    const fresh = await intakeCustomerReturn(w.db, { opKey: op("ri"), gtin: item.gtin as string, name: item.name, sizeLabel: item.sizeLabel, ok: true, orderRef: "9999", print: false }, w.ctx);
+    expect(fresh.unit.id).not.toBe(unit.id);
+    expect(fresh.unit.ownerKind).toBe("OWN");
   });
 
   it("a customer return brings the sold pair back, to be checked, and it can be sold again", async () => {
