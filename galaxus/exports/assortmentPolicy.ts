@@ -52,6 +52,7 @@ import { bwzShipChfFromManualNote, isBwzUnshippableNote } from "@/app/lib/bwzPar
 import { isGalaxusReiAllowlistEnabled, isReiGalaxusAllowlisted } from "@/galaxus/exports/reiGalaxusAllowlist";
 import { galaxusCategoryBlocklistCategory, isGalaxusManuallyBlocked } from "@/galaxus/exports/galaxusManualBlocklist";
 import { matchesGalaxusProductTypeBlocklist } from "@/galaxus/exports/galaxusProductTypeBlocklist";
+import { feedSizeOf } from "@/galaxus/exports/nerShoeSize";
 import { isGalaxusNerApparelOnlyEnabled, isNerApparelOrShoe, isNerWornByKind } from "@/galaxus/exports/nerApparelOnly";
 import {
   galaxusCategoryBlockExemptProviderKeys,
@@ -926,14 +927,17 @@ export function galaxusAssortmentBlockReasonForCandidate(
     const n = Number(String(value));
     return Number.isFinite(n) ? n : null;
   };
-  return galaxusAssortmentBlockReason({
+  const title = variant?.supplierProductName ?? product?.name ?? null;
+  const brand = variant?.supplierBrand ?? product?.brand ?? null;
+  const size = feedSizeOf({ sizeRaw: variant?.sizeRaw, supplierVariantId: variant?.supplierVariantId, brand, title });
+  const reason = galaxusAssortmentBlockReason({
     providerKey: candidate?.providerKey ?? null,
     supplierVariantId: variant?.supplierVariantId ?? null,
     supplierKey: candidate?.mapping?.supplierKey ?? null,
     gtin: candidate?.gtin ?? variant?.gtin ?? null,
-    title: variant?.supplierProductName ?? product?.name ?? null,
-    brand: variant?.supplierBrand ?? product?.brand ?? null,
-    sizeRaw: variant?.sizeRaw ?? null,
+    title,
+    brand,
+    sizeRaw: size.size,
     supplierProductType: variant?.supplierProductType ?? null,
     suggestedRetailInclVatChf: toNum(variant?.suggestedRetailPriceInclVat),
     purchasePriceExVatChf: toNum(variant?.manualLock ? variant?.manualPrice : null) ?? toNum(candidate?.sellPriceExVat),
@@ -941,4 +945,7 @@ export function galaxusAssortmentBlockReasonForCandidate(
     manualNote: variant?.manualNote ?? null,
     productSizeMedianChf: sizeKey ? stxSizeMedianIndex!.get(sizeKey) ?? null : null,
   });
+  // A shoe whose UK or US number has no proven European size: the customer would get another size than the one shown.
+  if (reason === null && size.unproven && isGalaxusAssortmentPolicyEnabled() && isGalaxusNerApparelOnlyEnabled()) return "ner_not_apparel";
+  return reason;
 }
