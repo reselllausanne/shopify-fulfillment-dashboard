@@ -65,7 +65,7 @@ describe("notifyNtfy", () => {
     expect(await flushHeldNtfy(env, deps())).toBe(0);
     expect(ok).toHaveBeenCalledTimes(1);
     const body = JSON.parse(ok.mock.calls[0]![1].body);
-    expect(body.title).toBe("2 alertes en attente");
+    expect(body.title).toBe("2 messages arrivés en retard");
     expect(body.message).toContain("Carte refusée : m1");
     expect(body.message).not.toContain("Aubonne");
     err.mockRestore();

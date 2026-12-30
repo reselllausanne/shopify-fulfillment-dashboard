@@ -36,7 +36,9 @@ export async function searchElsewhere(input: ElsewhereInput, allowPaid: boolean,
   const [{ prisma }, store, be] = await Promise.all([import("@/app/lib/prisma"), import("@/lib/orderbook/buyElsewhereStore"), import("@/lib/orderbook/buyElsewhere")]);
   const key = store.whereToBuyKey(input);
   const stored = await store.readFreshSearch(prisma, { key, gtin: input.gtin, ttlMs: ELSEWHERE_TTL_MS }).catch(() => null);
-  if (stored) return { offers: stored.offers, paid: false };
+  // The store keeps every shop read, look-alikes included: the same proof is asked of them as of a new search
+  // (2026-12-30: the phone offered the JR5743 of Select Store for a JR4743, and another Spizike for ours).
+  if (stored) return { offers: be.exactOffers(stored.offers, { gtin: input.gtin, name: input.name }), paid: false };
   if (!allowPaid) return null;
   const { randomUUID } = await import("node:crypto");
   const r = await be.findBuyableOffers({ gtin: input.gtin, name: input.name, sizeLabel: input.size }, { countries: be.countriesFromEnv(), budgetMs: 90_000, pageTimeoutMs: 12_000 });
