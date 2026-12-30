@@ -8,16 +8,27 @@ type Line = { variantId: string; title: string; size: string; price: number; qua
 
 const DISCOUNT = 10;
 const chf = (n: number) => `CHF ${n.toFixed(2)}`;
-const pro = (n: number) => Math.round(n * (100 - DISCOUNT)) / 100;
+const share = (n: number) => Math.round(n * DISCOUNT) / 100;
 const field = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
 const card = "rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900";
+const LETTERS = ["XXS", "XS", "S", "M", "L", "XL", "XXL", "XXXL"];
+// Shopify keeps sizes in the order they were added. "36 2/3" sits between 36 and 37.
+const sizeRank = (label: string | null) => {
+  const letter = LETTERS.indexOf((label ?? "").trim().toUpperCase());
+  if (letter >= 0) return 1000 + letter;
+  const m = (label ?? "").match(/(\d+(?:\.\d+)?)(?:\s+(\d)\/(\d))?/);
+  return m ? Number(m[1]) + (m[2] ? Number(m[2]) / Number(m[3]) : 0) : 2000;
+};
 const EMPTY = { customerName: "", phone: "", email: "", street: "", zip: "", city: "", note: "" };
 
 export default function ProPage() {
   const [key, setKey] = useState<string | null>(null);
   const [tab, setTab] = useState<"order" | "offer">("order");
   const [q, setQ] = useState("");
-  const [products, setProducts] = useState<Product[]>([]);
+  const [products, setProducts] = useState<Product[] | null>(null);
+  const [next, setNext] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const currentQ = useRef("");
   const [open, setOpen] = useState<{ handle: string; variants: Variant[] | null } | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const [client, setClient] = useState(EMPTY);
@@ -50,11 +61,17 @@ export default function ProPage() {
   useEffect(() => {
     if (key == null) return;
     let stale = false;
+    currentQ.current = q;
+    // The old results go at once: left on screen while the new ones load, they read as a wrong answer.
+    setProducts(null);
+    setNext(null);
+    setOpen(null);
     const t = setTimeout(async () => {
       try {
         const body = await api(`/api/pro/catalog?q=${encodeURIComponent(q)}`);
         if (!stale) {
           setProducts(body.products);
+          setNext(body.next);
           setError("");
         }
       } catch (e: any) {
@@ -67,12 +84,29 @@ export default function ProPage() {
     };
   }, [q, key]);
 
+  const more = async () => {
+    setLoadingMore(true);
+    try {
+      const body = await api(`/api/pro/catalog?q=${encodeURIComponent(q)}&after=${encodeURIComponent(next!)}`);
+      if (currentQ.current === q) {
+        setProducts((all) => {
+          const seen = new Set((all ?? []).map((p) => p.handle));
+          return [...(all ?? []), ...(body.products as Product[]).filter((p) => !seen.has(p.handle))];
+        });
+        setNext(body.next);
+      }
+    } catch (e: any) {
+      setError(e.message);
+    }
+    setLoadingMore(false);
+  };
+
   const show = async (handle: string) => {
     if (open?.handle === handle) return setOpen(null);
     setOpen({ handle, variants: null });
     try {
       const body = await api(`/api/pro/catalog?handle=${encodeURIComponent(handle)}`);
-      setOpen((o) => (o?.handle === handle ? { handle, variants: body.variants } : o));
+      setOpen((o) => (o?.handle === handle ? { handle, variants: [...(body.variants as Variant[])].sort((a, b) => sizeRank(a.optionLabel) - sizeRank(b.optionLabel)) } : o));
     } catch (e: any) {
       setError(e.message);
     }
@@ -89,12 +123,13 @@ export default function ProPage() {
     });
   };
   const patch = (i: number, change: Partial<Line>) => setLines((all) => all.map((l, j) => (j === i ? { ...l, ...change } : l)));
-  const unit = (l: Line) => (l.isOffer && Number(l.offer) > 0 ? Number(l.offer) : pro(l.price));
+  // What the customer pays; the shop keeps DISCOUNT % of it.
+  const unit = (l: Line) => (l.isOffer && Number(l.offer) > 0 ? Math.min(Number(l.offer), l.price) : l.price);
   const total = lines.reduce((s, l) => s + unit(l) * l.quantity, 0);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (lines.some((l) => l.isOffer && !(Number(l.offer) > 0))) return setError("Indiquez votre prix pour chaque offre.");
+    if (lines.some((l) => l.isOffer && !(Number(l.offer) > 0))) return setError("Indiquez le prix client.");
     setBusy(true);
     setError("");
     try {
@@ -118,7 +153,7 @@ export default function ProPage() {
   return (
     <main className="mx-auto max-w-5xl space-y-4 p-4">
       <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-xl font-semibold">Resell Lausanne · Espace shop</h1>
+        <h1 className="text-xl font-semibold">Resell Lausanne</h1>
         <a href="#panier" className="text-sm font-medium underline">
           Panier ({lines.reduce((n, l) => n + l.quantity, 0)}) · {chf(total)}
         </a>
@@ -130,20 +165,17 @@ export default function ProPage() {
           </button>
         ))}
       </div>
-      <p className="text-sm text-slate-500">
-        {tab === "order" ? `Votre prix = prix boutique −${DISCOUNT} %.` : "Choisissez la paire et la taille, puis indiquez votre prix dans le panier."} Chaque envoi est confirmé par nous.
-      </p>
-      <input className={field} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un modèle (ex. jordan 4, samba, 2002r)" aria-label="Chercher" />
+      <input className={field} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher" aria-label="Rechercher" type="search" />
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-        {products.map((p) => (
+        {products?.map((p) => (
           <div key={p.handle} className={`${card} ${open?.handle === p.handle ? "col-span-2 sm:col-span-3 lg:col-span-4" : ""}`}>
             <button type="button" onClick={() => show(p.handle)} className="w-full text-left">
               {p.imageUrl && <img src={p.imageUrl} alt="" loading="lazy" className="mx-auto h-28 object-contain" />}
               <div className="mt-2 text-sm font-medium">{p.title}</div>
               {p.price != null && (
                 <div className="text-sm">
-                  dès <b>{chf(pro(p.price))}</b> <span className="text-slate-400 line-through">{chf(p.price)}</span>
+                  dès <b>{chf(p.price)}</b>
                 </div>
               )}
             </button>
@@ -154,7 +186,7 @@ export default function ProPage() {
                 {open.variants?.map((v) => (
                   <button key={v.variantId} type="button" onClick={() => add(p, v)} className="rounded-lg border border-slate-300 px-3 py-1 text-sm hover:border-slate-900 active:bg-slate-200 dark:border-slate-700">
                     <b>{v.optionLabel}</b>
-                    <span className="block text-xs">{v.unitPrice != null && chf(pro(v.unitPrice))}</span>
+                    <span className="block text-xs">{v.unitPrice != null && chf(v.unitPrice)}</span>
                   </button>
                 ))}
               </div>
@@ -163,26 +195,40 @@ export default function ProPage() {
         ))}
       </div>
 
+      {products == null && !error && <p className="text-sm text-slate-500">Chargement…</p>}
+      {products?.length === 0 && <p className="text-sm text-slate-500">Aucun résultat.</p>}
+      {next && (
+        <button type="button" onClick={more} disabled={loadingMore} className="w-full rounded-lg border border-slate-300 py-2 text-sm font-medium disabled:opacity-40 dark:border-slate-700">
+          {loadingMore ? "Chargement…" : "Voir plus"}
+        </button>
+      )}
+
       <form id="panier" onSubmit={submit} className={`${card} space-y-3`}>
         <h2 className="font-semibold">Panier</h2>
-        {sent && <p className="rounded-lg bg-emerald-100 p-3 text-sm text-emerald-900">Envoyé ({sent}). Nous confirmons rapidement.</p>}
-        {!lines.length && <p className="text-sm text-slate-500">Cliquez sur un modèle puis sur une taille pour l'ajouter.</p>}
+        {sent && <p className="rounded-lg bg-emerald-100 p-3 text-sm text-emerald-900">Envoyé ({sent})</p>}
         {lines.map((l, i) => (
           <div key={`${l.variantId}-${l.isOffer}`} className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2 text-sm dark:border-slate-800">
             {l.imageUrl && <img src={l.imageUrl} alt="" className="h-10 w-10 object-contain" />}
             <div className="min-w-40 flex-1">
               <div className="font-medium">{l.title}</div>
               <div className="text-slate-500">
-                Taille {l.size} · prix pro {chf(pro(l.price))} · boutique {chf(l.price)}
+                Taille {l.size} · {chf(l.price)}
               </div>
             </div>
-            {l.isOffer && <input type="number" min="1" step="0.05" required value={l.offer} onChange={(e) => patch(i, { offer: e.target.value })} placeholder="Votre prix" aria-label="Votre prix" className={`${field} !w-32`} />}
+            {l.isOffer && <input type="number" min="1" step="0.05" required value={l.offer} onChange={(e) => patch(i, { offer: e.target.value })} placeholder="Prix client" aria-label="Prix client" className={`${field} !w-32`} />}
             <input type="number" min="1" max="20" value={l.quantity} onChange={(e) => patch(i, { quantity: Math.max(1, Math.min(20, Math.floor(Number(e.target.value)) || 1)) })} aria-label="Quantité" className={`${field} !w-20`} />
             <b className="w-28 text-right">{chf(unit(l) * l.quantity)}</b>
             <button type="button" onClick={() => setLines((all) => all.filter((_, j) => j !== i))} aria-label="Retirer" className="px-2 text-lg">×</button>
           </div>
         ))}
-        {lines.length > 0 && <div className="text-right text-base font-semibold">Total {chf(total)}</div>}
+        {lines.length > 0 && (
+          <div className="text-right">
+            <div className="text-base font-semibold">Total {chf(total)}</div>
+            <div className="text-sm text-emerald-600">
+              Votre part {DISCOUNT} % : {chf(share(total))}
+            </div>
+          </div>
+        )}
         <div className="grid gap-2 sm:grid-cols-2">
           {input("customerName", "Nom du client *", { required: true })}
           {input("phone", "Téléphone", { type: "tel" })}
@@ -194,7 +240,7 @@ export default function ProPage() {
         {input("note", "Remarque")}
         {error && <p role="alert" className="text-sm font-medium text-red-600">{error}</p>}
         <button disabled={busy || !lines.length} className="w-full rounded-lg bg-slate-900 py-3 font-medium text-white disabled:opacity-40 dark:bg-white dark:text-slate-900">
-          {busy ? "Envoi…" : lines.some((l) => l.isOffer) ? "Envoyer ma demande" : "Envoyer la commande"}
+          {busy ? "Envoi…" : "Envoyer"}
         </button>
       </form>
     </main>
