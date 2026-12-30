@@ -8,6 +8,8 @@
  * Channels share one function. Only the facts differ (Shopify line vs Galaxus unit).
  */
 
+import { isRegionRefusedDetail } from "@/lib/stockxAutoCheckout/chooseLane";
+
 export type OpsChannel = "shopify" | "galaxus_dd" | "galaxus_wh";
 
 export type OpsTaskType =
@@ -429,6 +431,7 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
     }
     case "no_sellers": {
       const old = sinceVerdict >= THRESHOLDS.unbuyableAfterMs || age >= THRESHOLDS.unbuyableAfterMs;
+      const region = isRegionRefusedDetail(v.detail);
       return {
         state: "blocked",
         task: {
@@ -437,12 +440,16 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
           severity: old || f.express ? "urgent" : "normal",
           ownerRole: "sav",
           slaHours: f.express ? 12 : 48,
-          cause: `Plus en stock chez le fournisseur, dernière vérification il y a ${ageText(sinceVerdict)}`,
-          explanation: old
+          cause: region
+            ? `StockX ne vend pas cet article en Suisse, dernière vérification il y a ${ageText(sinceVerdict)}`
+            : `Plus en stock chez le fournisseur, dernière vérification il y a ${ageText(sinceVerdict)}`,
+          explanation: region
+            ? "StockX a des vendeurs mais refuse la vente en Suisse : attendre ne sert à rien. Chercher ailleurs (GOAT, Amazon, boutique) ou proposer une alternative / annulation au client, et retirer l'article de la vente."
+            : old
             ? "Aucune offre StockX à cette taille depuis plus de 48 h. Chercher ailleurs (GOAT, Amazon, boutique) ou proposer une alternative / annulation au client."
             : "Aucune offre StockX à cette taille pour l'instant. Le buyer re-teste toutes les 90 min ; si rien ne revient sous 48 h, la ligne passe à la SAV.",
-          suggestedAction: old ? "Voir avec le client" : "Attendre le re-test automatique",
-          actions: old ? ["open_sav", "link_manual", "hold"] : ["hold", "link_manual"],
+          suggestedAction: old || region ? "Voir avec le client" : "Attendre le re-test automatique",
+          actions: old || region ? ["open_sav", "link_manual", "hold"] : ["hold", "link_manual"],
           rank: rankFor(f, "buyer_refused"),
           ...common,
         },

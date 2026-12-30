@@ -73,6 +73,13 @@ describe("decideLine", () => {
     expect(old.task?.ownerRole).toBe("sav");
   });
 
+  it("an article StockX does not sell in Switzerland never says to wait", () => {
+    const d = decideLine(facts({ orderCreatedAt: NOW - 5 * H, lastVerdict: verdict({ status: "no_sellers", reason: "oos_no_ask", detail: "region refused: StockX does not sell this item in Switzerland", liveLanes: {} }) }), NOW);
+    expect(d.task?.type).toBe("buyer_refused");
+    expect(d.task?.cause).toContain("ne vend pas cet article en Suisse");
+    expect(d.task?.suggestedAction).toBe("Voir avec le client");
+  });
+
   it("an article bought by hand (abroad, or an exchange cheaper elsewhere) asks to link the purchase, never to start the buyer again", () => {
     for (const reason of ["abroad_by_hand", "exchange_by_hand"]) {
       const d = decideLine(facts({ lastVerdict: verdict({ status: "needs_review", reason, source: "queue_skip", liveLanes: null }) }), NOW);

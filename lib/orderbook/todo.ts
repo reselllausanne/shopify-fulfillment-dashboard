@@ -1,3 +1,4 @@
+import { isRegionRefusedDetail } from "@/lib/stockxAutoCheckout/chooseLane";
 import { isStockxAutoBuyExcluded } from "@/lib/stockxAutoCheckout/precheckAvailability";
 import type { OpsAction, OpsChannel, OpsSeverity, OpsTaskType } from "@/lib/ops/lineTaskState";
 import { buildOpsTasks, type OpsBuyerStatusDto, type OpsTaskDto } from "@/lib/ops/opsTasks";
@@ -185,6 +186,7 @@ const REASON_WORDS: Record<string, string> = {
   eta_passed: "Livraison promise dépassée.",
   too_expensive: "Trop cher sur StockX par rapport à la vente.",
   no_sellers: "Aucun vendeur sur StockX à cette taille.",
+  oos_no_ask: "Aucun vendeur sur StockX à cette taille.",
   not_stockx: "Article jamais acheté sur StockX.",
   needs_review: "À vérifier par une personne.",
   held: "Mise en attente par une personne.",
@@ -200,7 +202,7 @@ export function reasonWords(code: string): string {
 function toTask(t: OpsTaskDto): TodoTask {
   return {
     type: t.type,
-    reason: reasonWords(t.reason),
+    reason: t.reason === "oos_no_ask" && isRegionRefusedDetail(t.history?.[0]?.detail) ? "StockX ne vend pas cet article en Suisse." : reasonWords(t.reason),
     code: t.reason,
     explanation: t.explanation,
     suggestedAction: t.suggestedAction,

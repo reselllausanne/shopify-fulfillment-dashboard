@@ -593,9 +593,11 @@ export function shopifyHandle(url: string): string | null {
 /**
  * What may be shown to a person (Théo 2026-12-14): the same barcode only, never a look-alike. An article without
  * a barcode has no such proof: then the size in stock counts, on an offer that carries the maker's reference of
- * the article or a title with every word of the name.
+ * the article or a title with every word of the name. Our own shop is no place to buy: never in the list
+ * (LEGO 43222, 2026-12-30: "Achetable maintenant (1)" was us).
  */
-export function exactOffers(offers: BuyableOffer[], want: { gtin: string | null; name: string }): BuyableOffer[] {
+export function exactOffers(all: BuyableOffer[], want: { gtin: string | null; name: string }): BuyableOffer[] {
+  const offers = all.filter((o) => !o.isSelf);
   if (gtinKey(want.gtin)) return offers.filter((o) => o.verdict !== "SIZE_IN_STOCK");
   const words = articleWords(want.name);
   return offers.filter((o) => {
