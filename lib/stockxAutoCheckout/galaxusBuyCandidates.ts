@@ -109,12 +109,25 @@ export function galaxusTitleMatchesProductName(title: string, productName: strin
   return n.startsWith(`${prefix} `) || prefix.split(" ").length <= 2;
 }
 
+/**
+ * Pure. The words that preselect StockX names for a Galaxus title. The first two words may be a brand Galaxus adds
+ * and StockX does not write ("ASICS Onitsuka Tiger Mexico 66 …"): asking for "asics" found nothing, and the pair of
+ * order 212288632 was never bought (2026-12-30).
+ */
+export function titleSearchWords(title: string): string[] {
+  const pick = (words: string[]) =>
+    Array.from(new Set(words.filter((w) => w.length >= 4)))
+      .sort((a, b) => b.length - a.length)
+      .slice(0, 4);
+  const words = normalizeProductTitle(title).split(" ");
+  const tail = pick(words.slice(2));
+  return tail.length >= 2 ? tail : pick(words);
+}
+
 async function resolveSlugByTitle(title: string): Promise<{ urlKey: string; styleId: string | null } | null> {
   const norm = normalizeProductTitle(title);
   if (norm.length < 12) return null;
-  const tokens = Array.from(new Set(norm.split(" ").filter((w) => w.length >= 4)))
-    .sort((a, b) => b.length - a.length)
-    .slice(0, 4);
+  const tokens = titleSearchWords(title);
   if (tokens.length < 2) return null;
   const rows = await prisma.kickDBProduct
     .findMany({
@@ -123,7 +136,7 @@ async function resolveSlugByTitle(title: string): Promise<{ urlKey: string; styl
         AND: tokens.map((w) => ({ name: { contains: w, mode: "insensitive" as const } })),
       },
       select: { urlKey: true, styleId: true, name: true },
-      take: 50,
+      take: 200,
     })
     .catch(() => []);
   const hits = rows.filter((r) => r.urlKey && galaxusTitleMatchesProductName(title, String(r.name ?? "")));
