@@ -23,7 +23,7 @@ const VIEW_LABEL: Record<NavView, string> = { entrepot: "Entrepôt", sav: "SAV",
 // /returns = public customer portal (Shopify embed + standalone), not ops dashboard.
 // The /ops prototype keeps its own sidebar; the live /ops pages use this menu.
 // /vinted = the Vinted monitor, handed to a guest (role "vinted"): its own look, no staff menu.
-const HIDE_PREFIXES = ["/login", "/partners", "/track", "/returns", "/tv", "/warehouse/login", "/vinted"];
+const HIDE_PREFIXES = ["/login", "/partners", "/track", "/returns", "/pro", "/tv", "/warehouse/login", "/vinted"];
 if (process.env.NEXT_PUBLIC_OPS_PROTOTYPE === "1") HIDE_PREFIXES.push("/ops");
 
 export default function AppNav() {
