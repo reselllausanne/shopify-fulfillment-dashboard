@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { fillMissingItemPictures } from "@/lib/warehouse/itemPictures";
 import { priceNewOwnPairs } from "@/lib/warehouse/ownPrices";
 import { refreshAutoPrices } from "@/lib/warehouse/pricing";
 
@@ -69,7 +70,11 @@ export function startPartnerAutoPricesLoop(): void {
           console.error("[partner-auto-prices] new own pairs failed", err instanceof Error ? err.message : String(err));
           return { priced: 0 };
         });
-        console.info("[partner-auto-prices] pass", { partners: r.partners, changed: r.changed, failed: r.failed.length, newOwnPairs: own.priced });
+        const pictures = await fillMissingItemPictures(prisma as any).catch((err) => {
+          console.error("[partner-auto-prices] article pictures failed", err instanceof Error ? err.message : String(err));
+          return { filled: 0, missing: 0 };
+        });
+        console.info("[partner-auto-prices] pass", { partners: r.partners, changed: r.changed, failed: r.failed.length, newOwnPairs: own.priced, picturesFilled: pictures.filled, picturesMissing: pictures.missing });
       }
     } catch (err) {
       console.error("[partner-auto-prices] run failed", err instanceof Error ? err.message : String(err));

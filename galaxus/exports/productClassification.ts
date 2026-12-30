@@ -133,6 +133,8 @@ const TOY_CARRIER_RE =
   /\b(wallets?|purses?|coin purse|crossbody|waist bags?|neck warmers?|tour de cou|balaclavas?|pyjamas?|pajamas?|poncho|mittens?|neoprene|loose set|clogs?|flip[- ]?flops?|sunglasses)\b/i;
 const TRADINGCARD_RE = /\b(trading card|booster box|blaster box|card box|elite trainer box|pokemon|pokémon|tcg)\b/i;
 const STICKER_RE = /\bstickers?\b/i;
+/** NeeDoh and other squishies: StockX files them under « toys » (→ LEGO) or « collectibles » (→ Sammelkarten). */
+const FIDGET_TOY_RE = /\b(fidget|squishy|squishies)\b/i;
 const SKATEBOARD_RE = /\b(skateboard|skate deck|grip tape)\b/i;
 const WATCH_RE = /\b(wristwatch|moonswatch|chronograph|smartwatch|watch)\b/i;
 const CAP_RE = /\b(5-?panel|snapback|dad cap|truck ?cap|fitted cap)\b/i;
@@ -411,6 +413,7 @@ export function isGalaxusLengthCmKind(kind: GalaxusProductKind): boolean {
  */
 function refineGenericKindByTitle(kind: GalaxusProductKind, title: string, leafAlias = ""): GalaxusProductKind {
   if (!title) return kind;
+  if ((kind === "lego" || kind === "tradingcard") && FIDGET_TOY_RE.test(title)) return "fidget_toy";
   if (kind === "cap") {
     // StockX "accessories" alias lands every accessory in Cap — send obvious non-caps elsewhere.
     if (GLOVE_TITLE_RE.test(title)) return "gloves";
