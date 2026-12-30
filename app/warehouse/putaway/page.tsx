@@ -509,7 +509,6 @@ function PutawayInner() {
               hint={mode === "fill" ? "Les paires sont déjà sur le rayon : le niveau une fois, puis chaque étiquette, à la suite sans attendre. Les scans partent derrière, dans l'ordre. Rien n'est imprimé. Un autre niveau scanné devient le niveau en cours." : held ? "Le niveau se scanne après la paire. Échap repose la paire." : mode === "move" ? "Étiquette de la paire à déplacer, puis emplacement de destination." : "Étiquette collée sur la boîte (QR), puis étiquette du niveau."}
             />
           </div>
-          <FeedbackBanner feedback={flow.feedback} />
           {roomFor && mode !== "fill" ? (
             <Card
               title={`${roomFor.shortCode} · ${plural(roomFor.occupiedCount, "paire", "paires")} ici`}
@@ -529,6 +528,7 @@ function PutawayInner() {
               </div>
             </Card>
           ) : null}
+          <FeedbackBanner feedback={flow.feedback} />
           <PendingGestureCard gesture={gesture} />
 
           {held ? (
