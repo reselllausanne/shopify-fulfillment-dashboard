@@ -41,10 +41,12 @@ export async function searchElsewhere(input: ElsewhereInput, allowPaid: boolean,
   if (stored) return { offers: be.exactOffers(stored.offers, { gtin: input.gtin, name: input.name }), paid: false };
   if (!allowPaid) return null;
   const { randomUUID } = await import("node:crypto");
-  const r = await be.findBuyableOffers({ gtin: input.gtin, name: input.name, sizeLabel: input.size }, { countries: be.countriesFromEnv(), budgetMs: 90_000, pageTimeoutMs: 12_000 });
+  const { skuWithReference } = await import("@/lib/orderbook/articleReference");
+  const sku = await skuWithReference(prisma, input);
+  const r = await be.findBuyableOffers({ gtin: input.gtin, name: input.name, sizeLabel: input.size, sku }, { countries: be.countriesFromEnv(), budgetMs: 90_000, pageTimeoutMs: 12_000 });
   const at = new Date();
   await store
-    .recordSearch(prisma, { key, run: randomUUID(), at, input: { gtin: input.gtin, sku: input.sku ?? null, name: input.name, size: input.size }, result: r, observedBy: opts.observedBy ?? "unbuyable-refund" })
+    .recordSearch(prisma, { key, run: randomUUID(), at, input: { gtin: input.gtin, sku, name: input.name, size: input.size }, result: r, observedBy: opts.observedBy ?? "unbuyable-refund" })
     .catch(() => null);
   return { offers: be.exactOffers(r.offers, { gtin: input.gtin, name: input.name }), paid: true };
 }

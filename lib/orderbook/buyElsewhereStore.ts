@@ -49,6 +49,7 @@ type WtbDetails = {
   checkoutUrl?: string | null;
   direct?: boolean;
   evidence?: string;
+  sameRef?: boolean;
   sizeSeen?: string | null;
   priceChf?: number | null;
   shipChf?: number | null;
@@ -83,7 +84,7 @@ export function observationsFromSearch(rec: SearchRecord): ObservationRow[] {
     notes: rec.result.notes.slice(0, 10),
   };
   const offers = rec.result.offers.slice(0, MAX_OFFERS).map((o, rank): ObservationRow => {
-    const details: WtbDetails = { ...common, list: "offer", rank, isSelf: o.isSelf, verdict: o.verdict, checkoutUrl: o.checkoutUrl, direct: o.direct, evidence: o.evidence, sizeSeen: o.sizeSeen, priceChf: o.priceChf ?? null, shipChf: o.shipChf ?? null, delivery: o.delivery ?? null };
+    const details: WtbDetails = { ...common, list: "offer", rank, isSelf: o.isSelf, verdict: o.verdict, checkoutUrl: o.checkoutUrl, direct: o.direct, evidence: o.evidence, ...(o.sameRef ? { sameRef: true } : {}), sizeSeen: o.sizeSeen, priceChf: o.priceChf ?? null, shipChf: o.shipChf ?? null, delivery: o.delivery ?? null };
     return {
       gtin,
       sku,
@@ -165,6 +166,7 @@ function readDetails(v: unknown): WtbDetails | null {
     checkoutUrl: strOrNull(v.checkoutUrl),
     direct: v.direct === true,
     evidence: typeof v.evidence === "string" ? v.evidence : "",
+    sameRef: v.sameRef === true,
     sizeSeen: strOrNull(v.sizeSeen),
     priceChf: typeof v.priceChf === "number" && Number.isFinite(v.priceChf) ? v.priceChf : null,
     shipChf: typeof v.shipChf === "number" && Number.isFinite(v.shipChf) ? v.shipChf : null,
@@ -206,6 +208,7 @@ export function selectFreshSearch(rows: StoredRow[], key: string, nowMs: number,
           currency: r.currency,
           sizeSeen: d.sizeSeen ?? null,
           evidence: d.evidence || r.notes || "",
+          ...(d.sameRef ? { sameRef: true } : {}),
           isSelf: d.isSelf,
           // Searches stored before 2026-12-20 carry none of these: left out rather than null.
           ...(d.priceChf != null ? { priceChf: d.priceChf } : {}),
