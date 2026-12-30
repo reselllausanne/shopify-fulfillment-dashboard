@@ -4,11 +4,14 @@
  * 2026-12-30: the drift pass timed out on the database for two hours. Each failure was written down as a pass done, so
  * the next one only looked two hours back and the changes of the gap were lost until the night; nobody was told. Now a
  * failed pass moves nothing, the next one covers the whole gap, and the phone rings once the shop has had no update for
- * ALARM_HOURS. A nightly check cut by a deploy is started again the same night.
+ * ALARM_HOURS. A nightly check cut by a deploy is started again the same night, after one short pass: the prices of the
+ * day must not wait behind a long check that every deploy cuts.
  */
-export type FeedState = { lastDriftAt?: string; lastVerifyDate?: string; lastResult?: string; /** Last pass that failed. */ lastFailAt?: string; verifyFailedAt?: string };
+export type FeedState = { lastDriftAt?: string; lastVerifyDate?: string; lastResult?: string; /** Last pass that failed. */ lastFailAt?: string; verifyFailedAt?: string; /** LINKS_VERSION of the last full check: every size paired with its StockX size. */ links?: number; /** A full check that began and never ended: a deploy cut it. */ verifyStartedAt?: string };
 export type FeedPass = { kind: "verify"; night: string } | { kind: "drift"; windowHours: number };
 
+/** Raised when the way sizes are paired changes: the full check then runs at once instead of waiting for the night. */
+export const LINKS_VERSION = 1;
 const HOUR = 3_600_000;
 /** The nightly check may still start this long after its hour. */
 const VERIFY_LATE_HOURS = 7;
@@ -26,7 +29,9 @@ export function nextPass(state: FeedState, now: number, cfg: { verifyHourUtc: nu
     const night = nightOf(now, cfg.verifyHourUtc);
     const lateHours = (now - (Date.parse(`${night}T00:00:00Z`) + cfg.verifyHourUtc * HOUR)) / HOUR;
     const resting = state.verifyFailedAt != null && now - Date.parse(state.verifyFailedAt) < VERIFY_RETRY_MS;
-    if (state.lastVerifyDate !== night && lateHours < VERIFY_LATE_HOURS && !resting) return { kind: "verify", night };
+    const due = state.links !== LINKS_VERSION || (state.lastVerifyDate !== night && lateHours < VERIFY_LATE_HOURS);
+    const cut = state.verifyStartedAt != null && (state.lastDriftAt == null || Date.parse(state.lastDriftAt) < Date.parse(state.verifyStartedAt));
+    if (due && !resting && !cut) return { kind: "verify", night };
   }
   // Everything changed since the last pass that worked.
   const since = state.lastDriftAt ? (now - Date.parse(state.lastDriftAt)) / HOUR : 0;
@@ -36,6 +41,7 @@ export function nextPass(state: FeedState, now: number, cfg: { verifyHourUtc: nu
 /** Pure: the state after a pass. `startedAt`: what changed since then is for the next one. */
 export function afterPass(state: FeedState, pass: FeedPass, r: { ok: boolean; result: string; startedAt: number; endedAt: number }): FeedState {
   const next: FeedState = { ...state, lastResult: r.result };
+  if (pass.kind === "verify") delete next.verifyStartedAt;
   if (!r.ok) {
     next.lastFailAt = new Date(r.endedAt).toISOString();
     if (pass.kind === "verify") next.verifyFailedAt = next.lastFailAt;
@@ -44,6 +50,7 @@ export function afterPass(state: FeedState, pass: FeedPass, r: { ok: boolean; re
   delete next.lastFailAt;
   if (pass.kind === "verify") {
     next.lastVerifyDate = pass.night;
+    next.links = LINKS_VERSION;
     delete next.verifyFailedAt;
   } else next.lastDriftAt = new Date(r.startedAt).toISOString();
   return next;

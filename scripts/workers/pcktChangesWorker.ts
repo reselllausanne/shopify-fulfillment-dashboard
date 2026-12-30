@@ -26,7 +26,7 @@ import { pcktClient, PcktCreditsExhaustedError } from "../../pckt/client";
 import { PCKT_MARKET, stxDataSource } from "../../pckt/config";
 import { readChangesSince } from "../../pckt/changes";
 import { flushStxRefreshMarketplaceFeedPush } from "../../galaxus/ops/stxRefreshFeedPush";
-import { planPriceRefresh } from "../../pckt/backlog";
+import { planPriceRefresh, sweepShare } from "../../pckt/backlog";
 import { notifyNtfy } from "../../lib/notify/ntfy";
 import {
   filterKnownKickdbProductIds,
@@ -89,7 +89,7 @@ type Checkpoint = {
   lastSweepAt: string | null;
   /** Sweep in progress: date and products done so far (resumes across restarts). */
   sweep: { date: string; done: number } | null;
-  /** Known products named by a price wave but not refreshed yet, newest first. */
+  /** Known products named by a price wave but not refreshed yet, longest wait first. */
   priceBacklog: string[];
   creditsRemaining: number | null;
   lastError: string | null;
@@ -151,8 +151,24 @@ function heartbeat(phase: string, force = false): void {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let stopping = false;
-process.on("SIGTERM", () => { stopping = true; });
-process.on("SIGINT", () => { stopping = true; });
+/**
+ * What the running tick still has to read, written down as it goes. It was only saved at the end of a tick of 8 min: a
+ * deploy threw the tick away and the same products were read again (six deploys on the morning of 2026-12-30).
+ */
+const PENDING_SAVE_MS = 15_000;
+let pending: { cp: Checkpoint; ids: Set<string>; savedAt: number } | null = null;
+function savePending(force = false): void {
+  if (!pending || (!force && Date.now() - pending.savedAt < PENDING_SAVE_MS)) return;
+  pending.savedAt = Date.now();
+  pending.cp.priceBacklog = [...pending.ids];
+  saveCheckpoint(pending.cp);
+}
+const stop = () => {
+  stopping = true;
+  savePending(true);
+};
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
 
 const SWEEP_CANDIDATES_TIMEOUT_MS = Math.max(60_000, Math.round(Number(process.env.PCKT_SWEEP_CANDIDATES_TIMEOUT_MS ?? 900_000)) || 900_000);
 
@@ -237,19 +253,30 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
   // 1. prices
   const prices = await readChangesSince("DATA_FEED_SOURCE_STOCKX_PRICE", cp.priceCursor, { market: PCKT_MARKET });
   const { known: knownWave, unknown } = await filterKnownKickdbProductIds(prices.ids);
-  // ids are newest-change first: the new wave goes ahead of what earlier ticks left over.
-  const { take: known, backlog, dropped: skippedOldest } = planPriceRefresh(knownWave, cp.priceBacklog, PRICE_MAX_PER_TICK, PRICE_BACKLOG_MAX);
+  // The stream gives the newest change first; the longest wait is read first.
+  const { take: known, backlog, dropped: skippedNewest } = planPriceRefresh([...knownWave].reverse(), cp.priceBacklog, PRICE_MAX_PER_TICK, PRICE_BACKLOG_MAX);
   next.priceBacklog = backlog;
   const knownAll = knownWave;
-  if (backlog.length > 0 || skippedOldest > 0) {
-    console.warn("[WORKER][PCKT] price wave backlog", { wave: knownWave.length, taken: known.length, backlog: backlog.length, dropped: skippedOldest });
+  if (backlog.length > 0 || skippedNewest > 0) {
+    console.warn("[WORKER][PCKT] price wave backlog", { wave: knownWave.length, taken: known.length, backlog: backlog.length, dropped: skippedNewest });
   }
+  // From here a restart goes on where this tick stops.
+  cp.priceCursor = prices.newestCursor ?? cp.priceCursor;
+  pending = { cp, ids: new Set([...known, ...backlog]), savedAt: 0 };
+  savePending(true);
   let priceRes = null as Awaited<ReturnType<typeof ingestPcktPricesForProducts>> | null;
   if (known.length > 0) {
-    priceRes = await ingestPcktPricesForProducts(known, { onProgress: onIngestProgress });
+    priceRes = await ingestPcktPricesForProducts(known, {
+      onProgress: onIngestProgress,
+      onBatchDone: (ids) => {
+        for (const id of ids) pending?.ids.delete(id);
+        savePending();
+      },
+    });
     next.stats.priceProducts += priceRes.updated + priceRes.unchanged + priceRes.fullFetched;
     // Failed ids go back to the head of the backlog for the next tick.
     const failed = priceRes.errors.map((e) => e.productId);
+    for (const id of failed) pending.ids.add(id);
     if (failed.length > 0) next.priceBacklog = Array.from(new Set([...failed, ...next.priceBacklog])).slice(0, PRICE_BACKLOG_MAX);
     next.stats.stockZeroed += priceRes.stockZeroed;
     next.stats.errors += priceRes.errors.length;
@@ -259,7 +286,8 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
     const r = await ingestPcktProduct(id);
     if (r.ok) unknownIngested += 1;
   }
-  next.priceCursor = prices.newestCursor ?? cp.priceCursor;
+  next.priceCursor = cp.priceCursor;
+  savePending(true);
 
   // 2. products (hourly)
   const productDue =
@@ -306,7 +334,7 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
     }
   }
   if (next.sweep && !sweepListFailed) {
-    const room = Math.min(SWEEP_PER_TICK, SWEEP_MAX_PRODUCTS - next.sweep.done);
+    const room = Math.min(sweepShare(next.priceBacklog.length, SWEEP_PER_TICK), SWEEP_MAX_PRODUCTS - next.sweep.done);
     const taken = room > 0 ? sweepQueue.splice(0, room) : [];
     const ids = await stillStale(taken);
     const res = ids.length > 0 ? await ingestPcktPricesForProducts(ids, { onProgress: onIngestProgress }) : null;
@@ -335,11 +363,12 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
   next.creditsRemaining = client.getMetrics().creditsRemaining;
   next.lastOkAt = new Date().toISOString();
   heartbeat("idle", true);
+  pending = null;
   console.info("[WORKER][PCKT] tick", {
     priceChanged: prices.ids.length,
     known: knownAll.length,
     ingested: known.length,
-    skippedOldest,
+    skippedNewest,
     unknown: unknown.length,
     unknownIngested,
     pages: prices.pages,

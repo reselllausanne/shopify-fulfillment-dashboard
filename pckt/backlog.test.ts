@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planPriceRefresh } from "./backlog";
+import { planPriceRefresh, sweepShare } from "./backlog";
 import { compatAskSignature } from "./ingest";
 
 describe("planPriceRefresh", () => {
@@ -10,10 +10,14 @@ describe("planPriceRefresh", () => {
     expect(plan.dropped).toBe(0);
   });
 
-  it("puts the new wave ahead of the backlog and dedupes", () => {
-    const plan = planPriceRefresh(["x", "b"], ["b", "c", "d"], 3, 10);
-    expect(plan.take).toEqual(["x", "b", "c"]);
-    expect(plan.backlog).toEqual(["d"]);
+  it("reads what has waited longest first, a product named again keeps its place", () => {
+    const plan = planPriceRefresh(["x", "c"], ["b", "c", "d"], 3, 10);
+    expect(plan.take).toEqual(["b", "c", "d"]);
+    expect(plan.backlog).toEqual(["x"]);
+  });
+
+  it("lets the safety sweep read little while changes wait, but never stops it", () => {
+    expect([sweepShare(16_071, 2_000), sweepShare(1, 100), sweepShare(0, 2_000)]).toEqual([200, 20, 2_000]);
   });
 
   it("bounds the backlog and counts the overflow", () => {
