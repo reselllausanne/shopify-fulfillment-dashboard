@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { seeFrame, startState } from "@/lib/aubonne/liveFrame";
 import type { PhotoItem, PhotoSize } from "@/lib/aubonne/photoVerdict";
 import type { ScanEntry } from "@/lib/aubonne/scanLog";
 
@@ -9,16 +10,43 @@ type Shot = { id: string; serverId?: string; thumb: string; items: PhotoItem[] |
 
 /** Small print on the tags needs pixels: keep the photo this wide. */
 const UPLOAD_WIDTH = 2000;
+/** How often the camera picture is looked at. */
+const LOOK_MS = 150;
+
+/** The part of the camera picture shown in the viewfinder (object-cover). */
+function visible(v: HTMLVideoElement) {
+  const scale = Math.max(v.clientWidth / v.videoWidth, v.clientHeight / v.videoHeight);
+  const width = v.clientWidth / scale;
+  const height = v.clientHeight / scale;
+  return { x: (v.videoWidth - width) / 2, y: (v.videoHeight - height) / 2, width, height };
+}
+
+let audio: AudioContext | null = null;
+/** iPhones play no sound, and do not vibrate, before a first touch. */
+const unlockSound = () => {
+  audio ??= new AudioContext();
+  void audio.resume();
+};
+/** High and short: taken or read. Low and long: not read, aim again. */
+function beep(ok: boolean) {
+  navigator.vibrate?.(ok ? 60 : [80, 60, 80]);
+  if (!audio) return;
+  const tone = audio.createOscillator();
+  tone.frequency.value = ok ? 1400 : 300;
+  tone.connect(audio.destination);
+  tone.start();
+  tone.stop(audio.currentTime + (ok ? 0.08 : 0.35));
+}
 
 const sizes = (list: PhotoSize[]) => list.map((s) => s.sizeEu ?? "?").join(" ");
 
-function toJpeg(source: HTMLVideoElement | ImageBitmap, width: number, height: number): Promise<Blob> {
-  const scale = Math.min(1, UPLOAD_WIDTH / Math.max(width, height));
+function toJpeg(source: HTMLVideoElement | ImageBitmap, from: { x: number; y: number; width: number; height: number }): Promise<Blob> {
+  const scale = Math.min(1, UPLOAD_WIDTH / Math.max(from.width, from.height));
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(width * scale);
-  canvas.height = Math.round(height * scale);
-  canvas.getContext("2d")!.drawImage(source, 0, 0, canvas.width, canvas.height);
-  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Photo illisible"))), "image/jpeg", 0.8));
+  canvas.width = Math.round(from.width * scale);
+  canvas.height = Math.round(from.height * scale);
+  canvas.getContext("2d")!.drawImage(source, from.x, from.y, from.width, from.height, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Photo illisible"))), "image/jpeg", 0.85));
 }
 
 export default function AubonnePhotoPage() {
@@ -86,8 +114,7 @@ export default function AubonnePhotoPage() {
       if (!data.ok) throw new Error(data.error);
       const entry = data.entry as ScanEntry;
       patch({ items: entry.items, error: entry.error, blob: undefined, serverId: entry.id });
-      // One buzz: read. Three: nothing read, take it again.
-      navigator.vibrate?.(entry.items.length ? 60 : [80, 60, 80, 60, 80]);
+      if (!entry.items.length) beep(false);
     } catch {
       patch({ items: [], error: "Pas envoyée : nouvel essai tout seul, garde la page ouverte." });
     } finally {
@@ -114,28 +141,47 @@ export default function AubonnePhotoPage() {
 
   const unsent = shots.filter((s) => s.blob).length;
 
-  const shoot = async () => {
+  const shoot = useCallback(async () => {
     const v = videoRef.current;
     if (!v?.videoWidth) return;
-    navigator.vibrate?.(30);
-    send(await toJpeg(v, v.videoWidth, v.videoHeight));
-  };
+    beep(true);
+    send(await toJpeg(v, visible(v)));
+  }, [send]);
+
+  // No button to press: the shot is taken as soon as a tag is held still in the frame.
+  useEffect(() => {
+    const small = document.createElement("canvas");
+    small.width = 140;
+    small.height = 100;
+    const ctx = small.getContext("2d", { willReadFrequently: true })!;
+    let state = startState();
+    const timer = window.setInterval(() => {
+      const v = videoRef.current;
+      if (!v?.videoWidth || document.hidden) return;
+      const from = visible(v);
+      ctx.drawImage(v, from.x, from.y, from.width, from.height, 0, 0, small.width, small.height);
+      const next = seeFrame(state, ctx.getImageData(0, 0, small.width, small.height).data);
+      state = next.state;
+      if (next.shoot) void shoot();
+    }, LOOK_MS);
+    return () => window.clearInterval(timer);
+  }, [shoot]);
 
   const pick = async (files: FileList | null) => {
     for (const file of Array.from(files ?? [])) {
       const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-      send(await toJpeg(bitmap, bitmap.width, bitmap.height));
+      send(await toJpeg(bitmap, { x: 0, y: 0, width: bitmap.width, height: bitmap.height }));
     }
   };
 
   const styles = new Set(shots.flatMap((s) => s.items?.map((i) => i.styleColor) ?? []));
 
   return (
-    <main className="min-h-screen bg-zinc-950 text-zinc-100 px-3 py-2">
+    <main onPointerDown={unlockSound} className="min-h-screen bg-zinc-950 text-zinc-100 px-3 py-2">
       <div className="max-w-xl mx-auto space-y-2">
-        <button type="button" onClick={shoot} className="sticky top-0 z-10 block w-full overflow-hidden rounded-lg bg-black">
-          <video ref={videoRef} className="h-[55vh] w-full object-cover" muted playsInline />
-          <span className="block bg-emerald-600 py-5 text-xl font-bold">PHOTO</span>
+        {/* The frame has the shape of a tag; touching it forces a shot. */}
+        <button type="button" onClick={shoot} className="sticky top-0 z-10 block w-full overflow-hidden rounded-lg border-4 border-emerald-600 bg-black">
+          <video ref={videoRef} className="aspect-[7/5] w-full object-cover" muted playsInline />
         </button>
         {cameraError ? <p className="text-sm text-amber-300">{cameraError}</p> : null}
 
