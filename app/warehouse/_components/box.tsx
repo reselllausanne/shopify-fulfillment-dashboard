@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BOX_PROFILES, boxProfileLabel, type BoxProfile, type BoxProfileResolution } from "@/lib/warehouse/boxProfiles";
 import type { GtinResolution, LiveLookupOutcome } from "@/lib/warehouse/items";
+import { namedLanguages } from "@/lib/warehouse/productLanguage";
 import type { BoxCondition, CatalogCandidate, ItemSummary, UnitCondition } from "@/lib/warehouse/types";
 import { errorMessage, whGet, whPost } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
@@ -323,6 +324,11 @@ export function IdentifyPanel({ ident, onPick, onCancel, busy }: { ident: Ident;
 
       {ident.step === "candidates" ? (
         <div className="space-y-2">
+          {namedLanguages(ident.candidates).length > 1 ? (
+            <Notice tone="amber">
+              Les fournisseurs ne sont pas d&apos;accord sur la langue ({namedLanguages(ident.candidates).join(" / ")}) : lisez la langue sur la boîte avant de choisir.
+            </Notice>
+          ) : null}
           {ident.candidates.map((c, i) => (
             <ChoiceRow
               key={`${c.source}-${c.kickdbVariantId ?? c.supplierVariantId ?? i}`}

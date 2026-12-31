@@ -6,6 +6,7 @@ import { conflict, invalid, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
 import { releaseWrongFamilyReservationsTx } from "./familyFilter";
 import { isProductFamily } from "./productFamily";
+import { namedLanguages, productLanguage } from "./productLanguage";
 import { assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import { chartSizeEu, cleanSizeLabel, euFromLabel, labelFromKickdbUs } from "./sizeEu";
 import type { ActorContext, CatalogCandidate, ItemSummary } from "./types";
@@ -368,6 +369,8 @@ export function candidatesAgree(candidates: CatalogCandidate[]): boolean {
   if (candidates.length <= 1) return true;
   // Names are compared as well as codes: a wrong barcode on one source gives another shoe's name.
   for (let i = 1; i < candidates.length; i += 1) if (!namesAgree(candidates[0].name, candidates[i].name)) return false;
+  // One edition (language) = one barcode: « (FR) » next to « Sprache: Englisch » means one source is wrong.
+  if (namedLanguages(candidates).length > 1) return false;
   const styles = new Set(candidates.map((c) => norm(c.styleCode)).filter(Boolean));
   const sizeKey = (c: CatalogCandidate) => norm(c.sizeUs ? `us${c.sizeUs}` : c.sizeEu ? `eu${c.sizeEu}` : c.sizeLabel);
   // KickDB (US / EU) and supplier rows (raw label) write sizes differently: compare within a source
@@ -501,6 +504,11 @@ export async function itemCrossCheck(conn: WarehouseConn, gtin: string, item: It
         const who = s.providerKey && /^stx/i.test(s.providerKey) ? "StockX" : "fournisseur";
         problems.push(`${who} : ${describe({ name: s.name, sizeLabel: s.sizeRaw, sizeEu: null })}`);
       }
+    }
+    const language = productLanguage(item.name, item.sizeLabel);
+    for (const s of language ? supplier : []) {
+      const other = productLanguage(s.name, s.sizeRaw);
+      if (other && other !== language) problems.unshift(`langue : ${language} à l'entrepôt, ${other} chez un fournisseur ${describe({ name: s.name, sizeLabel: null, sizeEu: null })}`);
     }
     if (problems.length === 0) return null;
     const unique = [...new Set(problems)].slice(0, 3);

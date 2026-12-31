@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractUncommonGtinFromHtml,
   isUncommonGiftCard,
   isUncommonPdpSoldOut,
   isUncommonPreorderSignal,
@@ -197,5 +198,32 @@ describe("computeUncommonLandedCost", () => {
     const c = computeUncommonLandedCost(79)!;
     expect(c.shippingChf).toBe(0);
     expect(c.shippingReason).toBe("free_ship_threshold");
+  });
+});
+
+describe("extractUncommonGtinFromHtml", () => {
+  // Real page (30th Celebration Booster Bundle): one barcode per language, none for Italian.
+  const url = (l: string) => `https://theuncommonshop.ch/product/bundle/?attribute_pa_sprache=${l}`;
+  const variant = (l: string, code: string, gtin13?: string) => ({ "@type": "Product", name: `Bundle - ${l}`, url: url(l), sku: `PRE.Bundle.${code}`, ...(gtin13 ? { gtin13 } : {}) });
+  const page = (node: unknown) => `<script type="application/ld+json">${JSON.stringify({ "@graph": [node] })}</script>`;
+  const html = page({
+    "@type": "ProductGroup",
+    hasVariant: [variant("deutsch", "DE", "0196214145245"), variant("italienisch", "IT"), variant("englisch", "EN", "0196214145207"), variant("franzosisch", "FR", "0196214145221")],
+  });
+
+  it("gives each language its own barcode", () => {
+    expect(extractUncommonGtinFromHtml(html, { sku: "PRE.Bundle.DE" })?.gtin).toBe("0196214145245");
+    expect(extractUncommonGtinFromHtml(html, { sku: "PRE.Bundle.EN" })?.gtin).toBe("0196214145207");
+    expect(extractUncommonGtinFromHtml(html, { sku: "PRE.Bundle.FR" })?.gtin).toBe("0196214145221");
+  });
+  it("uses the options of the link when the SKU is missing", () => {
+    expect(extractUncommonGtinFromHtml(html, { url: url("franzosisch") })?.gtin).toBe("0196214145221");
+  });
+  it("never borrows the code of another language", () => {
+    expect(extractUncommonGtinFromHtml(html, { sku: "PRE.Bundle.IT", url: url("italienisch") })).toBeNull();
+    expect(extractUncommonGtinFromHtml(html)).toBeNull();
+  });
+  it("still reads a simple product page", () => {
+    expect(extractUncommonGtinFromHtml(page({ "@type": "Product", gtin13: "0196214145207" }), { sku: "X" })?.gtin).toBe("0196214145207");
   });
 });
