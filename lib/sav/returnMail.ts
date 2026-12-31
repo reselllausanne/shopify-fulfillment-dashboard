@@ -1,4 +1,6 @@
 import type { MailLanguage } from "@/app/lib/mailer/language";
+import { euParcelNotes, euWithdrawalInstructions, returnAddressLine } from "./returnAddress";
+import { withdrawalReceivedAt } from "./returnFees";
 
 /**
  * The mails of a return, one per case (Théo, 2026-12-23): the customer always knows what he sends back, with which
@@ -9,7 +11,13 @@ import type { MailLanguage } from "@/app/lib/mailer/language";
  *   store_credit : prepaid Post label, store credit of the price plus the bonus;
  *   exchange     : prepaid Post label, the new size leaves after the check;
  *   our_fault    : prepaid Post label (defect, wrong article), we come back to him after the check.
+ *   Delivered in the EU (`euReturn`): never a Post label, it only works from Switzerland and Liechtenstein. The
+ *   mail gives our address (lib/sav/returnAddress.ts), the customs note, and says the postage is his.
  * - refunded: the money went back (card) or the store credit is on the account (with its bonus).
+ * - withdrawal received: an order delivered in the EU, sent back of the customer's own will for money back. The
+ *   acknowledgement the law asks for (art. 11a of the Consumer Rights Directive, § 356a BGB): that the withdrawal
+ *   reached us, the articles it covers, the date and time of receipt, and how to send the articles back (the law
+ *   asks for no approval step). It leaves when the customer confirms on the portal, before the SAV accepts anything.
  *
  * Formal address everywhere (vous / Sie, Théo 2026-12-22). "Article", never "pair": the shop also sells clothing.
  * Pure builders; the sender is apart and can be replaced in tests.
@@ -34,9 +42,19 @@ export type ReturnAcceptedFacts = {
   bonus: number;
   currency: string;
   /** Exchange opened by the customer: what the new size costs more (due), what we offer, what comes back. */
-  exchange?: { due: number; offered: number; credit: number } | null;
+  exchange?: {
+    due: number;
+    offered: number;
+    credit: number;
+    /** What he gets instead, with the size. */
+    newItems?: string[];
+    /** Another article than the one he sends back, not only another size: the mail then says "new article". */
+    anotherModel?: boolean;
+  } | null;
   /** Our address, written out when there is no label. */
   address?: string | null;
+  /** Delivered in the EU: no label, our return address and what goes with a parcel that crosses the border. */
+  euReturn?: boolean;
 };
 
 export type ReturnRefundedFacts = {
@@ -50,9 +68,19 @@ export type ReturnRefundedFacts = {
   currency: string;
 };
 
+export type WithdrawalReceivedFacts = {
+  orderName: string;
+  firstName: string | null;
+  /** The articles the withdrawal covers, with the size and the quantity. */
+  items: string[];
+  /** When the withdrawal reached us: said on the Swiss clock, with the time zone. */
+  receivedAt: string | Date;
+};
+
 export type ReturnMail = { subject: string; textBody: string; htmlBody: string };
 
 const money = (n: number, currency: string) => `${currency} ${n.toFixed(2)}`;
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 type Built = { subject: string; hello: string; body: string[]; label: { text: string; url: string } | null; sign: string };
@@ -70,16 +98,20 @@ const T = {
     labelUnpaid: "Imprimez l'étiquette ci-dessous et collez-la sur le colis, puis déposez-le dans un office de poste. Les frais d'envoi sont à votre charge : vous les payez au guichet. Gardez le récépissé jusqu'au remboursement.",
     labelPrepaid: "Imprimez l'étiquette prépayée ci-dessous et collez-la sur le colis, puis déposez-le dans un office de poste : l'envoi est gratuit pour vous. Gardez le récépissé.",
     noLabel: (a: string) => `Envoyez le colis à vos frais à l'adresse suivante : ${a}. Gardez le récépissé jusqu'au remboursement.`,
+    noLabelOurFault: (a: string) => `Envoyez le colis à l'adresse suivante : ${a}. Gardez le récépissé de l'envoi.`,
     tracking: (t: string) => `Numéro de suivi du retour : ${t}.`,
     afterCard: (a: string | null) => `Dès que le colis est arrivé et contrôlé chez nous, nous vous remboursons ${a ?? "le prix de l'article"} sur le moyen de paiement utilisé pour la commande. Vous recevez un mail de confirmation.`,
     afterCredit: (total: string | null, price: string | null, bonus: string | null) =>
       total && price && bonus
         ? `Dès que le colis est arrivé et contrôlé chez nous, vous recevez un avoir de ${total} : ${price} pour votre article et ${bonus} offerts. Il est enregistré sur votre compte client (cette adresse e-mail) et se déduit au paiement de votre prochaine commande. Vous recevez un mail de confirmation.`
-        : `Dès que le colis est arrivé et contrôlé chez nous, vous recevez un avoir du prix de l'article sur votre compte client (cette adresse e-mail). Vous recevez un mail de confirmation.`,
-    afterExchange: "Dès que le colis est arrivé et contrôlé chez nous, nous vous envoyons la nouvelle taille et vous recevez le suivi par mail.",
-    exDue: (a: string) => `La nouvelle taille coûte ${a} de plus : vous recevrez la demande de paiement de cette différence par mail après le contrôle de l'article.`,
-    exOffered: (a: string) => `La nouvelle taille coûte un peu plus cher : nous vous offrons la différence de ${a}.`,
-    exCredit: (a: string) => `La nouvelle taille est moins chère : ${a} vous seront rendus après le contrôle de l'article.`,
+        : `Dès que le colis est arrivé et contrôlé chez nous, vous recevez un avoir ${price ? `de ${price}` : "du prix de l'article"} sur votre compte client (cette adresse e-mail). Vous recevez un mail de confirmation.`,
+    newThing: { size: "la nouvelle taille", model: "le nouvel article" },
+    exNew: (items: string) => `En échange, vous recevez : ${items}.`,
+    afterExchange: (x: string) => `Dès que le colis est arrivé et contrôlé chez nous, nous vous envoyons ${x} et vous recevez le suivi par mail.`,
+    exDue: (a: string, x: string) => `${cap(x)} coûte ${a} de plus : vous recevrez la demande de paiement de cette différence par mail après le contrôle de l'article.`,
+    exPart: (a: string, x: string) => `Pour ${x}, il vous reste ${a} à payer : vous recevrez la demande de paiement par mail après le contrôle de l'article.`,
+    exOffered: (a: string, x: string) => `${cap(x)} coûte plus cher : nous vous offrons la différence de ${a}.`,
+    exCredit: (a: string, x: string) => `${cap(x)} coûte moins cher : ${a} vous seront rendus après le contrôle de l'article.`,
     afterFault: "Nous sommes désolés pour ce désagrément. Dès que le colis est arrivé et contrôlé chez nous, nous vous écrivons pour le remboursement ou le remplacement, sans aucun frais pour vous.",
     questions: "Une question ? Répondez simplement à ce mail.",
     refundedSubject: (o: string) => `Votre retour est remboursé – commande ${o}`,
@@ -89,6 +121,9 @@ const T = {
     credited: (o: string, total: string) => `Votre retour pour la commande ${o} est bien arrivé et a été contrôlé. Votre avoir de ${total} est disponible.`,
     creditedSplit: (price: string, bonus: string) => `Il comprend ${price} pour votre article et ${bonus} offerts.`,
     creditUse: "L'avoir est enregistré sur votre compte client : connectez-vous avec cette adresse e-mail sur resell-lausanne.ch, il se déduit au moment du paiement.",
+    withdrawalSubject: (o: string) => `Accusé de réception de votre rétractation – commande ${o}`,
+    withdrawalReceived: (o: string, at: string) => `Nous avons bien reçu votre rétractation pour la commande ${o} ${at}.`,
+    withdrawalItems: (items: string[]) => `Articles concernés par la rétractation : ${items.join(" ; ")}.`,
   },
   de: {
     hello: (n: string | null) => (n ? `Guten Tag ${n}` : "Guten Tag"),
@@ -102,16 +137,20 @@ const T = {
     labelUnpaid: "Drucken Sie das Etikett unten aus, kleben Sie es auf das Paket und geben Sie es bei einer Poststelle auf. Die Versandkosten tragen Sie selbst: Sie bezahlen sie am Schalter. Bewahren Sie die Quittung bis zur Rückerstattung auf.",
     labelPrepaid: "Drucken Sie das vorfrankierte Etikett unten aus, kleben Sie es auf das Paket und geben Sie es bei einer Poststelle auf: Der Versand ist für Sie kostenlos. Bewahren Sie die Quittung auf.",
     noLabel: (a: string) => `Senden Sie das Paket auf eigene Kosten an folgende Adresse: ${a}. Bewahren Sie die Quittung bis zur Rückerstattung auf.`,
+    noLabelOurFault: (a: string) => `Senden Sie das Paket an folgende Adresse: ${a}. Bewahren Sie die Quittung für den Versand auf.`,
     tracking: (t: string) => `Sendungsnummer der Rücksendung: ${t}.`,
     afterCard: (a: string | null) => `Sobald das Paket bei uns eingetroffen und geprüft ist, erstatten wir Ihnen ${a ?? "den Preis des Artikels"} auf das Zahlungsmittel der Bestellung zurück. Sie erhalten eine Bestätigung per E-Mail.`,
     afterCredit: (total: string | null, price: string | null, bonus: string | null) =>
       total && price && bonus
         ? `Sobald das Paket bei uns eingetroffen und geprüft ist, erhalten Sie ein Shop-Guthaben von ${total}: ${price} für Ihren Artikel und ${bonus} geschenkt. Es wird Ihrem Kundenkonto (dieser E-Mail-Adresse) gutgeschrieben und bei Ihrer nächsten Bestellung an der Kasse abgezogen. Sie erhalten eine Bestätigung per E-Mail.`
-        : `Sobald das Paket bei uns eingetroffen und geprüft ist, erhalten Sie den Preis des Artikels als Shop-Guthaben auf Ihrem Kundenkonto (dieser E-Mail-Adresse). Sie erhalten eine Bestätigung per E-Mail.`,
-    afterExchange: "Sobald das Paket bei uns eingetroffen und geprüft ist, senden wir Ihnen die neue Grösse und Sie erhalten die Sendungsverfolgung per E-Mail.",
-    exDue: (a: string) => `Die neue Grösse kostet ${a} mehr: Die Zahlungsaufforderung für diese Differenz erhalten Sie per E-Mail, nachdem der Artikel geprüft wurde.`,
-    exOffered: (a: string) => `Die neue Grösse ist etwas teurer: Die Differenz von ${a} schenken wir Ihnen.`,
-    exCredit: (a: string) => `Die neue Grösse ist günstiger: ${a} erhalten Sie nach der Prüfung des Artikels zurück.`,
+        : `Sobald das Paket bei uns eingetroffen und geprüft ist, erhalten Sie ${price ?? "den Preis des Artikels"} als Shop-Guthaben auf Ihrem Kundenkonto (dieser E-Mail-Adresse). Sie erhalten eine Bestätigung per E-Mail.`,
+    newThing: { size: "die neue Grösse", model: "den neuen Artikel" },
+    exNew: (items: string) => `Im Umtausch erhalten Sie: ${items}.`,
+    afterExchange: (x: string) => `Sobald das Paket bei uns eingetroffen und geprüft ist, senden wir Ihnen ${x} und Sie erhalten die Sendungsverfolgung per E-Mail.`,
+    exDue: (a: string, x: string) => `${cap(x).replace(/^Den neuen/, "Der neue")} kostet ${a} mehr: Die Zahlungsaufforderung für diese Differenz erhalten Sie per E-Mail, nachdem der Artikel geprüft wurde.`,
+    exPart: (a: string, x: string) => `Für ${x} bleiben ${a} zu bezahlen: Die Zahlungsaufforderung erhalten Sie per E-Mail, nachdem der Artikel geprüft wurde.`,
+    exOffered: (a: string, x: string) => `${cap(x).replace(/^Den neuen/, "Der neue")} ist teurer: Die Differenz von ${a} schenken wir Ihnen.`,
+    exCredit: (a: string, x: string) => `${cap(x).replace(/^Den neuen/, "Der neue")} ist günstiger: ${a} erhalten Sie nach der Prüfung des Artikels zurück.`,
     afterFault: "Wir entschuldigen uns für die Unannehmlichkeiten. Sobald das Paket bei uns eingetroffen und geprüft ist, melden wir uns bei Ihnen für die Rückerstattung oder den Ersatz, ohne Kosten für Sie.",
     questions: "Haben Sie eine Frage? Antworten Sie einfach auf diese E-Mail.",
     refundedSubject: (o: string) => `Ihre Rücksendung ist erstattet – Bestellung ${o}`,
@@ -121,6 +160,9 @@ const T = {
     credited: (o: string, total: string) => `Ihre Rücksendung zur Bestellung ${o} ist bei uns eingetroffen und wurde geprüft. Ihr Shop-Guthaben von ${total} ist verfügbar.`,
     creditedSplit: (price: string, bonus: string) => `Es umfasst ${price} für Ihren Artikel und ${bonus} geschenkt.`,
     creditUse: "Das Guthaben ist Ihrem Kundenkonto gutgeschrieben: Melden Sie sich mit dieser E-Mail-Adresse auf resell-lausanne.ch an, es wird an der Kasse abgezogen.",
+    withdrawalSubject: (o: string) => `Eingangsbestätigung Ihres Widerrufs – Bestellung ${o}`,
+    withdrawalReceived: (o: string, at: string) => `Wir haben Ihren Widerruf für die Bestellung ${o} ${at} erhalten.`,
+    withdrawalItems: (items: string[]) => `Vom Widerruf betroffene Artikel: ${items.join("; ")}.`,
   },
   en: {
     hello: (n: string | null) => (n ? `Hello ${n}` : "Hello"),
@@ -134,16 +176,20 @@ const T = {
     labelUnpaid: "Print the label below and stick it on the parcel, then hand it in at a post office. The postage is at your expense: you pay it at the counter. Keep the receipt until you are refunded.",
     labelPrepaid: "Print the prepaid label below and stick it on the parcel, then hand it in at a post office: shipping is free for you. Keep the receipt.",
     noLabel: (a: string) => `Send the parcel at your expense to this address: ${a}. Keep the receipt until you are refunded.`,
+    noLabelOurFault: (a: string) => `Send the parcel to this address: ${a}. Keep the postage receipt.`,
     tracking: (t: string) => `Return tracking number: ${t}.`,
     afterCard: (a: string | null) => `As soon as the parcel has arrived and been checked, we refund ${a ?? "the price of the item"} to the payment method used for the order. You get a confirmation by email.`,
     afterCredit: (total: string | null, price: string | null, bonus: string | null) =>
       total && price && bonus
         ? `As soon as the parcel has arrived and been checked, you receive store credit of ${total}: ${price} for your item and ${bonus} on us. It is added to your customer account (this email address) and deducted at checkout on your next order. You get a confirmation by email.`
-        : `As soon as the parcel has arrived and been checked, you receive the price of the item as store credit on your customer account (this email address). You get a confirmation by email.`,
-    afterExchange: "As soon as the parcel has arrived and been checked, we send you the new size and you get the tracking by email.",
-    exDue: (a: string) => `The new size costs ${a} more: you will get the payment request for this difference by email once the item has been checked.`,
-    exOffered: (a: string) => `The new size costs a little more: the difference of ${a} is on us.`,
-    exCredit: (a: string) => `The new size is cheaper: ${a} will be given back to you once the item is checked.`,
+        : `As soon as the parcel has arrived and been checked, you receive ${price ?? "the price of the item"} as store credit on your customer account (this email address). You get a confirmation by email.`,
+    newThing: { size: "the new size", model: "the new item" },
+    exNew: (items: string) => `In exchange you receive: ${items}.`,
+    afterExchange: (x: string) => `As soon as the parcel has arrived and been checked, we send you ${x} and you get the tracking by email.`,
+    exDue: (a: string, x: string) => `${cap(x)} costs ${a} more: you will get the payment request for this difference by email once the item has been checked.`,
+    exPart: (a: string, x: string) => `For ${x}, you have ${a} left to pay: you will get the payment request by email once the item has been checked.`,
+    exOffered: (a: string, x: string) => `${cap(x)} costs more: the difference of ${a} is on us.`,
+    exCredit: (a: string, x: string) => `${cap(x)} is cheaper: ${a} will be given back to you once the item is checked.`,
     afterFault: "We are sorry for the inconvenience. As soon as the parcel has arrived and been checked, we write to you about the refund or the replacement, at no cost to you.",
     questions: "Any question? Just reply to this email.",
     refundedSubject: (o: string) => `Your return is refunded – order ${o}`,
@@ -153,6 +199,9 @@ const T = {
     credited: (o: string, total: string) => `Your return for order ${o} has arrived and been checked. Your store credit of ${total} is available.`,
     creditedSplit: (price: string, bonus: string) => `It includes ${price} for your item and ${bonus} on us.`,
     creditUse: "The credit is on your customer account: log in with this email address on resell-lausanne.ch, it is deducted at checkout.",
+    withdrawalSubject: (o: string) => `Acknowledgement of your withdrawal – order ${o}`,
+    withdrawalReceived: (o: string, at: string) => `We received your withdrawal for order ${o} ${at}.`,
+    withdrawalItems: (items: string[]) => `Items covered by the withdrawal: ${items.join("; ")}.`,
   },
 } as const;
 
@@ -181,8 +230,11 @@ export function buildReturnAcceptedMail(f: ReturnAcceptedFacts, lang: MailLangua
   const body: string[] = [];
   body.push(f.kind === "exchange" ? t.exchangeIntro(f.orderName, items) : t.accepted(f.orderName, items));
   body.push(t.pack);
+  const address = f.address ?? (f.euReturn ? returnAddressLine(lang) : null);
   if (f.labelUrl) body.push(prepaid ? t.labelPrepaid : t.labelUnpaid);
-  else if (f.address) body.push(t.noLabel(f.address));
+  // No label: our address. "At your expense" is never said for a defect or a wrong article.
+  else if (address) body.push(f.kind === "our_fault" ? t.noLabelOurFault(address) : t.noLabel(address));
+  if (!f.labelUrl && f.euReturn) body.push(euParcelNotes(lang, f.orderName).join(" "));
   if (f.labelUrl && f.trackingNumber) body.push(t.tracking(f.trackingNumber));
   if (f.kind === "card") body.push(t.afterCard(price));
   else if (f.kind === "store_credit") {
@@ -191,10 +243,13 @@ export function buildReturnAcceptedMail(f: ReturnAcceptedFacts, lang: MailLangua
     body.push(t.afterCredit(total, price, bonus));
   } else if (f.kind === "exchange") {
     const ex = f.exchange;
-    if (ex && ex.due > 0) body.push(t.exDue(money(ex.due, f.currency)));
-    else if (ex && ex.offered > 0) body.push(t.exOffered(money(ex.offered, f.currency)));
-    else if (ex && ex.credit > 0) body.push(t.exCredit(money(ex.credit, f.currency)));
-    body.push(t.afterExchange);
+    const x = ex?.anotherModel ? t.newThing.model : t.newThing.size;
+    const newItems = (ex?.newItems ?? []).filter(Boolean).join(", ");
+    if (newItems) body.push(t.exNew(newItems));
+    if (ex && ex.due > 0) body.push((ex.offered > 0 ? t.exPart : t.exDue)(money(ex.due, f.currency), x));
+    else if (ex && ex.offered > 0) body.push(t.exOffered(money(ex.offered, f.currency), x));
+    else if (ex && ex.credit > 0) body.push(t.exCredit(money(ex.credit, f.currency), x));
+    body.push(t.afterExchange(x));
   } else body.push(t.afterFault);
   body.push(t.questions);
   return render({
@@ -220,6 +275,19 @@ export function buildReturnRefundedMail(f: ReturnRefundedFacts, lang: MailLangua
   }
   body.push(t.questions);
   return render({ subject: f.kind === "card" ? t.refundedSubject(f.orderName) : t.creditSubject(f.orderName), hello: t.hello(f.firstName), body, label: null, sign: t.sign });
+}
+
+/**
+ * The acknowledgement of an EU withdrawal: that it reached us, the articles it covers, the date and time of receipt,
+ * then how to send the articles back (lib/sav/returnAddress.ts).
+ */
+export function buildWithdrawalReceivedMail(f: WithdrawalReceivedFacts, lang: MailLanguage): ReturnMail {
+  const t = T[lang] ?? T.fr;
+  const items = f.items.filter(Boolean);
+  const body: string[] = [t.withdrawalReceived(f.orderName, withdrawalReceivedAt(f.receivedAt, lang))];
+  if (items.length) body.push(t.withdrawalItems(items));
+  body.push(...euWithdrawalInstructions(lang, f.orderName), t.questions);
+  return render({ subject: t.withdrawalSubject(f.orderName), hello: t.hello(f.firstName), body, label: null, sign: t.sign });
 }
 
 /** Which mail a return gets, from what the customer chose and why he sends the article back. */

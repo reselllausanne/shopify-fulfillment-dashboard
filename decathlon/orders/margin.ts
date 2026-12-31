@@ -1,4 +1,4 @@
-import { decathlonMiraklSellerPayoutLineTotal } from "./miraklLinePayout";
+import { decathlonLineRefundedNet, decathlonMiraklSellerPayoutLineTotal } from "./miraklLinePayout";
 
 /**
  * Decathlon payout (ligne) ≈ même logique que le récap Mirakl :
@@ -82,6 +82,12 @@ export function decathlonLinePayoutPreferMirakl(line: {
   return decathlonPayoutLineAmount(line);
 }
 
+/** What the line really brings: the payout less what went back on refunds (a line fully refunded brings 0). */
+export function decathlonLineNetPayout(line: Parameters<typeof decathlonLinePayoutPreferMirakl>[0]): number | null {
+  const payout = decathlonLinePayoutPreferMirakl(line);
+  return payout == null ? null : Math.round((payout - decathlonLineRefundedNet(line.rawJson)) * 100) / 100;
+}
+
 /** Marge vs coût StockX ; premier arg = payout ligne Decathlon. */
 export function decathlonMarginFromGrossAndCost(
   lineAfterDecathlon: number,
@@ -130,7 +136,7 @@ export function decathlonOrderMarginRollup(
   let linesWithCost = 0;
   const lineCount = lines.length;
   for (const line of lines) {
-    const g = decathlonLinePayoutPreferMirakl(line);
+    const g = decathlonLineNetPayout(line);
     if (g != null) linesNetAfterDecathlon += g;
     const cost = stockxLineCost(String(line.id));
     if (cost != null) {

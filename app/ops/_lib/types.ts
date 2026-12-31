@@ -93,7 +93,7 @@ export type TaskNumbers = {
   checkedAt: number | null;
 };
 
-export type TaskAction = "release" | "accept_cap" | "hold" | "to_sav" | "link_manual" | "delay_mail";
+export type TaskAction = "release" | "accept_cap" | "hold" | "open_sav" | "link_manual";
 
 export type VerdictHistoryItem = {
   at: string;

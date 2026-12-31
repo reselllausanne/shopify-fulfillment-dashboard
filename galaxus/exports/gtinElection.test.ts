@@ -96,6 +96,14 @@ describe("findGtinElectionLosers", () => {
     expect(Array.from(losers).sort()).toEqual(["NER_0198730461243", "NER_198730461243"]);
   });
 
+  it("a listing alias with another barcode covers the product it stands for", () => {
+    const alias = "STX_4066748773039";
+    const rows = { stock: [stock(alias, 1)], offer: [offer(alias, 120)] };
+    expect(findGtinElectionLosers([`WHS_${G}`], rows.stock, rows.offer).size).toBe(0);
+    const losers = findGtinElectionLosers([`WHS_${G}`], rows.stock, rows.offer, new Map([[alias, [gtinCore(G)!]]]));
+    expect(Array.from(losers)).toEqual([`WHS_${G}`]);
+  });
+
   it("needs both offer and positive stock for the winner", () => {
     const winners = liveWinnerKeyByGtin([stock(`NER_${G}`, 3)], []);
     expect(winners.size).toBe(0);

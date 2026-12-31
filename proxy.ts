@@ -67,6 +67,11 @@ const PUBLIC_PATHS = [
   // QZ Tray public cert only (never private key). Needed for silent print + override.crt download.
   "/api/qz/certificate",
   "/api/qz/override.crt",
+  // Order page of a partner shop. Own gate: secret link key PRO_ORDER_KEY (lib/pro/portal.ts).
+  "/pro",
+  "/api/pro",
+  // Product pictures converted to JPEG for Galaxus (digits-only address, tradeinn only).
+  "/api/feed-image",
   "/_next",
   "/static",
   "/favicon.ico",

@@ -69,6 +69,7 @@ const returnFile = (over: Partial<SavReturnFile> = {}): SavReturnFile => ({
 
 function fileOf(opts: { order?: Partial<SavOrder>; returns?: SavReturnFile[]; lines?: SavLine[] } = {}): OrderFile {
   const lines = opts.lines ?? [line()];
+  const returns = opts.returns ?? [returnFile()];
   const order: SavOrder = {
     name: "#8101",
     createdAt: "2026-11-28T10:00:00Z",
@@ -95,8 +96,9 @@ function fileOf(opts: { order?: Partial<SavOrder>; returns?: SavReturnFile[]; li
     fulfillmentStatus: "FULFILLED",
     services: [],
     refunds: [],
-    returns: opts.returns ?? [returnFile()],
-    assessment: assessOrder(order, { now: NOW }),
+    returns,
+    // As lib/sav/orderFile.ts builds it: the order rules see the return files.
+    assessment: assessOrder(order, { now: NOW, returns }),
   };
 }
 
@@ -197,6 +199,73 @@ describe("return refund: preview", () => {
     const p = await actions.preview(ask(), "sav");
     expect(p.amount).toBe(150);
     expect(p.summary.join(" ")).toMatch(/UE \(FR\).*sans frais/);
+  });
+  describe("an EU withdrawal: what becomes of the delivery cost", () => {
+    const eu = { shippingCountry: "FR" };
+    const samba = line({ id: "222", title: "adidas Samba OG", size: "40", unitPrice: 110, sku: "B75806-40" });
+    const sambaItem = { title: "adidas Samba OG", size: "40", sku: "B75806-40", quantity: 1, unitPrice: 110, lineId: "222", priceFromOrder: true };
+    /** The lines of the preview about the delivery cost, and what would be refunded. */
+    const delivery = async (file: OrderFile, over: Record<string, unknown> = {}) => {
+      const p = await setup(file).actions.preview(ask(over), "sav");
+      return { lines: p.summary.filter((l) => /rétractation UE/.test(l)), amount: p.amount, ok: p.authorization.ok };
+    };
+
+    it("the whole order comes back: the standard delivery cost is to refund too, the return refund itself does not move", async () => {
+      // The order rules offer the delivery button in this case (lib/sav/rules.ts): the line sends to it.
+      const whole = await delivery(fileOf({ order: eu }));
+      expect(whole.lines).toEqual([expect.stringMatching(/toute la commande revient, les frais de livraison standard sont aussi à rembourser \(8\.00 CHF de livraison payés\), avec le bouton « Rembourser la livraison »\.$/)]);
+      expect(whole).toMatchObject({ amount: 150, ok: true });
+      // Express paid: only the standard part is owed and the button would refund it all, so the admin it is.
+      const express = await delivery(fileOf({ order: { ...eu, express: true } }));
+      expect(express.lines).toEqual([expect.stringMatching(/toute la commande revient.*\(8\.00 CHF de livraison express payés : seul le coût d'une livraison standard est dû\), dans l'admin Shopify, pour la part standard seulement \(le bouton « Rembourser la livraison » rembourserait aussi le supplément express\)\.$/)]);
+      expect(express.lines[0]).not.toMatch(/avec le bouton/);
+      // Store credit chosen: the delivery cost is owed all the same.
+      expect((await delivery(fileOf({ order: eu }), { method: "STORE_CREDIT" })).lines).toHaveLength(1);
+      // Two units of one line, both sent back; a line cancelled before shipping no longer counts.
+      const two = returnFile({ items: [{ ...sambaItem, quantity: 2 }], lineIds: ["222"] });
+      expect((await delivery(fileOf({ order: eu, lines: [line({ stage: "REMOVED" }), { ...samba, quantity: 2 }], returns: [two] }))).lines[0]).toMatch(/toute la commande revient/);
+    });
+    it("a partial return: the delivery cost stays with what the customer keeps", async () => {
+      const kept = await delivery(fileOf({ order: eu, lines: [line(), samba] }));
+      expect(kept.lines).toEqual([expect.stringMatching(/retour partiel : les frais de livraison restent acquis.*ne sont pas remboursés/)]);
+      expect(kept.lines[0]).not.toMatch(/Rembourser la livraison/);
+      // One unit of two, an article still to come, an article exchanged: partial each time.
+      const one = returnFile({ items: [sambaItem], lineIds: ["222"] });
+      expect((await delivery(fileOf({ order: eu, lines: [{ ...samba, quantity: 2 }], returns: [one] }))).lines[0]).toMatch(/retour partiel/);
+      expect((await delivery(fileOf({ order: eu, lines: [line(), { ...samba, stage: "BOUGHT" }] }))).lines[0]).toMatch(/retour partiel/);
+      const exchanged = { ...returnFile({ id: "r2", items: [sambaItem], lineIds: ["222"] }), exchange: { state: "REQUESTED", word: "échange demandé", sizes: ["41"], forced: false } } as SavReturnFile;
+      expect((await delivery(fileOf({ order: eu, lines: [line(), samba], returns: [returnFile(), exchanged] }))).lines[0]).toMatch(/retour partiel/);
+    });
+    it("says so when it cannot tell: the rest in another return file, an article not found on the order", async () => {
+      const other = returnFile({ id: "r2", name: "#8101-R2", localStatus: "pending_receipt", items: [sambaItem], lineIds: ["222"] });
+      expect((await delivery(fileOf({ order: eu, lines: [line(), samba], returns: [returnFile(), other] }))).lines[0]).toMatch(/le reste de la commande est dans un autre dossier de retour\. Si toute la commande revient, les frais de livraison standard sont aussi à rembourser.*une seule fois\.$/);
+      // A refused file brings nothing back: the customer keeps that article.
+      expect((await delivery(fileOf({ order: eu, lines: [line(), samba], returns: [returnFile(), { ...other, localStatus: "rejected" }] }))).lines[0]).toMatch(/retour partiel/);
+      const unknown = returnFile({ items: [{ title: "Nike Dunk Low Panda", size: "42", sku: "OLD-SKU", quantity: 1, unitPrice: 150, lineId: null, priceFromOrder: false }], lineIds: [] });
+      expect((await delivery(fileOf({ order: eu, returns: [unknown] }))).lines[0]).toMatch(/la fiche ne peut pas dire si toute la commande revient \(les articles du retour ne sont pas tous retrouvés sur la commande\)\. Si c'est le cas, les frais de livraison standard sont aussi à rembourser/);
+    });
+    it("nothing to refund: free delivery, or the delivery already refunded from the sheet", async () => {
+      expect((await delivery(fileOf({ order: { ...eu, shippingPaid: 0 } }))).lines).toEqual([expect.stringMatching(/la livraison était offerte.*aucun frais de livraison à rembourser/)]);
+      prismaMock.savAction.findMany.mockResolvedValue([{ action: "REFUND_SHIPPING", lineId: null, amount: new Prisma.Decimal("8.00"), requestId: null, result: null }]);
+      expect((await delivery(fileOf({ order: eu }))).lines).toEqual([expect.stringMatching(/ont déjà été remboursés depuis la fiche/)]);
+      // Refunded in the shop's admin, not from the sheet: the shop says so, the line too.
+      prismaMock.savAction.findMany.mockResolvedValue([]);
+      expect((await delivery(fileOf({ order: { ...eu, shippingRefunded: 8 } }))).lines).toEqual([expect.stringMatching(/les frais de livraison ont déjà été remboursés\.$/)]);
+    });
+    it("the delivery button it sends to is really open on that order, and only there", async () => {
+      const shipping = (file: OrderFile) => setup(file).actions.preview({ kind: "REFUND_SHIPPING", orderName: "#8101" }, "sav").then((p) => p.authorization);
+      expect(await shipping(fileOf({ order: eu }))).toMatchObject({ ok: true });
+      // A Swiss order, a partial return: the action does not apply, as before.
+      expect(await shipping(fileOf())).toMatchObject({ ok: false });
+      expect(await shipping(fileOf({ order: eu, lines: [line(), samba] }))).toMatchObject({ ok: false });
+    });
+    it("only a voluntary return delivered in the EU: nothing is said in Switzerland, on a defect, or on an undelivered parcel", async () => {
+      expect((await delivery(fileOf())).lines).toEqual([]);
+      expect((await delivery(fileOf({ order: { shippingCountry: "LI" } }))).lines).toEqual([]);
+      expect((await delivery(fileOf({ order: eu, returns: [returnFile({ reasonCode: "DEFECTIVE_ITEM", reasonLabel: "Article reçu défectueux" })] }))).lines).toEqual([]);
+      const undelivered = fileOf({ order: eu, returns: [returnFile({ undeliverable: true, reasonCode: "UNDELIVERABLE", reasonLabel: "Non réclamé", inspection: null })] });
+      expect((await setup(undelivered).actions.preview(ask(), "sav")).summary.filter((l) => /rétractation UE/.test(l))).toEqual([]);
+    });
   });
   it("a partial return refunds only the article sent back", async () => {
     const lines = [line(), line({ id: "222", title: "adidas Samba OG", size: "40", unitPrice: 110, sku: "B75806-40" })];

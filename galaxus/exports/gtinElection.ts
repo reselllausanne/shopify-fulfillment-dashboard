@@ -152,8 +152,16 @@ type CsvRow = Record<string, string>;
 /**
  * GTIN core → ProviderKey really live in this export: offer row present AND stock row with
  * QuantityOnStock > 0. A winner without positive stock does not cover its product.
+ *
+ * `aliasCores`: a listing alias (galaxus/exports/listingAlias) can carry another barcode than the product it
+ * stands for (a remapped StockX variant keeps the key Galaxus first ingested, e.g. STX_4066748773039 for
+ * 195747997963). Such a winner also covers the cores listed for it (`loadListingAliasCores`).
  */
-export function liveWinnerKeyByGtin(stockRows: CsvRow[], offerRows: CsvRow[]): Map<string, string> {
+export function liveWinnerKeyByGtin(
+  stockRows: CsvRow[],
+  offerRows: CsvRow[],
+  aliasCores?: ReadonlyMap<string, readonly string[]>
+): Map<string, string> {
   const offerKeys = new Set(offerRows.map((r) => String(r.ProviderKey ?? "").trim()).filter(Boolean));
   const out = new Map<string, string>();
   for (const row of stockRows) {
@@ -161,8 +169,38 @@ export function liveWinnerKeyByGtin(stockRows: CsvRow[], offerRows: CsvRow[]): M
     if (!key || !offerKeys.has(key)) continue;
     const qty = Number.parseFloat(String(row.QuantityOnStock ?? "0"));
     if (!(qty > 0)) continue;
-    const core = gtinCoreOfProviderKey(key);
-    if (core && !out.has(core)) out.set(core, key);
+    for (const core of [gtinCoreOfProviderKey(key), ...(aliasCores?.get(key) ?? [])]) {
+      if (core && !out.has(core)) out.set(core, key);
+    }
+  }
+  return out;
+}
+
+/**
+ * Product GTIN cores behind exported keys whose own digits name another barcode (listing aliases): the
+ * Galaxus listing row of the key (ChannelListingState) → its supplier variant → that variant's mapped GTIN.
+ * Only keys with such a different core are returned.
+ */
+export async function loadListingAliasCores(keys: Iterable<string>): Promise<Map<string, string[]>> {
+  const list = Array.from(new Set(Array.from(keys).map((k) => String(k ?? "").trim()).filter(Boolean)));
+  const out = new Map<string, string[]>();
+  for (let i = 0; i < list.length; i += CLS_LOOKUP_CHUNK) {
+    const chunk = list.slice(i, i + CLS_LOOKUP_CHUNK);
+    const rows = await prisma.$queryRawUnsafe<Array<{ providerKey: string; gtin: string | null }>>(
+      `SELECT cls."providerKey", vm."gtin"
+         FROM "ChannelListingState" cls
+         JOIN "VariantMapping" vm ON vm."supplierVariantId" = cls."supplierVariantId"
+        WHERE cls."channel" = 'GALAXUS' AND cls."providerKey" = ANY($1::text[])`,
+      chunk
+    );
+    for (const row of rows) {
+      const key = String(row.providerKey ?? "").trim();
+      const core = gtinCore(row.gtin);
+      if (!key || !core || core === gtinCoreOfProviderKey(key)) continue;
+      const cores = out.get(key) ?? [];
+      if (!cores.includes(core)) cores.push(core);
+      out.set(key, cores);
+    }
   }
   return out;
 }
@@ -174,9 +212,10 @@ export function liveWinnerKeyByGtin(stockRows: CsvRow[], offerRows: CsvRow[]): M
 export function findGtinElectionLosers(
   keys: string[],
   stockRows: CsvRow[],
-  offerRows: CsvRow[]
+  offerRows: CsvRow[],
+  aliasCores?: ReadonlyMap<string, readonly string[]>
 ): Set<string> {
-  const winners = liveWinnerKeyByGtin(stockRows, offerRows);
+  const winners = liveWinnerKeyByGtin(stockRows, offerRows, aliasCores);
   const offerKeys = new Set(offerRows.map((r) => String(r.ProviderKey ?? "").trim()).filter(Boolean));
   const losers = new Set<string>();
   for (const raw of keys) {

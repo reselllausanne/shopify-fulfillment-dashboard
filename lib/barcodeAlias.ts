@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { expandGtinCandidates } from "@/lib/gtinCandidates";
+import { isSharedBoxCode } from "@/lib/sharedBoxCodes";
 import { createItemTx, findItemsByGtin, linkGtinsTx } from "@/lib/warehouse/items";
 import "@/lib/warehouseSizeCharts";
 
@@ -68,6 +69,7 @@ export async function linkBarcode(db: PrismaClient, input: BarcodeLink): Promise
   const orderGtin = String(input.orderGtin ?? "").replace(/\D/g, "");
   const name = String(input.name ?? "").trim().slice(0, 200);
   if (scanned.length < 8 || scanned.length > 14) throw new BarcodeLinkError("Le code scanné n'est pas un code-barres produit (8 à 14 chiffres).");
+  if (isSharedBoxCode(scanned)) throw new BarcodeLinkError("Ce code est le même sur des boîtes de modèles différents : il ne désigne pas une paire. Scanner l'autre code-barres.", 409);
   if (orderGtin.length < 8 || orderGtin.length > 14) throw new BarcodeLinkError("Cette commande n'a pas de code-barres : impossible de lier.");
   if (!name) throw new BarcodeLinkError("Nom de l'article manquant.");
   const sizeLabel = String(input.sizeLabel ?? "").trim().slice(0, 40) || null;

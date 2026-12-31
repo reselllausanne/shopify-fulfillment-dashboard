@@ -7,6 +7,7 @@ import {
   gtinSpellings,
   laneFitsExpress,
   laneOfDeliveryType,
+  loadSupplierRows,
   parseLineId,
   pickBest,
   sizeVerdict,
@@ -361,5 +362,59 @@ describe("findBestSource (reads)", () => {
     if (!n.ok) throw new Error(n.error);
     expect(none.supplierVariant.findMany).not.toHaveBeenCalled();
     expect(n.offers).toEqual([]);
+  });
+});
+
+describe("best source — the same pair under another barcode", () => {
+  const row = (id: string, supplierVariantId: string, gtin: string, price: number) => ({ id, supplierVariantId, providerKey: null, gtin, price, stock: 3, sizeRaw: "L", sizeNormalized: "L", supplierBrand: "Nike", supplierProductName: "Nike Everyday Plus Cushioned Crew Socks", manualLock: false, manualStock: null, manualNote: null, deliveryType: null, standardBuyPrice: null, expressBuyPrice: null, lastSyncAt: new Date(), updatedAt: new Date() });
+  function db(kick: boolean) {
+    const byGtin: Record<string, unknown[]> = {
+      "888408260963": [row("stx-own", "stx:own", "888408260963", 69)],
+      "888408260970": [row("stx-other", "stx:other", "888408260970", 69), row("ner-other", "ner:SX6888-100-L", "888408260970", 48)],
+    };
+    return {
+      variantMapping: { findMany: vi.fn().mockResolvedValue([]) },
+      supplierVariant: { findMany: vi.fn(async ({ where }: { where: { gtin?: { in: string[] } } }) => [...new Set((where.gtin?.in ?? []).map((g) => g.replace(/^0+/, "")))].flatMap((g) => byGtin[g] ?? [])) },
+      ...(kick
+        ? {
+            kickDBVariant: {
+              findMany: vi
+                .fn()
+                .mockResolvedValueOnce([{ productId: "p", sizeEu: "42-46", sizeUs: "L" }])
+                .mockResolvedValueOnce([{ gtin: "888408260963", ean: null }, { gtin: "888408260970", ean: "0888408260970" }]),
+            },
+          }
+        : {}),
+    } as unknown as BestSourceDb;
+  }
+
+  it("adds the other suppliers of the same model and size, marked, without a second StockX ask", async () => {
+    const rows = await loadSupplierRows(db(true), "888408260963");
+    expect(rows.map((r) => [r.id, Boolean(r.otherBarcode)])).toEqual([["stx-own", false], ["ner-other", true]]);
+    const r = buildBestSource({ rows, gtin: "888408260963", sizeLabel: "L", line: null, sale: null, live: null });
+    expect(r.offers.find((o) => o.supplierKey === "ner")).toMatchObject({ otherBarcode: true });
+    expect(r.notes.join(" ")).toContain("autre code-barres");
+  });
+
+  it("stays on the line's own barcode where KickDB is not given", async () => {
+    expect((await loadSupplierRows(db(false), "888408260963")).map((r) => r.id)).toEqual(["stx-own"]);
+  });
+});
+
+describe("a StockX size on sale at a GOAT price", () => {
+  it("shows StockX at its own price and GOAT apart, with its page", async () => {
+    const stx = row({ supplierVariantId: "stx_v1", price: 193, standardBuyPrice: 193, deliveryType: "standard" });
+    const db = {
+      variantMapping: { findMany: vi.fn().mockResolvedValue([]) },
+      supplierVariant: { findMany: vi.fn().mockResolvedValue([stx]) },
+      $queryRawUnsafe: vi.fn().mockResolvedValue([{ variantId: "v1", goatId: 7, slug: "dunk-low-dd1391-100", name: "Nike Dunk Low 'Panda'", use: { size: "9", usd: 150, chf: 193, stx: 251, price: 251, stock: 4 } }]),
+    } as unknown as BestSourceDb;
+    const rows = await loadSupplierRows(db, "194513902217");
+    const r = buildBestSource({ rows, gtin: "194513902217", sizeLabel: "42.5", line: null, sale: null, live: null, now: NOW });
+    expect(r.offers.map((o) => [o.supplier, o.lane, o.costChf, o.url])).toEqual([
+      ["GOAT", null, 193, "https://www.goat.com/sneakers/dunk-low-dd1391-100"],
+      ["StockX", "standard", 251, null],
+    ]);
+    expect(r.stockx?.chf).toBe(251);
   });
 });

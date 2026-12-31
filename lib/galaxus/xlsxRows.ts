@@ -52,28 +52,51 @@ const texts = (xml: string) => [...xml.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/
 /** Column letters → index (A → 0, AA → 26). */
 const colIndex = (ref: string) => [...ref.replace(/\d+/g, "")].reduce((a, ch) => a * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
 
-export function xlsxRows(file: Buffer): string[][] {
+/**
+ * The XML as text, piece by piece, each piece ending after a closing tag: a sheet can be larger than the longest
+ * string Node accepts (512 MB; the Galaxus error report has been since 2026-12-26).
+ */
+export function* xmlPieces(xml: Buffer, closing: string, pieceBytes = 32 * 1024 * 1024): Generator<string> {
+  let from = 0;
+  while (from < xml.length) {
+    let to = Math.min(from + pieceBytes, xml.length);
+    if (to < xml.length) {
+      const last = xml.lastIndexOf(closing, to - closing.length);
+      const cut = last >= from ? last : xml.indexOf(closing, from);
+      to = cut < 0 ? xml.length : cut + closing.length;
+    }
+    yield xml.toString("utf8", from, to);
+    from = to;
+  }
+}
+
+/** Rows one at a time, for the large reports. */
+export function* xlsxRowIter(file: Buffer): Generator<string[]> {
   const zip = entries(file);
-  const sharedXml = zip.get("xl/sharedStrings.xml")?.toString("utf8") ?? "";
-  const shared = [...sharedXml.matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => texts(m[1]));
+  const shared: string[] = [];
+  const sharedXml = zip.get("xl/sharedStrings.xml");
+  if (sharedXml) for (const xml of xmlPieces(sharedXml, "</si>")) for (const m of xml.matchAll(/<si>([\s\S]*?)<\/si>/g)) shared.push(texts(m[1]));
   const sheetName = [...zip.keys()].filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort()[0];
   if (!sheetName) throw new Error("Fichier Excel sans feuille.");
-  const sheet = zip.get(sheetName)!.toString("utf8");
-  const rows: string[][] = [];
-  for (const r of sheet.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
-    const row: string[] = [];
-    for (const c of r[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-      const attrs = c[1];
-      const inner = c[2] ?? "";
-      const ref = /\br="([A-Z]+\d+)"/.exec(attrs)?.[1];
-      const type = /\bt="([^"]+)"/.exec(attrs)?.[1];
-      const v = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1];
-      const value = type === "s" ? (shared[Number(v)] ?? "") : type === "inlineStr" ? texts(inner) : v != null ? decode(v) : "";
-      const at = ref ? colIndex(ref) : row.length;
-      while (row.length < at) row.push("");
-      row[at] = value;
+  for (const xml of xmlPieces(zip.get(sheetName)!, "</row>")) {
+    for (const r of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
+      const row: string[] = [];
+      for (const c of r[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+        const attrs = c[1];
+        const inner = c[2] ?? "";
+        const ref = /\br="([A-Z]+\d+)"/.exec(attrs)?.[1];
+        const type = /\bt="([^"]+)"/.exec(attrs)?.[1];
+        const v = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1];
+        const value = type === "s" ? (shared[Number(v)] ?? "") : type === "inlineStr" ? texts(inner) : v != null ? decode(v) : "";
+        const at = ref ? colIndex(ref) : row.length;
+        while (row.length < at) row.push("");
+        row[at] = value;
+      }
+      if (row.some((x) => x.trim() !== "")) yield row;
     }
-    if (row.some((x) => x.trim() !== "")) rows.push(row);
   }
-  return rows;
+}
+
+export function xlsxRows(file: Buffer): string[][] {
+  return [...xlsxRowIter(file)];
 }

@@ -3,6 +3,20 @@
  * Paths sourced from Producttypes.xlsx (Partner Portal export).
  */
 export type GalaxusProductKind =
+  | "ballerinas"
+  | "espadrilles"
+  | "pumps"
+  | "insoles"
+  | "laces"
+  | "shoe_care"
+  | "arm_warmers"
+  | "umbrella"
+  | "cufflinks"
+  | "pendant"
+  | "suitcase"
+  | "pack_sack"
+  | "watch_strap"
+  | "wristband"
   | "sneakers"
   | "slippers"
   | "boots"
@@ -69,6 +83,12 @@ export type GalaxusProductKind =
   | "running_shoes"
   | "trail_shoes"
   | "climbing_shoes"
+  | "bike_shoes"
+  | "golf_shoes"
+  | "tennis_shoes"
+  | "indoor_shoes"
+  | "water_shoes"
+  | "rain_boots"
   | "outdoor_jacket"
   | "rain_jacket"
   | "winter_jacket"
@@ -237,6 +257,24 @@ export type GalaxusProductKind =
   | "gloves"
   | "scarf"
   | "dress"
+  | "skirt"
+  | "blouse"
+  | "jeans"
+  | "coat"
+  | "suit"
+  | "jumpsuit"
+  | "bodysuit"
+  | "bikini"
+  | "bra"
+  | "pajama"
+  | "hosiery"
+  | "tie"
+  | "handbag"
+  | "necklace"
+  | "earrings"
+  | "bracelet"
+  | "ring"
+  | "pin"
   | "drinking_glass"
   | "mug"
   | "plate"
@@ -272,7 +310,7 @@ export const GALAXUS_CATEGORY_PATHS: Record<GalaxusProductKind, string> = {
   pool_robot: "Do it + Garden > Pool + Spa > Pool > Poolroboter",
   camera: "IT + Multimedia > Foto + Video > Kameras",
   tumbler: "Sport + Toys > Wasserflaschen + Thermosflaschen",
-  watch: "Mode > Alles in Mode > Uhren",
+  watch: "Mode > Alles in Mode > Uhren + Schmuck > Armbanduhr",
   lego: "Sport + Toys > LEGO",
   // Soft toys blocked by assortmentPolicy (reason plush); path only for logs / edge cases.
   plush: "Spielzeug > Kuscheltiere",
@@ -321,15 +359,21 @@ export const GALAXUS_CATEGORY_PATHS: Record<GalaxusProductKind, string> = {
   running_shoes: "Sport > Running > Laufschuhe",
   trail_shoes: "Sport > Running > Laufschuhe",
   climbing_shoes: "Sport > Outdoor > Outdoorschuhe > Kletterschuhe",
+  // Producttypes.xlsx: 788, 2480, 1444, 1396, 1431, 1448.
+  bike_shoes: "Sport > Bike > Veloschuhe + Zubehör > Veloschuhe",
+  golf_shoes: "Sport > Ballsport > Golfen > Golfschuhe",
+  tennis_shoes: "Sport > Racketsport > Tennis > Tennisschuhe",
+  indoor_shoes: "Sport > Ballsport > Basketball > Hallenschuhe",
+  water_shoes: "Sport > Wassersport > Schwimmen > Badeschuhe",
+  rain_boots: "Mode > Alles in Mode > Schuhe > Gummistiefel",
   outdoor_jacket: "Sport > Outdoor > Outdoorbekleidung > Outdoorjacken",
   rain_jacket: "Mode > Alles in Mode > Bekleidung > Jacken > Regenjacken",
   winter_jacket: "Mode > Alles in Mode > Bekleidung > Jacken > Winterjacken",
   running_jacket: "Sport > Running > Runningbekleidung > Laufjacke",
   bike_jacket: "Sport > Bike > Velobekleidung > Velojacke",
   bike_jersey: "Sport > Bike > Velobekleidung > Velotrikot",
-  // Not in Producttypes.xlsx export — Galaxus AI remaps from the leaf name.
-  swim_trunks: "Mode > Alles in Mode > Bademode > Badehose",
-  swimsuit: "Mode > Alles in Mode > Bademode > Badeanzug",
+  swim_trunks: "Mode > Alles in Mode > Bademode > Badehosen",
+  swimsuit: "Mode > Alles in Mode > Bademode > Badeanzüge",
   outdoor_pants: "Sport > Outdoor > Outdoorbekleidung > Outdoorhose",
   bike_pants: "Sport > Bike > Velobekleidung > Velohosen",
   outdoor_shirt: "Sport > Outdoor > Outdoorbekleidung > Sportshirt",
@@ -499,12 +543,46 @@ export const GALAXUS_CATEGORY_PATHS: Record<GalaxusProductKind, string> = {
   // Producttypes.xlsx (Partner Help Center): Sports > Ball sports > Football > Football boots
   football_boots: "Sport > Ballsport > Fussball > Fussballschuhe",
   // Producttypes.xlsx: Toys > Dolls + Soft toys > Collectable figures
-  collectible_figure: "Spielzeug > Puppen + Kuscheltiere > Sammelfiguren",
+  collectible_figure: "Spielzeug > Figuren + Puppen > Sammelfigur",
   // Galaxus product type « Fidget Toys » (NeeDoh, squishies): warehouse stock only.
   fidget_toy: "Spielzeug > Fidget Toys",
   gloves: "Mode > Alles in Mode > Accessoires > Handschuhe",
-  scarf: "Mode > Alles in Mode > Accessoires > Schals + Tücher",
+  scarf: "Mode > Alles in Mode > Accessoires > Schal",
   dress: "Mode > Alles in Mode > Bekleidung > Kleider",
+  // Producttypes.xlsx, German export of 2026-03 (type ids unchanged in the English one of 2026-12-15).
+  skirt: "Mode > Alles in Mode > Bekleidung > Röcke",
+  blouse: "Mode > Alles in Mode > Bekleidung > Blusen",
+  jeans: "Mode > Alles in Mode > Bekleidung > Jeans",
+  coat: "Mode > Alles in Mode > Bekleidung > Mäntel",
+  suit: "Mode > Alles in Mode > Bekleidung > Anzüge",
+  jumpsuit: "Mode > Alles in Mode > Bekleidung > Jumpsuits",
+  bodysuit: "Mode > Alles in Mode > Wäsche > Bodys",
+  bikini: "Mode > Alles in Mode > Bademode > Bikinis",
+  bra: "Mode > Damen > Wäsche > BHs",
+  pajama: "Mode > Alles in Mode > Wäsche > Pyjamas",
+  hosiery: "Mode > Alles in Mode > Wäsche > Strümpfe",
+  tie: "Mode > Herren > Accessoires > Krawatte + Fliege",
+  handbag: "Mode > Taschen + Gepäck > Handtasche",
+  necklace: "Mode > Alles in Mode > Uhren + Schmuck > Schmuck > Halsschmuck",
+  earrings: "Mode > Alles in Mode > Uhren + Schmuck > Schmuck > Ohrringe",
+  bracelet: "Mode > Alles in Mode > Uhren + Schmuck > Schmuck > Armschmuck",
+  ring: "Mode > Alles in Mode > Uhren + Schmuck > Schmuck > Ring",
+  pin: "Mode > Damen > Uhren + Schmuck > Schmuck > Anstecknadel",
+  // Names and ids from Producttypes.xlsx: 3287, 3086, 2031, 3143, 1875, 1548, 989, 1024, 3061, 3277, 1315, 3214, 395, 3945.
+  ballerinas: "Mode > Alles in Mode > Schuhe > Ballerinas",
+  espadrilles: "Mode > Alles in Mode > Schuhe > Espadrilles",
+  pumps: "Mode > Damen > Schuhe > Pumps",
+  insoles: "Mode > Alles in Mode > Schuhe > Zubehör Schuhe > Sohlen",
+  laces: "Mode > Alles in Mode > Schuhe > Zubehör Schuhe > Schnürsenkel",
+  shoe_care: "Mode > Alles in Mode > Schuhe > Zubehör Schuhe > Schuhpflege",
+  arm_warmers: "Sport > Bike > Velobekleidung > Armlinge + Beinlinge",
+  umbrella: "Mode > Damen > Accessoires > Regenschirm",
+  cufflinks: "Mode > Herren > Uhren + Schmuck > Schmuck > Manschettenknöpfe",
+  pendant: "Mode > Alles in Mode > Uhren + Schmuck > Schmuck > Kettenanhänger",
+  suitcase: "Mode > Taschen + Gepäck > Koffer",
+  pack_sack: "Mode > Taschen + Gepäck > Packsack",
+  watch_strap: "Mode > Damen > Uhren + Schmuck > Uhrenzubehör > Armbanduhr Zubehör",
+  wristband: "Sport > Fitness > Fitnessbekleidung > Schweissband",
   drinking_glass: "Wohnen > Küche + Essen > Geschirr > Gläser",
   mug: "Wohnen > Küche + Essen > Geschirr > Tassen + Becher",
   plate: "Wohnen > Küche + Essen > Geschirr > Teller",

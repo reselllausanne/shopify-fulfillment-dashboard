@@ -11,11 +11,13 @@ sudo cp deploy/systemd/resell-tracking-shadow-report.{service,timer} /etc/system
 sudo cp deploy/systemd/resell-tracking-secondary-upload.{service,timer} /etc/systemd/system/
 sudo cp deploy/systemd/resell-tracking-weekly-check.{service,timer} /etc/systemd/system/
 sudo cp deploy/systemd/resell-funnel-events-purge.{service,timer} /etc/systemd/system/
+sudo cp deploy/systemd/resell-tracking-refund-adjustments.{service,timer} /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now resell-tracking-shadow-report.timer
 sudo systemctl enable --now resell-tracking-secondary-upload.timer
 sudo systemctl enable --now resell-tracking-weekly-check.timer
 sudo systemctl enable --now resell-funnel-events-purge.timer
+sudo systemctl enable --now resell-tracking-refund-adjustments.timer
 ```
 
 Env VPS (déjà pour G4) :
@@ -78,3 +80,27 @@ GROUP BY 1,2;
 ## Manuel restant
 
 - Politique de confidentialité (first-party funnel) — boutique / legal
+
+## Remboursements → Google Ads (depuis le 2026-12-26)
+
+Chaque jour à 08:45 UTC, `scripts/tracking-upload-refund-adjustments.ts --days=4 --live` signale à Google
+les commandes annulées ou remboursées, sur l'action d'achat de production (`6622228228`) : annulation ou
+remboursement total = vente retirée, remboursement partiel = valeur corrigée. Jamais de création de vente,
+jamais de hausse de valeur. Approuvé par Théo le 2026-12-26.
+
+- Identifiant = id Shopify numérique de la commande (vérifié : c'est celui que la balise du site envoie).
+- Montant gardé = argent encaissé moins remboursements, avoir compris. Jamais le total Shopify d'une commande
+  modifiée après la vente (échange) : il contient des articles jamais payés sur cette commande.
+- Google ne corrige qu'une vente âgée de 24 h à 54 jours. Renvoyer la même correction est accepté mais compté une
+  seule fois (vérifié dans les rapports le 2026-12-28). Les corrections y apparaissent en moins de deux jours.
+- Remplacer une valeur fausse déjà envoyée : `--supersede=<id>,<id> --live` (datée de maintenant ; avec la date
+  d'origine, Google l'ignore).
+- Contrôle dans Google Ads : `segments.conversion_adjustment = TRUE` avec `metrics.conversions_value_by_conversion_date`.
+- `not_from_ads` dans le résumé = Google n'a pas cette vente (pas venue d'une pub, ou cookies refusés) : normal.
+- Une réponse inconnue de Google fait échouer le job (`errors` dans le résumé).
+- Arrêt d'urgence : `TRACKING_GOOGLE_ADS_REFUND_ADJUSTMENTS_DISABLED=1` dans le `.env` du VPS.
+- Rattrapage : `--days=54 --live` ; répétition sans effet : `--days=54 --validate-only`.
+
+`tracking-upload-secondary` (action « TEST purchase (shadow) ») : Google refuse cette voie depuis le
+2026-06-15 (`CUSTOMER_NOT_ALLOWLISTED_FOR_THIS_FEATURE`, il faut l'API Data Manager). Le script compte
+maintenant ces refus (`refused`) et sort en erreur au lieu d'écrire « sent ».

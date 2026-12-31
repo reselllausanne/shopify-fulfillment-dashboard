@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { getPutawayBacklog, type PutawayBacklog } from "./boxRules";
 import { itemFamilyOnSite } from "./familyFilter";
-import { BOXES_FAMILY, familyLabel } from "./productFamily";
+import { BOXES_FAMILY, familyLabel, levelFamiliesFor } from "./productFamily";
 import { reservationTtlMinutes } from "./config";
+import { hasRoomSql, knownHoleSql } from "./levelRoom";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
-import { openExceptionTx } from "./exceptions";
+import { openExceptionTx, resolveNotFoundTx } from "./exceptions";
 import { assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import { isStorageKind, type ActorContext, type LocationKind, type UnitSummary } from "./types";
 import {
@@ -65,25 +66,37 @@ async function reserveSlotTx(
   tx: WarehouseTx,
   input: { siteId: string; itemId: string; excludeLocationIds: string[]; asBox?: boolean }
 ): Promise<Slot | null> {
+  // A box is put away as one, on a level reserved for boxes; a pair never goes on one (W-54).
+  const family = input.asBox ? BOXES_FAMILY : await itemFamilyOnSite(tx, input.siteId, input.itemId);
+  for (const levels of levelFamiliesFor(family)) {
+    const slot = await reserveOnFamilyTx(tx, { ...input, family: levels });
+    if (slot) return slot;
+  }
+  return null;
+}
+
+/** The same choice among the levels of one family. */
+async function reserveOnFamilyTx(tx: WarehouseTx, input: { siteId: string; itemId: string; excludeLocationIds: string[]; family: string }): Promise<Slot | null> {
   const exclude = input.excludeLocationIds.length
     ? Prisma.sql`AND l."id" NOT IN (${Prisma.join(input.excludeLocationIds)})`
     : Prisma.empty;
-  // A box is put away as one, on a level reserved for boxes; a pair never goes on one (W-54).
-  const family = input.asBox ? BOXES_FAMILY : await itemFamilyOnSite(tx, input.siteId, input.itemId);
+  // Room = the size a person gave, else (shoe levels) the size of the biggest level of the row; a level nobody sized at
+  // all stays open until someone says it is full: see levelRoom.ts.
   const free = Prisma.sql`
-    l."productFamily" = ${family} AND l."siteId" = ${input.siteId} AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."kind" = 'LEVEL'
-    AND l."capacity" IS NOT NULL AND l."occupiedCount" + l."reservedCount" < l."capacity" AND l."manuallyFull" = false ${exclude}`;
+    l."productFamily" = ${input.family} AND l."siteId" = ${input.siteId} AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."kind" = 'LEVEL'
+    AND ${hasRoomSql("l")} AND l."manuallyFull" = false ${exclude}`;
   const reserve = async (candidate: Prisma.Sql, skipLocked: boolean) =>
     tx.$queryRaw<Slot[]>(Prisma.sql`
-      UPDATE "WarehouseLocation" SET "reservedCount" = "reservedCount" + 1, "updatedAt" = now()
-      WHERE "id" = (${candidate} FOR UPDATE OF l ${skipLocked ? Prisma.sql`SKIP LOCKED` : Prisma.empty})
-        AND "status" = 'ACTIVE' AND "manuallyFull" = false AND "occupiedCount" + "reservedCount" < "capacity"
-      RETURNING "id", "code", "shortCode"`);
+      UPDATE "WarehouseLocation" w SET "reservedCount" = w."reservedCount" + 1, "updatedAt" = now()
+      WHERE w."id" = (${candidate} FOR UPDATE OF l ${skipLocked ? Prisma.sql`SKIP LOCKED` : Prisma.empty})
+        AND w."status" = 'ACTIVE' AND w."manuallyFull" = false AND ${hasRoomSql("w")}
+      RETURNING w."id", w."code", w."shortCode"`);
 
-  // Rack by rack, the first rack (A) first: every rack restarts its walk numbers at 10101, so the walk sequence alone
+  // A place a pair left (sold, moved) comes first: it is known for sure, the room of a level is only estimated.
+  // Then rack by rack, the first rack (A) first: every rack restarts its walk numbers at 10101, so the walk sequence alone
   // would send a pair to the first level of the last rack (C-01-01-1) while a hole waits on rack B.
-  // A place freed by a pair that left (level still holding pairs) comes before an empty level.
-  const order = Prisma.sql`(l."occupiedCount" = 0), l."sector" NULLS LAST, l."walkSequence", l."code"`;
+  // A level already holding pairs comes before an empty level.
+  const order = Prisma.sql`(NOT ${knownHoleSql("l")}), (l."occupiedCount" = 0), l."sector" NULLS LAST, l."walkSequence", l."code"`;
   // Where its twins already are, or are going (a pair still waiting on the table holds its reserved place):
   // four identical bags received together end up on one level, not three.
   const twinsOf = (items: Prisma.Sql) => Prisma.sql`
@@ -356,7 +369,7 @@ async function assertFamilyFits(tx: WarehouseTx, loc: LocRow, itemId: string, as
     });
   }
   const family = await itemFamilyOnSite(tx, loc.siteId, itemId);
-  if (family === loc.productFamily) return;
+  if ((levelFamiliesFor(family) as string[]).includes(loc.productFamily)) return;
   throw conflict("FAMILY_MISMATCH", `${loc.shortCode} est réservé à « ${familyLabel(loc.productFamily)} » : cet article va dans « ${familyLabel(family)} ».`, {
     locationFamily: loc.productFamily,
     itemFamily: family,
@@ -598,6 +611,8 @@ export async function relocateUnit(
       ctx,
       input.opKey
     );
+    // Found again: its « introuvable » alert closes, or the list keeps sending someone after a pair that is on its shelf.
+    if (found) await resolveNotFoundTx(tx, unit.id, "Retrouvée", reason || null);
     if (temporary && !quarantine && unit.qcState !== "QUARANTINE") {
       taskId = await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: loc.siteId, batchId: unit.originBatchId, fromLocationId: loc.id, fromKind: loc.kind }, ctx);
     }
@@ -659,15 +674,15 @@ async function lockFullLevelTx(tx: WarehouseTx, locationId: string): Promise<Ful
 /**
  * W-49 — mark a level full by hand (nothing more fits on the shelf). It is never proposed again,
  * the places reserved on it are given back (their tasks go back to PENDING and are re-proposed).
- * Pairs already there stay and become its capacity. The mark clears itself when a pair leaves the
- * level (moveOccupancyTx), which then has exactly one free place, or by hand (`setLevelFullTx(…, false)`,
- * one free place). Different from BLOCKED (shelf unusable).
+ * Pairs already there stay and become its capacity, now confirmed by a person. The mark clears itself
+ * when a pair leaves the level (moveOccupancyTx), which then has exactly one free place.
+ * « Libérer » by hand says there is room again: the size is no longer confirmed, a shoe level takes the
+ * size of the biggest level of its row (levelRoom.ts), any other at least one place. Different from BLOCKED.
  */
 async function setLevelFullTx(tx: WarehouseTx, loc: FullLevelRow, full: boolean, reason: string | null): Promise<number> {
   if (!full) {
-    // "Libérer": there is room for one more pair than it holds now.
     await tx.$executeRaw(Prisma.sql`
-      UPDATE "WarehouseLocation" SET "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL,
+      UPDATE "WarehouseLocation" SET "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL, "capacityConfirmed" = false,
         "capacity" = CASE WHEN "capacity" IS NULL THEN NULL ELSE GREATEST("capacity", "occupiedCount" + "reservedCount" + 1) END, "updatedAt" = now()
       WHERE "id" = ${loc.id}`);
     return 0;
@@ -680,20 +695,41 @@ async function setLevelFullTx(tx: WarehouseTx, loc: FullLevelRow, full: boolean,
   await tx.$executeRaw(Prisma.sql`
     UPDATE "WarehouseLocation"
     SET "manuallyFull" = true, "fullSetAt" = CASE WHEN "manuallyFull" THEN "fullSetAt" ELSE now() END,
-        "fullReason" = ${reason}, "reservedCount" = 0,
-        -- What it holds now is its real size: the next pair that leaves opens exactly one place.
-        "capacity" = CASE WHEN "capacity" IS NULL THEN NULL ELSE "occupiedCount" END, "updatedAt" = now()
+        "fullReason" = ${reason}, "reservedCount" = 0, "capacityConfirmed" = true,
+        -- What it holds now is its real size, said by a person: the next pair that leaves opens exactly one place.
+        "capacity" = "occupiedCount", "updatedAt" = now()
     WHERE "id" = ${loc.id}`);
   return released.length;
 }
 
 /**
- * Stock-take "Terminer ce niveau": the shelf has no room left. Same mark as "Plein"
- * (never proposed, clears itself when a pair leaves). A later count on this level still records reality.
+ * « Il reste N places ici », said by the person standing at the shelf (2026-12-30).
+ *
+ * The app never sees a shelf: it knows what was counted on a level, and a count is not a size. This is the one gesture
+ * that gives the real size: what the level holds now plus the places the person sees. 0 is « Plein ». From then on the
+ * level is exact (each pair out opens one place, each pair in fills one) and is never estimated again.
  */
-export async function markCountedLevelFullTx(tx: WarehouseTx, locationId: string): Promise<void> {
-  const loc = await lockFullLevelTx(tx, locationId);
-  await setLevelFullTx(tx, loc, true, "Comptage terminé");
+export async function setLevelRoom(
+  db: WarehouseDb,
+  input: { opKey: string; locationId: string; free: number },
+  ctx: ActorContext
+): Promise<OperationResult<{ locationCode: string; occupiedCount: number; capacity: number; free: number; releasedReservations: number }>> {
+  const free = Number(input.free);
+  if (!Number.isInteger(free) || free < 0 || free > 500) throw invalid("Places libres : un nombre entier, 0 pour « plein ».");
+  return runOperation(db, { opKey: input.opKey, kind: "LEVEL_SET_ROOM", request: { ...input, free }, ctx }, async (tx) => {
+    const loc = await lockFullLevelTx(tx, input.locationId);
+    if (free === 0) {
+      const released = await setLevelFullTx(tx, loc, true, "Plus de place (dit au rayon)");
+      return { locationCode: loc.shortCode, occupiedCount: loc.occupiedCount, capacity: loc.occupiedCount, free: 0, releasedReservations: released };
+    }
+    // Pairs already promised this level keep their place: the places seen free are those nobody holds yet.
+    const capacity = loc.occupiedCount + loc.reservedCount + free;
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseLocation"
+      SET "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL, "capacity" = ${capacity}, "capacityConfirmed" = true, "updatedAt" = now()
+      WHERE "id" = ${loc.id}`);
+    return { locationCode: loc.shortCode, occupiedCount: loc.occupiedCount, capacity, free, releasedReservations: 0 };
+  });
 }
 
 /** "Marquer plein" / "Libérer" from the locations list (one or several levels) or the level detail. */

@@ -28,6 +28,8 @@ export type PublicCustomerExchangeLine = {
   replacementSku?: string | null;
   replacementTitle?: string | null;
   unitPriceDelta?: number | null;
+  /** Where it is best bought and for how much, read when the SAV recorded the exchange. */
+  purchase?: import("@/shopify/returns/exchangeOffer").PurchaseCost;
 };
 
 function sizeFitMetafieldGraphqlFragment(): string {
@@ -416,6 +418,7 @@ export async function snapshotReplacementVariant(variantId: string) {
       data.productVariant.title ??
       data.productVariant.product?.title ??
       null,
+    productTitle: data.productVariant.product?.title ?? null,
     unitPrice: Number.isFinite(priceRaw) ? priceRaw : null,
   };
 }

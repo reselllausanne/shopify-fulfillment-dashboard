@@ -162,12 +162,14 @@ export function resolvePricingOverrides(overrides?: PricingOverrides | null) {
 /**
  * Sell ex VAT = DB price as-is (no second uplift).
  * - ner: partner buy = sell
- * - rei / wrk / fan / haw / exl / bae / ven / tus / alt: scrapers already store landed×margin shelf
+ * - rei / wrk / fan / haw / exl / bae / ven / tus / alt / cpy / tly: scrapers already store landed×margin shelf
  * - whs: our warehouse (lib/warehouseCatalog) stores the price the pair sells at
+ * - the: « Fournisseur test » (lib/supplierLots), the price typed on the page is the price sent
  */
 const GALAXUS_ZERO_MARGIN_SUPPLIER_KEYS = new Set([
   "whs",
   "ner",
+  "the",
   "rei",
   "wrk",
   "fan",
@@ -177,6 +179,8 @@ const GALAXUS_ZERO_MARGIN_SUPPLIER_KEYS = new Set([
   "ven",
   "tus",
   "alt",
+  "cpy",
+  "tly",
 ]);
 const GALAXUS_GLD_SUPPLIER_KEYS = new Set(["golden", "gld"]);
 

@@ -68,6 +68,10 @@ describe("return receipt mappers", () => {
   });
 });
 
+/** The order as Mirakl has it now: the refund step always reads it before moving money. */
+const liveOrder = (lineId: string, total: number, refunds: any[] = [], quantity = 1) =>
+  vi.fn().mockResolvedValue({ orders: [{ order_lines: [{ order_line_id: lineId, total_price: total, quantity, refunds }] }] });
+
 const prismaMock = vi.hoisted(() => {
   const marketplaceReturn = {
     findUnique: vi.fn(),
@@ -146,6 +150,31 @@ describe("sync upsert / label lookup helpers", () => {
       platform_externalReturnId: { platform: "decathlon", externalReturnId: "ret-1" },
     });
     expect(prismaMock.marketplaceReturnSyncCursor.upsert).toHaveBeenCalled();
+  });
+
+  it("leaves what the desk did on a return alone: state, control, pairs taken in", async () => {
+    const { syncMarketplaceReturns } = await import("../sync");
+    const opsInspection = { condition: "worn", restocked: false };
+    prismaMock.marketplaceReturnSyncCursor.findUnique.mockResolvedValue(null);
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+    prismaMock.marketplaceReturnSyncCursor.upsert.mockResolvedValue({});
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([]);
+    const client = {
+      listReturns: vi.fn().mockResolvedValue({ data: [] }),
+      listReturnsRt11: vi.fn().mockResolvedValue({ data: [{ id: "ret-1", order_id: "ord-1", state: "IN_PROGRESS", tracking: { tracking_number: "LBL-1" }, return_lines: [{ order_line_id: "line-1", quantity: 1 }] }] }),
+      getOrder: liveOrder("line-1", 100),
+      downloadDocuments: vi.fn(),
+    };
+    for (const localStatus of ["inspecting", "inspected", "refunding", "processing", "completed", "rejected", "canceled"]) {
+      prismaMock.marketplaceReturn.findUnique.mockResolvedValue({ localStatus, returnLabelNumber: "LBL-1", rawJson: { opsInspection, warehousePairs: [1] } });
+      await syncMarketplaceReturns({ client: client as any });
+      const { update } = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)![0];
+      expect(update.localStatus, localStatus).toBeUndefined();
+      expect(update.rawJson).toMatchObject({ id: "ret-1", opsInspection, warehousePairs: [1] });
+    }
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValue({ localStatus: "pending_receipt", returnLabelNumber: null, rawJson: null });
+    await syncMarketplaceReturns({ client: client as any });
+    expect(prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)![0].update.localStatus).toBe("pending_receipt");
   });
 
   it("reconciles locally pending returns that are CLOSED on Mirakl during sync", async () => {
@@ -266,6 +295,7 @@ describe("confirm / reject / retry safeguards", () => {
     prismaMock.marketplaceReturn.update.mockResolvedValue({});
 
     const client = {
+      getOrder: liveOrder("line-2", 50),
       receiveReturnV2: vi.fn().mockResolvedValue({ action_id: "act-receive" }),
       refundOrderLines: vi.fn().mockRejectedValue(new Error("refund boom")),
       closeReturnV2: vi.fn(),
@@ -307,6 +337,7 @@ describe("confirm / reject / retry safeguards", () => {
     prismaMock.marketplaceReturn.update.mockResolvedValue({});
 
     const client = {
+      getOrder: liveOrder("line-2b", 50),
       receiveReturnV2: vi.fn(),
       refundOrderLines: vi.fn().mockResolvedValue({
         refunds: [{ refund_id: "rf-2b", order_line_id: "line-2b" }],
@@ -352,6 +383,7 @@ describe("confirm / reject / retry safeguards", () => {
     prismaMock.marketplaceReturn.update.mockImplementation(async ({ data }: any) => ({ ...baseRow, ...data }));
 
     const client = {
+      getOrder: liveOrder("line-3", 80),
       receiveReturnV2: vi.fn().mockResolvedValue({ action_id: "act-r" }),
       refundOrderLines: vi.fn().mockResolvedValue({
         refunds: [{ refund_id: "rf-1", order_line_id: "line-3" }],
@@ -415,6 +447,7 @@ describe("confirm / reject / retry safeguards", () => {
     prismaMock.marketplaceReturn.update.mockImplementation(async ({ data }: any) => ({ ...row, ...data }));
 
     const client = {
+      getOrder: liveOrder("line-3b", 80),
       receiveReturnV2: vi.fn(),
       refundOrderLines: vi
         .fn()

@@ -25,7 +25,7 @@ function LinkNotice({ result, onClose }: { result: Link; onClose: () => void }) 
     <Notice tone="amber">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          E-mail non envoyé (aucun serveur d'e-mail configuré). Transmettez ce lien à {result.email} (72 heures, usage unique) :
+          L'e-mail n'est pas parti. Transmettez ce lien à {result.email} (72 heures, usage unique) :
           <div className="mt-1 break-all font-mono text-xs">{result.link ?? "Adresse publique du portail non configurée (PARTNER_PORTAL_BASE_URL)."}</div>
         </div>
         <div className="flex gap-2">

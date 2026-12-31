@@ -7,6 +7,7 @@ import { prisma } from "@/app/lib/prisma";
 import {
   BUYER_DIR,
   HALT_FILE,
+  OFF_FILE,
   ON_FILE,
   STATUS_FILE,
   appendEvent,
@@ -15,6 +16,7 @@ import {
   loadReduced,
   readHalt,
   readJson,
+  readPause,
   renderReport,
 } from "@/lib/stockxBuyer/ledger";
 import { clearCardAlert, readCardAlert } from "@/lib/stockxBuyer/cardAlert";
@@ -24,7 +26,7 @@ import { readLearnings, renderLearnings, summarizeLearnings } from "@/lib/stockx
 import { RECHECK_MS, stateBlocks, type JobState } from "@/lib/stockxBuyer/policy";
 import { buildCancelRebuyJobs, buildShopifyJobs, normName } from "@/lib/stockxBuyer/shopifyQueue";
 import { configFromEnv } from "@/lib/stockxBuyer/supervisor";
-import { checkGoat, goatCostModelFromEnv } from "@/lib/stockxBuyer/goatWatch";
+import { checkGoat } from "@/lib/stockxBuyer/goatWatch";
 import { isChromeUsingProfile, killChromeForUserDataDir } from "@/lib/stockxBrowserProcess";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -45,6 +47,7 @@ export async function status() {
   for (const s of reduced.states.values()) counts[s.status] = (counts[s.status] ?? 0) + 1;
   return {
     on: await exists(ON_FILE),
+    paused: await readPause(),
     halted: await readHalt(),
     cardAlert: await readCardAlert(),
     alive: heartbeat > 0 && Date.now() - heartbeat < 5 * 60_000,
@@ -62,10 +65,14 @@ export async function status() {
 export async function startBuyer(): Promise<string> {
   await fs.mkdir(BUYER_DIR, { recursive: true });
   await fs.writeFile(ON_FILE, `${new Date().toISOString()}\n`, "utf8");
+  await fs.rm(OFF_FILE, { force: true });
   return "buyer.on written. Worker starts within ~1 min (entrypoint loop) or run: npx tsx scripts/stockx-buyer.ts run";
 }
 
-export async function stopBuyer(): Promise<string> {
+/** For a person. A machine that needs the session writes PAUSE_FILE instead (it ends by itself). */
+export async function stopBuyer(reason = ""): Promise<string> {
+  await fs.mkdir(BUYER_DIR, { recursive: true });
+  await fs.writeFile(OFF_FILE, JSON.stringify({ at: new Date().toISOString(), reason: reason.trim() || null }), "utf8");
   await fs.rm(ON_FILE, { force: true });
   return "buyer.on removed. Worker finishes the current pair, then exits.";
 }
@@ -205,7 +212,7 @@ export async function chromeHygiene(): Promise<Record<string, number>> {
 
 /** Ad-hoc GOAT price check for one style id + EU size. */
 export async function goat(sku: string, sizeEU: string, stockxAllInChf: number | null) {
-  return checkGoat({ sku, sizeEU, stockxAllInChf, model: goatCostModelFromEnv() });
+  return checkGoat({ sku, sizeEU, stockxAllInChf });
 }
 
 /** Cheap DB-only look: who bought what for an order name. */

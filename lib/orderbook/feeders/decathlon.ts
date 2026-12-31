@@ -1,5 +1,6 @@
 import { prisma } from "@/app/lib/prisma";
-import { listUnsettledUnits, type BookDb } from "../book";
+import { listSeenLeaving, listUnsettledUnits, type BookDb, type SeenLeaving } from "../book";
+import { leavingOrder } from "../rules";
 import { NO_SUPPLY, type UnitObservation } from "../types";
 import { gtinOf, repeat, supplyFromLink, text, windowStart, type FeederResult } from "./common";
 
@@ -47,7 +48,7 @@ export type DecathlonOrderNode = {
  * Pure: one order → one observation per unit. An order in a state we do not read (waiting for acceptance,
  * payment pending…) gives none: nothing to ship yet, nothing to close.
  */
-export function decathlonUnits(order: DecathlonOrderNode, hasUnits: (lineRef: string) => boolean = () => false): UnitObservation[] {
+export function decathlonUnits(order: DecathlonOrderNode, hasUnits: (lineRef: string) => boolean = () => false, seen: SeenLeaving = new Map()): UnitObservation[] {
   const state = String(order.orderState ?? "").toUpperCase();
   const toShip = TO_SHIP.has(state);
   const gone = GONE.has(state);
@@ -62,6 +63,11 @@ export function decathlonUnits(order: DecathlonOrderNode, hasUnits: (lineRef: st
     const shipped = Math.min(quantity, sentLines.reduce((n, s) => n + Number(s.quantity ?? 0), 0));
     const labelled = Math.min(quantity - shipped, line.shipmentLines.filter((s) => s.shipment && !s.shipment.shippedAt).reduce((n, s) => n + Number(s.quantity ?? 0), 0));
     const outTracking = sentLines.map((s) => text(s.shipment?.trackingNumber)).find(Boolean) ?? null;
+    const leaving = leavingOrder(quantity, seen.get(line.id));
+    const isShipped = new Set(leaving.slice(0, shipped));
+    const isLabelled = new Set(leaving.slice(shipped, shipped + labelled));
+    // The line's one purchase link belongs to the first unit not yet confirmed.
+    const linked = Math.min(...leaving.slice(shipped));
     const m = line.stockxMatch;
     const link = m
       ? supplyFromLink({
@@ -91,12 +97,11 @@ export function decathlonUnits(order: DecathlonOrderNode, hasUnits: (lineRef: st
     };
     out.push(
       ...repeat(quantity, (i): UnitObservation => {
-        if (i < shipped) return { ...head, unitIndex: i, channelState: "CONFIRMED", channelNote: null, outTracking, supply: NO_SUPPLY };
+        if (isShipped.has(i)) return { ...head, unitIndex: i, channelState: "CONFIRMED", channelNote: null, outTracking, supply: NO_SUPPLY };
         if (gone) return { ...head, unitIndex: i, channelState: "CONFIRMED", channelNote: `Commande ${state.toLowerCase()} côté Decathlon.`, outTracking, supply: NO_SUPPLY };
         if (dropped) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: "Commande annulée.", outTracking: null, supply: NO_SUPPLY };
-        // The line's one purchase link belongs to the first unit not yet confirmed.
-        if (i < shipped + labelled) return { ...head, unitIndex: i, channelState: "LABELLED", channelNote: null, outTracking: null, supply: i === shipped ? link : NO_SUPPLY };
-        return { ...head, unitIndex: i, channelState: "OPEN", channelNote: null, outTracking: null, supply: i === shipped ? link : NO_SUPPLY };
+        if (isLabelled.has(i)) return { ...head, unitIndex: i, channelState: "LABELLED", channelNote: null, outTracking: null, supply: i === linked ? link : NO_SUPPLY };
+        return { ...head, unitIndex: i, channelState: "OPEN", channelNote: null, outTracking: null, supply: i === linked ? link : NO_SUPPLY };
       })
     );
   }
@@ -104,6 +109,7 @@ export function decathlonUnits(order: DecathlonOrderNode, hasUnits: (lineRef: st
 }
 
 export async function feedDecathlon(db: BookDb, now: number = Date.now()): Promise<FeederResult> {
+  const seen = await listSeenLeaving(db, ["DECATHLON"]);
   const unsettled = await listUnsettledUnits(db, "DECATHLON");
   const stillOpen = [...new Set(unsettled.map((u) => u.orderKey))];
   const lines = new Set(unsettled.map((u) => u.lineRef));
@@ -136,5 +142,5 @@ export async function feedDecathlon(db: BookDb, now: number = Date.now()): Promi
       },
     },
   });
-  return { observations: orders.flatMap((o) => decathlonUnits(o, (ref) => lines.has(ref))), warnings: [] };
+  return { observations: orders.flatMap((o) => decathlonUnits(o, (ref) => lines.has(ref), seen)), warnings: [] };
 }

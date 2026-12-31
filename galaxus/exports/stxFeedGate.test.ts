@@ -204,3 +204,43 @@ describe("shouldOmitStxFromGalaxusFeed", () => {
     ).toEqual({ omit: true, reason: "NONFOCUS_OVER_500" });
   });
 });
+
+describe("shouldOmitStxFromGalaxusFeed — StockX keys carrying our warehouse pairs", () => {
+  const carried = new Set(["STX_195747997963"]);
+
+  it("lifts the over-500 rule for a carried key (Galaxus gets our price, not the StockX one)", () => {
+    expect(
+      shouldOmitStxFromGalaxusFeed({
+        providerKey: "STX_195747997963",
+        supplierBrand: "adidas",
+        price: 569.93,
+        warehouseCarriedKeys: carried,
+      })
+    ).toEqual({ omit: false });
+  });
+
+  it("keeps the rule for every other key and without the set", () => {
+    expect(
+      shouldOmitStxFromGalaxusFeed({
+        providerKey: "STX_195747997970",
+        supplierBrand: "adidas",
+        price: 569.93,
+        warehouseCarriedKeys: carried,
+      })
+    ).toEqual({ omit: true, reason: "NONFOCUS_OVER_500" });
+    expect(
+      shouldOmitStxFromGalaxusFeed({ providerKey: "STX_195747997963", supplierBrand: "adidas", price: 569.93 })
+    ).toEqual({ omit: true, reason: "NONFOCUS_OVER_500" });
+  });
+
+  it("never lifts the 10k hard cap", () => {
+    expect(
+      shouldOmitStxFromGalaxusFeed({
+        providerKey: "STX_195747997963",
+        supplierBrand: "adidas",
+        price: 10_000,
+        warehouseCarriedKeys: carried,
+      })
+    ).toEqual({ omit: true, reason: "HARD_CAP_10K" });
+  });
+});

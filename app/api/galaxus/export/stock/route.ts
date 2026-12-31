@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { loadPublishableWarehouseKeys } from "@/lib/warehouseCatalog/publishable";
+import { loadWarehouseCarriedStxKeys } from "@/galaxus/exports/stxFeedGate";
 import { resolveManualLockStock } from "@/inventory/manualLockStock";
 import { prisma } from "@/app/lib/prisma";
 import { toCsv } from "@/galaxus/exports/csv";
@@ -42,7 +43,7 @@ import {
   type PhysicalStockRow,
 } from "@/shopify/inventory/physicalAvailability";
 import { loadGalaxusPhysicalStockByGtin } from "@/lib/warehouseChannelStock/feedOverlay";
-import { physicalAfterElection, assortmentBlockWithWarehouse } from "@/lib/warehouseChannelStock/feedRules";
+import { physicalAfterElection, assortmentBlockWithWarehouse, ownOfferBlockedForWarehouse } from "@/lib/warehouseChannelStock/feedRules";
 import { resolveGalaxusRowPriceExVat } from "@/galaxus/exports/offerRowPrice";
 import {
   formatGalaxusStockMoqFields,
@@ -59,6 +60,7 @@ import {
 import { shouldForceDeadStockZero } from "@/galaxus/exports/deadSupplierKill";
 import { findUnsafeStxOfferKeys } from "@/galaxus/exports/stxUnsafeOfferKeys";
 import { shouldForceBaeStockZero } from "@/galaxus/exports/baeKill";
+import { loadGalaxusBlockedKeys, zeroBlockedRows } from "@/galaxus/exports/channelBlock";
 import {
   loadGalaxusDelistZeroEligibleKeys,
   shouldEmitGalaxusDelistZero,
@@ -73,6 +75,7 @@ import {
   buildStxSizePriceMedianIndex,
   createGalaxusAssortmentStats,
   galaxusAssortmentBlockReasonForCandidate,
+  warehousePairLiftsAssortmentBlock,
   galaxusAssortmentStatsHeaderValue,
 } from "@/galaxus/exports/assortmentPolicy";
 import {
@@ -211,10 +214,13 @@ export async function GET(request: Request) {
   };
   // Our warehouse rows (WHS_) go out only once Galaxus has their product (lib/warehouseCatalog/publishable.ts).
   const publishableWarehouseKeys = await loadPublishableWarehouseKeys();
+  // StockX keys carrying our pairs go out at our price: the StockX over-500 rule does not drop them.
+  const warehouseCarriedStxKeys = await loadWarehouseCarriedStxKeys();
   const electionOptions: Parameters<typeof accumulateBestCandidates>[2] = {
     keyBy: "gtin",
     normalizeGtinKey: true,
     publishableWarehouseKeys,
+    warehouseCarriedStxKeys,
     requireProductName: false,
     // Must match master/catalog-ready: otherwise a cheaper no-image rival
     // (often NER) wins the GTIN, then isGalaxusCatalogReady drops it → GTIN empty.
@@ -548,10 +554,14 @@ export async function GET(request: Request) {
       }
       return;
     }
+    const rawAssortmentBlock = galaxusAssortmentBlockReasonForCandidate(candidate, stxSizeMedianIndex);
     const assortmentBlock = assortmentBlockWithWarehouse(
-      galaxusAssortmentBlockReasonForCandidate(candidate, stxSizeMedianIndex),
-      physicalByGtin.get(String(candidate?.mapping?.gtin ?? "").trim())
+      rawAssortmentBlock,
+      physicalByGtin.get(String(candidate?.mapping?.gtin ?? "").trim()),
+      warehousePairLiftsAssortmentBlock
     );
+    // Our pair lifted a block on the row's own offer (supplier switched off…): only our pair may be published.
+    const ownOfferBlocked = ownOfferBlockedForWarehouse(rawAssortmentBlock, assortmentBlock);
     // Blocked rows stay in master/specs but are omitted from stock + offer.
     if (assortmentBlock) {
       assortmentStats[assortmentBlock] += 1;
@@ -656,7 +666,7 @@ export async function GET(request: Request) {
     // than our pair; otherwise the warehouse quantity and 2-day route apply.
     const physical = physicalAfterElection(gtinKey ? physicalByGtin.get(gtinKey) : undefined, {
       priceChf: () => resolveGalaxusRowPriceExVat(candidate),
-      inStock: (shopRow) => publishFor(shopRow).stockBeforeRoute > 0,
+      inStock: (shopRow) => !ownOfferBlocked && publishFor(shopRow).stockBeforeRoute > 0,
     });
     const published = publishFor(physical);
     let stock = published.stock;
@@ -919,6 +929,23 @@ export async function GET(request: Request) {
       } catch (err: any) {
         console.error("[GALAXUS][EXPORT][STOCK] unsafe offer check failed", err?.message ?? err);
       }
+    }
+
+    // Last word, whatever offer won: a product taken off Galaxus by hand goes out at 0.
+    const blockedKeys = await loadGalaxusBlockedKeys();
+    if (blockedKeys.size > 0) {
+      const gtinByKey = new Map<string, string>();
+      for (const c of exportCandidates) {
+        if (c.providerKey) gtinByKey.set(c.providerKey, String((c as any)?.mapping?.gtin ?? (c as any)?.gtin ?? "").trim());
+      }
+      const res = zeroBlockedRows({
+        rows: finalRows,
+        blocked: blockedKeys,
+        gtinOfKey: (key) => gtinByKey.get(key),
+        zero: (key) => buildForceZeroStockRow(key, null, null),
+      });
+      finalRows = res.rows;
+      if (res.zeroed.length > 0) console.info("[GALAXUS][EXPORT][STOCK] taken off by hand", { count: res.zeroed.length, sampleKeys: res.zeroed.slice(0, 10) });
     }
 
     mark("rowsAndAlternatives", tRows);

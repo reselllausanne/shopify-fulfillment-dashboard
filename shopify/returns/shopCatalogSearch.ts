@@ -28,6 +28,7 @@ export type ShopCatalogVariant = {
   optionLabel: string | null;
   unitPrice: number | null;
   available: boolean;
+  barcode?: string | null;
 };
 
 export type ShopCatalogProduct = {
@@ -224,6 +225,7 @@ const PRODUCT_VARIANTS_BY_HANDLE = /* GraphQL */ `
           nodes {
             id
             sku
+            barcode
             title
             price
             availableForSale
@@ -254,6 +256,7 @@ export async function fetchShopProductVariants(handle: string): Promise<ShopCata
             nodes?: Array<{
               id: string;
               sku: string | null;
+              barcode?: string | null;
               title: string | null;
               price: string | null;
               availableForSale: boolean;
@@ -271,6 +274,7 @@ export async function fetchShopProductVariants(handle: string): Promise<ShopCata
       .map((v) => ({
         variantId: v.id,
         sku: v.sku ?? null,
+        barcode: v.barcode ?? null,
         title: v.title ?? null,
         optionLabel: v.selectedOptions?.[0]?.value || v.title || null,
         unitPrice: money(v.price),
@@ -278,4 +282,48 @@ export async function fetchShopProductVariants(handle: string): Promise<ShopCata
       }));
   });
   return variants ?? [];
+}
+
+const SIZES_OF_VARIANT = /* GraphQL */ `
+  query ReturnedArticleSizes($id: ID!) {
+    productVariant(id: $id) {
+      id
+      product {
+        title
+        variants(first: 250) {
+          nodes { id sku barcode title price availableForSale selectedOptions { name value } }
+        }
+      }
+    }
+  }
+`;
+
+/**
+ * Every size of the article a customer bought, sold out ones included (`available: false`): the SAV sees that the size
+ * he asks for exists but cannot be had. The size he has is left out. Empty when the article left the shop.
+ */
+export async function fetchSizesOfVariantProduct(variantId: string): Promise<{ title: string | null; variants: ShopCatalogVariant[] }> {
+  if (!/^gid:\/\/shopify\/ProductVariant\/\d+$/.test(variantId)) return { title: null, variants: [] };
+  const { data, errors } = await shopifyGraphQL<{
+    productVariant?: {
+      id: string;
+      product?: { title: string; variants?: { nodes?: Array<{ id: string; sku: string | null; barcode?: string | null; title: string | null; price: string | null; availableForSale: boolean; selectedOptions?: Array<{ name?: string; value?: string }> | null }> } } | null;
+    } | null;
+  }>(SIZES_OF_VARIANT, { id: variantId });
+  if (errors?.length) throw new Error(errors.map((e: { message?: string }) => e.message).join("; ") || "Shopify variant lookup failed");
+  const product = data?.productVariant?.product;
+  return {
+    title: product?.title ?? null,
+    variants: (product?.variants?.nodes ?? [])
+      .filter((v) => v.id && v.id !== variantId)
+      .map((v) => ({
+        variantId: v.id,
+        sku: v.sku ?? null,
+        barcode: v.barcode ?? null,
+        title: v.title ?? null,
+        optionLabel: (v.selectedOptions ?? []).map((o) => o.value).filter(Boolean).join(" / ") || v.title || null,
+        unitPrice: money(v.price),
+        available: v.availableForSale,
+      })),
+  };
 }

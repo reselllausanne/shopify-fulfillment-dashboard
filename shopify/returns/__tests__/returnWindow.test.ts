@@ -42,6 +42,28 @@ describe("returnWindow", () => {
     expect(isOutsideReturnWindow(null, now)).toBe(false);
   });
 
+  it("realDeliveryOnly (delivered in the EU): only Shopify's delivery date closes the window, the estimate never does", () => {
+    const hints = [
+      { deliveredAt: "2026-07-01T00:00:00.000Z", createdAt: "2026-06-28T00:00:00.000Z", fulfillmentLineItemIds: ["delivered-old"] },
+      // Shipped Jul 10, no delivery date: the estimate (Jul 15) is more than 14 days before Aug 4.
+      { deliveredAt: null, createdAt: "2026-07-10T00:00:00.000Z", fulfillmentLineItemIds: ["shipped-old"] },
+      { deliveredAt: "2026-07-30T00:00:00.000Z", createdAt: "2026-07-01T00:00:00.000Z", fulfillmentLineItemIds: ["delivered-new"] },
+    ];
+    const lines = ["delivered-old", "shipped-old", "delivered-new"].map((id) => ({ fulfillmentLineItemId: id }));
+    const ids = (list: typeof lines) => list.map((l) => l.fulfillmentLineItemId);
+
+    const eu = filterReturnableLinesByWindow(lines, buildFulfillmentLineDeliveryMap(hints, { realDeliveryOnly: true }), now);
+    expect(ids(eu.allowed)).toEqual(["shipped-old", "delivered-new"]);
+    expect(ids(eu.expired)).toEqual(["delivered-old"]);
+
+    // Without the option (Switzerland): as before, the estimate closes the window.
+    for (const map of [buildFulfillmentLineDeliveryMap(hints), buildFulfillmentLineDeliveryMap(hints, { realDeliveryOnly: false })]) {
+      const swiss = filterReturnableLinesByWindow(lines, map, now);
+      expect(ids(swiss.allowed)).toEqual(["delivered-new"]);
+      expect(ids(swiss.expired)).toEqual(["delivered-old", "shipped-old"]);
+    }
+  });
+
   it("filters expired lines; unknown stays allowed", () => {
     const map = buildFulfillmentLineDeliveryMap([
       {

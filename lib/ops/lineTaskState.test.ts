@@ -73,6 +73,21 @@ describe("decideLine", () => {
     expect(old.task?.ownerRole).toBe("sav");
   });
 
+  it("an article StockX does not sell in Switzerland never says to wait", () => {
+    const d = decideLine(facts({ orderCreatedAt: NOW - 5 * H, lastVerdict: verdict({ status: "no_sellers", reason: "oos_no_ask", detail: "region refused: StockX does not sell this item in Switzerland", liveLanes: {} }) }), NOW);
+    expect(d.task?.type).toBe("buyer_refused");
+    expect(d.task?.cause).toContain("ne vend pas cet article en Suisse");
+    expect(d.task?.suggestedAction).toBe("Voir avec le client");
+  });
+
+  it("an article bought by hand (abroad, or an exchange cheaper elsewhere) asks to link the purchase, never to start the buyer again", () => {
+    for (const reason of ["abroad_by_hand", "exchange_by_hand"]) {
+      const d = decideLine(facts({ lastVerdict: verdict({ status: "needs_review", reason, source: "queue_skip", liveLanes: null }) }), NOW);
+      expect(d.task).toMatchObject({ suggestedAction: "Lier un achat manuel", actions: ["link_manual", "hold"] });
+      expect(d.task?.cause).toMatch(/à la main/);
+    }
+  });
+
   it("queue skips (no_slug / no_size / non_stockx) become visible tasks", () => {
     const slug = decideLine(facts({ lastVerdict: verdict({ status: "needs_review", reason: "no_slug", source: "queue_skip", liveLanes: null }) }), NOW);
     expect(slug.task?.type).toBe("buyer_refused");
@@ -110,7 +125,7 @@ describe("decideLine", () => {
     );
     expect(refused.task?.reason).toBe("rebuy_window");
     expect(refused.task?.severity).toBe("urgent");
-    expect(refused.task?.suggestedAction).toBe("Passer à la SAV");
+    expect(refused.task?.suggestedAction).toBe("Voir avec le client");
     const tooExp = decideLine(facts({ link, rebuyVerdict: verdict({ status: "too_expensive", reason: "rebuy_too_expensive", source: "rebuy_sweep" }) }), NOW);
     expect(tooExp.task?.explanation).toContain("188 CHF");
     expect(tooExp.task?.actions).toContain("release");

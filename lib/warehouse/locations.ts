@@ -12,6 +12,7 @@ import {
 } from "./codes";
 import { BOX_PROFILE_LABEL, parseProfile } from "./boxProfiles";
 import { releaseWrongFamilyReservationsTx } from "./familyFilter";
+import { levelCapacitySql } from "./levelRoom";
 import { LEVEL_FAMILY_LABEL, isLevelFamily, type LevelFamily } from "./productFamily";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, isUniqueViolation, notFound } from "./errors";
@@ -93,9 +94,11 @@ export async function setSiteStatus(db: WarehouseDb, siteId: string, status: "AC
 
 type LocationDbRow = Omit<LocationSummary, "freeCount" | "fullSetAt"> & { fullSetAt: Date | string | null };
 
+// "capacity" is the room the level is taken to have (what putaway uses, levelRoom.ts); "storedCapacity" the number kept.
 const LOCATION_COLUMNS = Prisma.sql`
   l."id", l."siteId", s."code" AS "siteCode", l."code", l."shortCode", l."kind", l."holdsUnits",
-  l."sector", l."rowNo", l."rackNo", l."levelNo", l."walkSequence", l."capacity", l."sizeProfile", l."productFamily",
+  l."sector", l."rowNo", l."rackNo", l."levelNo", l."walkSequence", ${levelCapacitySql("l")} AS "capacity", l."capacity" AS "storedCapacity",
+  l."capacityConfirmed", l."sizeProfile", l."productFamily",
   l."status", l."statusReason", l."manuallyFull", l."fullSetAt", l."fullReason", l."occupiedCount", l."reservedCount"`;
 
 export function toLocationSummary(row: LocationDbRow): LocationSummary {
@@ -177,11 +180,12 @@ async function insertLocationTx(tx: WarehouseTx, loc: NewLocation): Promise<stri
   const inserted = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
     INSERT INTO "WarehouseLocation"
       ("id", "siteId", "parentId", "code", "shortCode", "kind", "holdsUnits", "sector", "rowNo", "rackNo", "levelNo",
-       "walkSequence", "capacity", "sizeProfile", "productFamily")
+       "walkSequence", "capacity", "sizeProfile", "productFamily", "capacityConfirmed")
     VALUES
       (${id}, ${loc.siteId}, ${loc.parentId}, ${loc.code}, ${loc.shortCode}, ${loc.kind},
        ${UNIT_HOLDING_KINDS.includes(loc.kind)}, ${loc.sector ?? null}, ${loc.rowNo ?? null}, ${loc.rackNo ?? null},
-       ${loc.levelNo ?? null}, ${loc.walkSequence ?? 0}, ${loc.capacity ?? null}, ${normalizeLevelProfile(loc.sizeProfile)}, ${normalizeFamily(loc.productFamily)})
+       ${loc.levelNo ?? null}, ${loc.walkSequence ?? 0}, ${loc.capacity ?? null}, ${normalizeLevelProfile(loc.sizeProfile)}, ${normalizeFamily(loc.productFamily)},
+       ${loc.capacity !== null && loc.capacity !== undefined})
     ON CONFLICT ("code") DO NOTHING
     RETURNING "id"`);
   if (inserted.length === 0) return null;
@@ -212,7 +216,8 @@ export type GenerateRacksInput = {
   rowTo: number;
   racksPerRow: number;
   levelsPerRack: number;
-  capacityPerLevel: number;
+  /** Pairs a level takes, when known. Left out: the level is filled until a person says « Plein » (levelRoom.ts). */
+  capacityPerLevel?: number | null;
   sizeProfile?: string;
   /** W-54: type of the racks created (existing levels keep theirs). */
   productFamily?: string;
@@ -233,7 +238,8 @@ export async function generateRacks(
   assertWritesEnabled();
   const sector = String(input.sector ?? "").trim().toUpperCase();
   if (!/^[A-Z0-9]{1,4}$/.test(sector)) throw invalid("Secteur attendu : 1 à 4 lettres/chiffres (ex. A).");
-  const ints = [input.rowFrom, input.rowTo, input.racksPerRow, input.levelsPerRack, input.capacityPerLevel];
+  const capacityPerLevel = input.capacityPerLevel ?? null;
+  const ints = [input.rowFrom, input.rowTo, input.racksPerRow, input.levelsPerRack, ...(capacityPerLevel === null ? [] : [capacityPerLevel])];
   if (ints.some((n) => !Number.isInteger(n) || n < 0)) throw invalid("Valeurs entières positives attendues.");
   if (input.rowFrom < 1 || input.rowTo < input.rowFrom || input.rowTo > 99) throw invalid("Rangées attendues entre 1 et 99.");
   if (input.racksPerRow < 1 || input.racksPerRow > 99) throw invalid("Racks par rangée : 1 à 99.");
@@ -316,7 +322,7 @@ export async function generateRacks(
               rowNo,
               rackNo,
               levelNo,
-              capacity: input.capacityPerLevel,
+              capacity: capacityPerLevel,
               sizeProfile: normalizeLevelProfile(input.sizeProfile),
               productFamily: input.productFamily,
               walkSequence: computeWalkSequence({
@@ -458,7 +464,8 @@ export async function updateLocation(
   await withTx(db, async (tx) => {
     await tx.$executeRaw(Prisma.sql`
       UPDATE "WarehouseLocation" SET
-        "capacity" = ${patch.capacity === undefined ? current.capacity : patch.capacity},
+        "capacity" = ${patch.capacity === undefined ? current.storedCapacity : patch.capacity},
+        "capacityConfirmed" = ${patch.capacity === undefined ? current.capacityConfirmed : patch.capacity !== null},
         "sizeProfile" = ${sizeProfile},
         "walkSequence" = ${patch.walkSequence ?? current.walkSequence},
         "shortCode" = ${patch.shortCode?.trim() || current.shortCode},
@@ -510,7 +517,7 @@ export async function setLevelsCapacity(db: WarehouseDb, input: { ids: string[];
   if (input.capacity !== null && (!Number.isInteger(input.capacity) || input.capacity < 0 || input.capacity > 10_000)) throw invalid("Capacité : entier positif ou vide.");
   return withTx(db, async (tx) => {
     const n = await tx.$executeRaw(Prisma.sql`
-      UPDATE "WarehouseLocation" SET "capacity" = ${input.capacity}, "updatedAt" = now()
+      UPDATE "WarehouseLocation" SET "capacity" = ${input.capacity}, "capacityConfirmed" = ${input.capacity !== null}, "updatedAt" = now()
       WHERE "id" IN (${Prisma.join(ids)}) AND "holdsUnits" = true AND "status" <> 'RETIRED'`);
     return { updated: Number(n) };
   });
@@ -763,7 +770,7 @@ export async function listLocations(
     where.push(Prisma.sql`(l."code" LIKE ${q} OR upper(l."shortCode") LIKE ${q})`);
   }
   if (input.onlyFree) {
-    where.push(Prisma.sql`(l."capacity" IS NULL OR l."occupiedCount" + l."reservedCount" < l."capacity") AND l."manuallyFull" = false`);
+    where.push(Prisma.sql`(${levelCapacitySql("l")} IS NULL OR l."occupiedCount" + l."reservedCount" < ${levelCapacitySql("l")}) AND l."manuallyFull" = false`);
   }
   if (input.cursor) {
     const idx = input.cursor.indexOf(":");

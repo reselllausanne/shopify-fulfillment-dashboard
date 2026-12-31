@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { invalidateShippingBoard } from "@/lib/warehouse/boardCache";
-import { codesFor, decideState, lookupCodes, plainRef, relinkDecision, relinkMark, RELINK_PREFIX, RELINK_UNREAD, targetState, trackingKeys } from "./rules";
+import { codesFor, decideState, isOutsideSupply, lookupCodes, plainRef, relinkDecision, relinkMark, RELINK_PREFIX, RELINK_UNREAD, targetState, trackingKeys } from "./rules";
 import { LEFT_STATES, OPEN_STATES, STATE_RANK, type Channel, type StateSource, type UnitObservation, type UnitState } from "./types";
 
 /**
@@ -127,8 +127,10 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
       const relink = relinkDecision(prior.supplySource, prior.supplierRef, o.supply.supplierRef);
       const relinkKept = relink.keep;
       if (relink.source !== undefined) data.supplySource = relink.source;
-      // A purchase a person or the mailbox gave stands as long as the channel knows of none.
-      const keptSupply = relinkKept || (!supplyKnown && (prior.supplySource === "OPERATOR" || prior.supplySource === "MAIL"));
+      // A purchase a person, the mailbox or the GOAT buyer gave stands as long as the channel knows of none.
+      // So does one made after the channel's own fell through: the channel goes on repeating the cancelled number.
+      const replaced = o.supply.stage === "CANCELLED" && isOutsideSupply(prior.supplySource) && !prior.supplyCancelledAt && Boolean(prior.supplierRef) && plainRef(prior.supplierRef) !== plainRef(o.supply.supplierRef);
+      const keptSupply = relinkKept || replaced || (!supplyKnown && isOutsideSupply(prior.supplySource));
       // A purchase that fell through keeps its references (that is the history); one that simply vanished is forgotten.
       const supply: Array<[keyof BookUnit, unknown]> = keptSupply
         ? []
@@ -154,7 +156,7 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
           events.push({ unitId: prior.id, kind: "FACT", source: "CHANNEL", note: factNote(field, value), payload: { field, from: prior[field] ?? null, to: value ?? null } as Prisma.InputJsonValue, at: now });
         }
       }
-      if (relinkKept) {
+      if (relinkKept || replaced) {
         // The channel speaks of a purchase that is not this unit's any more.
       } else if (target.supplyCancelled && !prior.supplyCancelledAt) {
         data.supplyCancelledAt = now;
@@ -299,7 +301,9 @@ export async function setUnitSupply(db: BookDb, input: SupplyInput, now: Date = 
   const source: StateSource = input.source === "OPERATOR" ? "OPERATOR" : "SYSTEM";
   // What the supplier's account or mailbox adds to a link a person corrected does not undo the correction.
   const keepsRelink = relinkMark(prior.supplySource) !== null && input.source !== "OPERATOR";
-  const data: Prisma.OrderBookUnitUpdateInput = { supplySource: keepsRelink ? prior.supplySource : input.source };
+  // Nor does it make the channel forget a purchase only we know of: the status read on the account is not its origin.
+  const keepsOrigin = keepsRelink || (isOutsideSupply(prior.supplySource) && Boolean(prior.supplierRef) && (input.source === "STOCKX" || input.source === "GOAT"));
+  const data: Prisma.OrderBookUnitUpdateInput = { supplySource: keepsOrigin ? prior.supplySource : input.source };
   const events: EventRow[] = [];
   for (const field of ["supplierName", "supplierRef", "tracking", "eta", "purchasedAt"] as const) {
     const value = input[field];
@@ -473,6 +477,33 @@ export async function listOpenUnits(db: BookDb, opts: { channels?: Channel[]; st
 /** Units a channel still has to settle, for the feeders to ask the channel about. */
 export async function listUnsettledUnits(db: BookDb, channel: Channel): Promise<BookUnit[]> {
   return db.orderBookUnit.findMany({ where: { channel, state: { in: [...UNSETTLED_STATES] } } });
+}
+
+/** Units the desk saw leaving, by order line, oldest first (see leavingOrder). */
+export type SeenLeaving = ReadonlyMap<string, number[]>;
+
+/**
+ * For the lines of several units: the ones a scan or a person last put in a parcel that left. Read BEFORE the channel is
+ * asked: a parcel closed in between is then in the channel's count and not yet here, never the other way round.
+ */
+export async function listSeenLeaving(db: BookDb, channels: Channel[], lineRefs?: string[]): Promise<SeenLeaving> {
+  if (lineRefs && !lineRefs.length) return new Map();
+  const rows = await db.$queryRaw<Array<{ lineRef: string; unitIndex: number }>>(Prisma.sql`
+    SELECT u."lineRef", u."unitIndex"
+    FROM "OrderBookUnit" u
+    JOIN LATERAL (
+      SELECT e."toState", e."at" FROM "OrderBookEvent" e
+      WHERE e."unitId" = u."id" AND e."kind" = 'STATE' AND e."source" <> 'CHANNEL'
+      ORDER BY e."at" DESC LIMIT 1
+    ) last ON true
+    WHERE u."channel" IN (${Prisma.join(channels)})
+      ${lineRefs ? Prisma.sql`AND u."lineRef" IN (${Prisma.join(lineRefs)})` : Prisma.empty}
+      AND last."toState" IN (${Prisma.join([...LEFT_STATES])})
+      AND EXISTS (SELECT 1 FROM "OrderBookUnit" v WHERE v."channel" = u."channel" AND v."lineRef" = u."lineRef" AND v."unitIndex" <> u."unitIndex")
+    ORDER BY last."at", u."unitIndex"`);
+  const out = new Map<string, number[]>();
+  for (const r of rows) out.set(r.lineRef, [...(out.get(r.lineRef) ?? []), Number(r.unitIndex)]);
+  return out;
 }
 
 export type CodeHit = { kind: string; unit: BookUnit };

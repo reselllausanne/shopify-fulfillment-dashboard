@@ -14,24 +14,12 @@ import { formatDate, formatMoney } from "../../_lib/format";
 import { usePartnerPortal } from "../../_lib/portal";
 import { useApi } from "../../_lib/useApi";
 
-const BASIS: Record<string, string> = {
-  PUBLIC_PRICE: "Prix public",
-  SELLER_NET: "Net vendeur",
-  UNCONFIRMED: "À confirmer",
-};
-
 const FREQUENCY: Record<string, string> = { WEEKLY: "Chaque semaine", BIWEEKLY: "Toutes les deux semaines", MONTHLY: "Chaque mois" };
 
 const percent = (rate: string | null): string | null => (rate === null ? null : `${(Number(rate) * 100).toLocaleString("fr-CH", { maximumFractionDigits: 2 })} %`);
 
 function rowsOf(a: AgreementSummary): [string, string][] {
-  const rows: [string, string][] = [
-    ["Version", String(a.version)],
-    ["Vente", a.saleAllowed ? "Autorisée" : "Stockage seul"],
-  ];
-  if (a.channels.length > 0) rows.push(["Canaux", a.channels.join(", ")]);
-  rows.push(["Prix", a.pricingMode === "STOCKX_BUYNOW_FACTOR" ? `StockX × ${a.pricingFactor ?? "?"}` : "Saisis par vous"]);
-  rows.push(["Le prix s'entend", BASIS[a.pricingBasisIs] ?? a.pricingBasisIs]);
+  const rows: [string, string][] = [["Version", String(a.version)]];
   // No commission in the agreement = the default of 10 % applies (the same rule as the settlement).
   rows.push(["Commission", percent(a.commissionRate) ?? "10 % (défaut)"]);
   const fee = formatMoney(a.fixedFee, a.currency);
@@ -55,12 +43,6 @@ export default function TermsPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const logout = async () => {
-    await fetch("/api/partners/auth/logout", { method: "POST" });
-    router.push("/partners/login");
-    router.refresh();
-  };
-
   const accept = async () => {
     if (!terms.data?.agreement) return;
     setBusy(true);
@@ -83,7 +65,7 @@ export default function TermsPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Conditions de dépôt" actions={pending ? <Button onClick={() => void logout()}>Se déconnecter</Button> : null} />
+      <PageHeader title="Conditions de dépôt" />
       {!agreement ? (
         <Notice tone="info">Aucun accord de dépôt actif.</Notice>
       ) : (
@@ -110,11 +92,11 @@ export default function TermsPage() {
             </label>
             {error ? <Notice tone="error">{error}</Notice> : null}
             <Button variant="primary" disabled={!agreed} busy={busy} onClick={() => void accept()}>
-              Accepter et continuer
+              Accepter
             </Button>
           </div>
         ) : (
-          <Notice tone="warning">Le propriétaire du compte doit accepter ces conditions avant que vous puissiez utiliser l'espace partenaire.</Notice>
+          <Notice tone="info">Seul le propriétaire du compte peut accepter ces conditions.</Notice>
         )
       ) : agreement ? (
         <p className={cx("text-sm", TEXT_FAINT)}>Accord accepté{terms.data.acceptedAt ? ` le ${formatDate(terms.data.acceptedAt)}` : ""}.</p>

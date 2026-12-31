@@ -36,11 +36,16 @@ export type ReturnRequest = {
   totalAmount: number | null;
   refundChoice?: "original_payment" | "store_credit" | null;
   defaultLabelMode?: LabelChoice;
+  /** Delivered in the EU: the server never makes a Post label, the customer gets our return address by mail. */
+  euDelivery?: boolean;
+  /** EU withdrawal: a legal right for 14 days after delivery, refusable only when that period is over. */
+  euWithdrawal?: boolean;
 };
 
+// The rule of 2026-12-20 (lib/sav/returnFees.ts): store credit +10, card in full.
 const REFUND_CHOICE_LABEL = {
-  store_credit: "Avoir magasin (+5 %)",
-  original_payment: "Remboursement carte / TWINT (−5 %, hors UE)",
+  store_credit: "Avoir magasin (+10 offerts)",
+  original_payment: "Remboursement carte / TWINT (montant payé)",
 } as const;
 
 const REASONS = [
@@ -74,7 +79,9 @@ export function ReturnRequestsPanel({
       action === "accept" &&
       !window.confirm(
         `Accepter le retour ${r.orderName} ? ` +
-          (labelMode === "none"
+          (r.euDelivery
+            ? "Commande livrée dans l'UE : pas d'étiquette. Le client reçoit par e-mail notre adresse de retour, l'envoi est à ses frais (sauf défaut ou mauvais article)."
+            : labelMode === "none"
             ? "Le client reçoit les instructions par e-mail, sans étiquette."
             : labelMode === "standard_license"
               ? "Le client reçoit par e-mail notre étiquette prépayée (à nos frais)."
@@ -136,21 +143,28 @@ export function ReturnRequestsPanel({
                     {age != null ? ` · il y a ${age} j` : ""}
                   </span>
                   {age != null && age > 14 && <Badge tone="warning">plus de 14 jours</Badge>}
+                  {r.euWithdrawal && <Badge tone="info">Rétractation UE : droit légal de 14 jours</Badge>}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <Badge tone={r.refundChoice ? "info" : "warning"}>
                     {r.refundChoice ? REFUND_CHOICE_LABEL[r.refundChoice] : "Choix avoir / remboursement non précisé"}
                   </Badge>
-                  <select
-                    value={labelModeOf(r)}
-                    onChange={(e) => setLabelOverride((prev) => ({ ...prev, [r.returnId]: e.target.value as LabelChoice }))}
-                    className="h-7 rounded-md border bg-background px-2 text-xs"
-                    aria-label="Étiquette de retour"
-                  >
-                    <option value="return_license">Étiquette La Poste, le client paie au guichet</option>
-                    <option value="standard_license">Étiquette prépayée (à nos frais)</option>
-                    <option value="none">Sans étiquette</option>
-                  </select>
+                  {r.euDelivery ? (
+                    <span className="inline-flex h-7 items-center rounded-md border bg-background px-2 text-xs">
+                      Livraison UE : sans étiquette, notre adresse de retour par e-mail
+                    </span>
+                  ) : (
+                    <select
+                      value={labelModeOf(r)}
+                      onChange={(e) => setLabelOverride((prev) => ({ ...prev, [r.returnId]: e.target.value as LabelChoice }))}
+                      className="h-7 rounded-md border bg-background px-2 text-xs"
+                      aria-label="Étiquette de retour"
+                    >
+                      <option value="return_license">Étiquette La Poste, le client paie au guichet</option>
+                      <option value="standard_license">Étiquette prépayée (à nos frais)</option>
+                      <option value="none">Sans étiquette</option>
+                    </select>
+                  )}
                 </div>
                 {r.lineItems.map((l) => (
                   <div key={l.id} className="text-sm">
@@ -166,7 +180,16 @@ export function ReturnRequestsPanel({
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-sm tabular-nums text-muted-foreground">{r.totalAmount != null ? chf(r.totalAmount) : ""}</span>
-                <Button size="sm" variant="secondary" disabled={isBusy} onClick={() => setRefusing(refusing === r.returnId ? null : r.returnId)}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setRefusing(refusing === r.returnId ? null : r.returnId);
+                    // An EU withdrawal can only be refused because the 14 days are over (the server checks it too).
+                    setReason(r.euWithdrawal ? "RETURN_PERIOD_ENDED" : "OTHER");
+                  }}
+                >
                   <X />
                   Refuser
                 </Button>
@@ -183,12 +206,17 @@ export function ReturnRequestsPanel({
                   onChange={(e) => setReason(e.target.value)}
                   className="h-8 rounded-md border bg-background px-2 text-sm"
                 >
-                  {REASONS.map((x) => (
+                  {REASONS.filter((x) => !r.euWithdrawal || x.value === "RETURN_PERIOD_ENDED").map((x) => (
                     <option key={x.value} value={x.value}>
                       {x.label}
                     </option>
                   ))}
                 </select>
+                {r.euWithdrawal && (
+                  <p className="w-full text-xs text-muted-foreground">
+                    Rétractation UE : seul motif de refus possible, plus de 14 jours après la livraison. Sinon accepter : l&apos;état de l&apos;article se contrôle à l&apos;arrivée du colis.
+                  </p>
+                )}
                 <Input
                   value={note}
                   onChange={(e) => setNote(e.target.value)}

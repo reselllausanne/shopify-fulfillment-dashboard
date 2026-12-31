@@ -180,7 +180,7 @@ function tidLiteral(block: number): string {
   return `(${Math.floor(block)},0)`;
 }
 
-async function readHeapRange(tx: any, range: HeapBlockRange): Promise<HeapVariantRow[]> {
+async function readHeapRange(tx: any, range: HeapBlockRange, extraFields: string[] = []): Promise<HeapVariantRow[]> {
   const upper =
     range.to === null ? Prisma.empty : Prisma.sql`AND sv.ctid < ${tidLiteral(range.to)}::tid`;
   return tx.$queryRaw(Prisma.sql`
@@ -206,7 +206,7 @@ async function readHeapRange(tx: any, range: HeapBlockRange): Promise<HeapVarian
       (sv."hostedImageUrl" IS NULL AND sv."sourceImageUrl" IS NULL) AS "imagesLoaded",
       CASE
         WHEN sv."hostedImageUrl" IS NULL AND sv."sourceImageUrl" IS NULL THEN sv."images"
-      END AS "images"
+      END AS "images"${columnList("sv", extraFields)}
     FROM "public"."SupplierVariant" sv
     WHERE sv.ctid >= ${tidLiteral(range.from)}::tid
       ${upper}
@@ -243,11 +243,11 @@ export function kickdbColumnsFromSelect(select: Record<string, unknown>): {
   return { variantFields, productFields, wantsProduct: Boolean(productSelect) };
 }
 
-function columnList(alias: string, fields: string[]): Prisma.Sql {
+export function columnList(alias: string, fields: string[]): Prisma.Sql {
   return Prisma.raw(fields.map((field) => `, ${alias}."${field}"`).join(""));
 }
 
-function tidRange(alias: string, range: HeapBlockRange): Prisma.Sql {
+export function tidRange(alias: string, range: HeapBlockRange): Prisma.Sql {
   const column = Prisma.raw(`${alias}.ctid`);
   return range.to === null
     ? Prisma.sql`${column} >= ${tidLiteral(range.from)}::tid`
@@ -275,6 +275,9 @@ export async function scanFeedMappingsInHeapOrder(params: {
   /** Prisma select for the `kickdbVariant` relation (differs between stock and offer). */
   kickdbVariantSelect: Record<string, unknown>;
   onPage: (mappings: any[]) => Promise<void> | void;
+  /** More columns than the stock and offer exports need, put on the mapping / on its supplierVariant. */
+  extraMappingFields?: string[];
+  extraVariantFields?: string[];
   /** Test seam; defaults to the session-mode client (a long transaction must not sit on the pooler). */
   client?: any;
   chunkBlocks?: number;
@@ -294,6 +297,11 @@ export async function scanFeedMappingsInHeapOrder(params: {
     ms: 0,
   };
   const { variantFields, productFields, wantsProduct } = kickdbColumnsFromSelect(params.kickdbVariantSelect);
+  const extraMappingFields = params.extraMappingFields ?? [];
+  const extraVariantFields = params.extraVariantFields ?? [];
+  for (const field of [...extraMappingFields, ...extraVariantFields]) {
+    if (!IDENTIFIER_RE.test(field)) throw new Error(`feed heap scan: unsupported column name "${field}"`);
+  }
 
   await client.$transaction(
     async (tx: any) => {
@@ -318,7 +326,7 @@ export async function scanFeedMappingsInHeapOrder(params: {
           supplierVariantId: string;
           kickdbVariantId: string | null;
         }> = await tx.$queryRaw(Prisma.sql`
-          SELECT vm."id", vm."gtin", vm."updatedAt", vm."supplierVariantId", vm."kickdbVariantId"
+          SELECT vm."id", vm."gtin", vm."updatedAt", vm."supplierVariantId", vm."kickdbVariantId"${columnList("vm", extraMappingFields)}
           FROM "public"."VariantMapping" vm
           WHERE ${tidRange("vm", range)}
             AND vm."supplierVariantId" IS NOT NULL
@@ -335,14 +343,16 @@ export async function scanFeedMappingsInHeapOrder(params: {
               kickdbVariantById.set(row.kickdbVariantId, kickdbVariant);
             }
           }
-          mappingBySupplierVariantId.set(row.supplierVariantId, {
+          const mapping: Record<string, unknown> = {
             id: row.id,
             gtin: row.gtin,
             updatedAt: row.updatedAt,
             supplierVariantId: row.supplierVariantId,
             supplierVariant: null,
             kickdbVariant,
-          });
+          };
+          for (const field of extraMappingFields) mapping[field] = (row as Record<string, unknown>)[field] ?? null;
+          mappingBySupplierVariantId.set(row.supplierVariantId, mapping);
         }
       }
       stats.mappingsPreloaded = mappingBySupplierVariantId.size;
@@ -417,7 +427,7 @@ export async function scanFeedMappingsInHeapOrder(params: {
       const intern = createStringInterner();
       const ranges = heapScanBlockRanges(Number(sizes.variantBlocks ?? 0), params.chunkBlocks);
       for (const range of ranges) {
-        const rows = await readHeapRange(tx, range);
+        const rows = await readHeapRange(tx, range, extraVariantFields);
         stats.chunks += 1;
         stats.variantsRead += rows.length;
 
@@ -431,6 +441,9 @@ export async function scanFeedMappingsInHeapOrder(params: {
             supplierVariantId: mapping.supplierVariantId,
             intern,
           });
+          for (const field of extraVariantFields) {
+            mapping.supplierVariant[field] = (row as unknown as Record<string, unknown>)[field] ?? null;
+          }
           if (missingKickdbVariants.size > 0 && missingKickdbVariants.has(mapping.kickdbVariant)) {
             mapping.kickdbVariant = null;
           }

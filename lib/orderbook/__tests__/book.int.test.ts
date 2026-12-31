@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, describe, expect, it } from "vitest";
-import { applyObservations, findUnitsByCode, historyOf, listOpenUnits, RelinkConflict, relinkUnitSupply, searchUnits, setUnitState, setUnitSupply } from "../book";
+import { applyObservations, cancelUnitSupply, findUnitsByCode, historyOf, listOpenUnits, RelinkConflict, relinkUnitSupply, searchUnits, setUnitState, setUnitSupply } from "../book";
 import { NO_SUPPLY, type UnitObservation } from "../types";
 
 /** The book on a real database (throw-away test database only). */
@@ -133,6 +133,42 @@ describe.skipIf(!HAS_DB)("the order book", () => {
     const [u0] = await historyOf(db!, { channel: "SHOPIFY", lineRef });
     await setUnitSupply(db!, { unitId: u0.id, source: "OPERATOR", actor: "admin", supplierName: "Magasin" });
     expect((await historyOf(db!, { unitId: u0.id }))[0]).toMatchObject({ state: "CONFIRMED", supplierName: "Magasin", supplySource: "OPERATOR" });
+  });
+});
+
+describe.skipIf(!HAS_DB)("a purchase the channel cannot know of", () => {
+  const run = randomUUID().slice(0, 8).toUpperCase();
+  const seen = (unitIndex: number): UnitObservation => ({ channel: "GALAXUS_WAREHOUSE", orderRef: `G${run}`, orderKey: `G${run}`, channelOrderId: null, lineRef: `G-${run}`, unitIndex, productName: "Modèle", sizeLabel: null, gtin: null, sku: null, imageUrl: null, customerName: null, countryCode: "CH", express: false, orderedAt: new Date("2026-12-01T00:00:00Z"), channelState: "OPEN", channelNote: null, outTracking: null, supply: NO_SUPPLY }) as UnitObservation;
+  const unit = async (i: number) => (await historyOf(db!, { channel: "GALAXUS_WAREHOUSE", lineRef: `G-${run}` }))[i];
+
+  // 2026-12-28: the first purchase of the GOAT buyer lost its supplier and its number 40 seconds later.
+  it("bought on GOAT: the next channel reading keeps the supplier and the number", async () => {
+    await applyObservations(db!, [seen(0), seen(1)]);
+    await setUnitSupply(db!, { unitId: (await unit(0)).id, source: "GOAT", actor: "acheteur GOAT", supplierName: "GOAT", supplierRef: `77${run}`, purchasedAt: new Date() });
+    await applyObservations(db!, [seen(0), seen(1)]);
+    expect(await unit(0)).toMatchObject({ state: "BOUGHT", supplySource: "GOAT", supplierName: "GOAT", supplierRef: `77${run}` });
+  });
+
+  it("StockX cancelled, bought again elsewhere: the channel repeating the cancelled number changes nothing", async () => {
+    const cancelled = (): UnitObservation => ({ ...seen(2), supply: { stage: "CANCELLED", supplierName: "STOCKX", supplierRef: `05-${run}`, tracking: null, eta: null, purchasedAt: null } });
+    await applyObservations(db!, [cancelled()]);
+    expect(await unit(2)).toMatchObject({ state: "ORDERED", supplierRef: `05-${run}`, supplyCancelledAt: expect.any(Date) });
+    await setUnitSupply(db!, { unitId: (await unit(2)).id, source: "GOAT", actor: "acheteur GOAT", supplierName: "GOAT", supplierRef: `88${run}`, purchasedAt: new Date() });
+    await applyObservations(db!, [cancelled()]);
+    expect(await unit(2)).toMatchObject({ state: "BOUGHT", supplierName: "GOAT", supplierRef: `88${run}`, supplyCancelledAt: null });
+    // GOAT cancels too: to be bought again.
+    await cancelUnitSupply(db!, { unitId: (await unit(2)).id, actor: null });
+    await applyObservations(db!, [cancelled()]);
+    expect(await unit(2)).toMatchObject({ state: "ORDERED", supplyCancelledAt: expect.any(Date) });
+  });
+
+  // 2026-12-22: a StockX number typed by hand, forgotten once the StockX account had given its delivery date.
+  it("typed by hand, then dated by the account: still a person's purchase", async () => {
+    const { id } = await unit(1);
+    await setUnitSupply(db!, { unitId: id, source: "OPERATOR", actor: "admin", supplierName: "STOCKX", supplierRef: `03-${run}` });
+    await setUnitSupply(db!, { unitId: id, source: "STOCKX", actor: null, eta: new Date("2027-01-08T00:00:00Z") });
+    await applyObservations(db!, [seen(0), seen(1)]);
+    expect(await unit(1)).toMatchObject({ state: "BOUGHT", supplySource: "OPERATOR", supplierRef: `03-${run}` });
   });
 });
 

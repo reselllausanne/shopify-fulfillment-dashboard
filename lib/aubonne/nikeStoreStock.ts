@@ -185,6 +185,8 @@ export async function checkStyle(
   await prisma.$transaction([
     prisma.aubonneStoreStock.deleteMany({ where: { styleColor } }),
     prisma.aubonneStoreStock.createMany({
+      // Nike can list a barcode twice, and two readers can cross: one row is enough.
+      skipDuplicates: true,
       data: instore.map((o) => ({
         styleColor,
         gtin: o.gtin,

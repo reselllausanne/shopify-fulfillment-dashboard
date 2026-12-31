@@ -369,7 +369,10 @@ export default function AubonnePage() {
                 : "Chargement…"}
             </p>
           </div>
-          <a href="/aubonne/scanner" className="rounded-lg bg-emerald-600 px-4 py-3 text-sm font-medium text-white">
+          <a href="/aubonne/photo" className="rounded-lg bg-sky-700 px-4 py-3 text-sm font-medium text-white">
+              Photo étiquettes
+            </a>
+            <a href="/aubonne/scanner" className="rounded-lg bg-emerald-600 px-4 py-3 text-sm font-medium text-white">
             Ouvrir le scanner
           </a>
         </div>

@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { prisma } from "@/app/lib/prisma";
-import { kickdbSizeVerdict, sizeUsFromKickdb } from "@/lib/stockxAutoCheckout/kickdbSizeUs";
+import { checkoutPageSizeEu, euSizesDiffer, kickdbSizeVerdict, sizeUsFromKickdb } from "@/lib/stockxAutoCheckout/kickdbSizeUs";
 import {
   nextStockxPlaywrightProxy,
   stockxBrowserProxyMode,
@@ -37,6 +37,8 @@ import {
   classifyEmptyLaneReason,
   classifyLaneLabel,
   isNoSellersPage,
+  isRegionRefusedPage,
+  REGION_REFUSED_DETAIL,
   isBidModeBody,
   isSizeGridBody,
   euSizeTilePattern,
@@ -228,6 +230,18 @@ async function dismissNoise(page: Page) {
       await page.waitForTimeout(250);
     }
   }
+}
+
+/**
+ * Last look before the price is read: StockX prints the chosen EU size on its /buy page. Another size than the
+ * one sold is never bought, whatever its price (order 219329350: EU 43 1/3 opened for a sold EU 41 1/3).
+ */
+async function wrongSizeOnBuyPage(page: Page, sizeEU: string): Promise<string | null> {
+  if (!/\/buy\//i.test(page.url())) return null;
+  const shown = checkoutPageSizeEu(await page.locator("body").innerText().catch(() => ""));
+  if (!shown || !euSizesDiffer(shown, sizeEU)) return null;
+  console.warn(`[STOCKX-SIZE] wrong size on /buy: page EU ${shown}, sold EU ${sizeEU} ${page.url()}`);
+  return `page shows EU ${shown}, sold EU ${sizeEU.replace(/^EU\s*/i, "")}`;
 }
 
 /**
@@ -617,15 +631,29 @@ export const shopifyPlaceOrderClicks = new Map<string, number>();
 const PLACE_ORDER_NAME =
   /Passer la commande|Passer commande|Place Order|Pay now|Payer maintenant|Payer|Submit order|Confirm order|Commander/i;
 
-/** Pay button. "Passer la commande" is not matched by "Passer commande". Never Confirm Offer. */
-async function clickPlaceOrder(page: Page, opts?: { dry?: boolean }): Promise<boolean> {
+/**
+ * Pay button. "Passer la commande" is not matched by "Passer commande". Never Confirm Offer.
+ * While StockX recomputes the total it reads « Loading... Passer commande »: a click then does nothing, and the buyer
+ * waited 5 minutes for a purchase that did not exist (3 of 3, #8357 and #7653 on 2026-12-29). Not ready = not clicked.
+ */
+export async function clickPlaceOrder(page: Page, opts?: { dry?: boolean; readyMs?: number }): Promise<boolean> {
   const buttons = page.getByRole("button", { name: PLACE_ORDER_NAME });
   const n = await buttons.count().catch(() => 0);
   for (let i = 0; i < n; i += 1) {
     const btn = buttons.nth(i);
-    const label = ((await btn.innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
+    const read = async () => ((await btn.innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
+    let label = await read();
     if (/confirm offer/i.test(label)) continue;
     if (!(await btn.isVisible().catch(() => false))) continue;
+    const until = Date.now() + (opts?.dry ? 0 : opts?.readyMs ?? 20_000);
+    while (/loading|chargement/i.test(label) && Date.now() < until) {
+      await page.waitForTimeout(500);
+      label = await read();
+    }
+    if (/loading|chargement/i.test(label)) {
+      if (!opts?.dry) console.warn("[STOCKX-CHECKOUT] place order button still loading: not clicked");
+      return false;
+    }
     if (opts?.dry) return true;
     await btn.scrollIntoViewIfNeeded().catch(() => undefined);
     await btn.click({ force: true });
@@ -1078,7 +1106,7 @@ export async function selectAndVerifyStockxLane(
 
   if (options.policy === "galaxus_noloss") {
     if (!lanes.length && isNoSellersPage(body)) {
-      return { ok: false, reason: "oos_no_ask", lanes, detail: "no sellers (offer-only page, not clicked)" };
+      return { ok: false, reason: "oos_no_ask", lanes, detail: isRegionRefusedPage(body) ? REGION_REFUSED_DETAIL : "no sellers (offer-only page, not clicked)" };
     }
     // Wrong size token = size grid ("Select Size"), not a blank page. Needs the exact StockX size.
     if (!lanes.length && /Select Size|Choose Size|Sélectionner la taille/i.test(body) && !/Review Order|Subtotal/i.test(body) && !isNoSellersPage(body)) {
@@ -1214,7 +1242,9 @@ export async function selectAndVerifyStockxLane(
             lanes,
             detail:
               refined === "oos_no_ask"
-                ? "page: aucune demande / no ask — true OOS"
+                ? isRegionRefusedPage(body)
+                  ? REGION_REFUSED_DETAIL
+                  : "page: aucune demande / no ask — true OOS"
                 : refined === "express_only"
                   ? "page shows buyable price/Xpress but STANDARD not parsed"
                   : refined === "proxy_blank"
@@ -2274,6 +2304,9 @@ async function runStockxAutoCheckoutForOrderCore(options: {
       /* keep going */
     }
 
+    const wrongSize = await wrongSizeOnBuyPage(page, shopify.sizeEU);
+    if (wrongSize) return fail("size_us_map", { buyUrl: page.url(), detail: wrongSize });
+
     const selected = await selectAndVerifyStockxLane(page, {
       policy: "desired",
       desired: desiredLane,
@@ -2745,6 +2778,9 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
     } catch {
       /* keep going */
     }
+
+    const wrongSize = await wrongSizeOnBuyPage(page, c.sizeEU);
+    if (wrongSize) return { kind: "needs_human", reason: "size_us_map", detail: wrongSize };
 
     const selected = await selectAndVerifyStockxLane(
       page,

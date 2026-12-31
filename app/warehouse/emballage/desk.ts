@@ -1,7 +1,7 @@
 import type { LineTarget } from "@/app/lib/scanEngine/plan";
 import type { ShippingRow } from "@/lib/warehouse/shipping";
 import { isPicked, locationLabel } from "../prelevement/pick";
-import { BOX_CHANNEL, isShelfPair, orderParcelKey, SHELF_PAIR_NEEDS_LABEL } from "./pack";
+import { BOX_CHANNEL, isBoxPiece, isShelfPair, orderParcelKey, SHELF_PAIR_NEEDS_LABEL } from "./pack";
 
 /**
  * The packing desk on top of the /scan engine (pure): which unit of the order book a /scan answer names, and
@@ -35,7 +35,7 @@ export const sameTracking = (a: string | null | undefined, b: string | null | un
 export type TargetChoice = { ok: true; row: ShippingRow } | { ok: false; reason: "NOT_ON_BOARD" | "ALL_TAKEN" | "SHELF"; message: string };
 
 /** One step per row: the pair surely here first, then the pair on its way. */
-const rank = (r: ShippingRow): number => (r.step === "ARRIVED" ? 0 : r.step === "ON_THE_WAY" ? 1 : r.step === "OTHER_STOCK" ? 2 : 3);
+const rank = (r: ShippingRow): number => (r.step === "ARRIVED" ? 0 : isBoxPiece(r) ? 1 : r.step === "ON_THE_WAY" ? 2 : r.step === "OTHER_STOCK" ? 3 : 4);
 
 /**
  * The unit of the order book a /scan answer names (its line): a free unit of that line, the one whose inbound parcel
@@ -47,7 +47,8 @@ export function rowForTarget(rows: ShippingRow[], target: LineTarget, taken: Rea
   if (!line.length) return { ok: false, reason: "NOT_ON_BOARD", message: "Commande pas encore dans la liste." };
   const free = line.filter((r) => !taken.has(r.key));
   if (!free.length) return { ok: false, reason: "ALL_TAKEN", message: "Cette paire est déjà dans un colis." };
-  const usable = free.filter((r) => !isShelfPair(r));
+  // A piece of a stock box has no label of its own: the product's barcode takes it.
+  const usable = free.filter((r) => !isShelfPair(r) || (isBoxPiece(r) && isGtinCode(code)));
   if (!usable.length) return { ok: false, reason: "SHELF", message: SHELF_PAIR_NEEDS_LABEL };
   const same = usable.find((r) => sameTracking(r.tracking, code));
   return { ok: true, row: same ?? [...usable].sort((a, b) => rank(a) - rank(b))[0] };
@@ -75,11 +76,12 @@ export function siblingsOf(parcelKey: string, rows: ShippingRow[], inParcel: Rea
   const others = rows.filter((r) => r.channel !== BOX_CHANNEL && orderParcelKey(r) === parcelKey && !inParcel.has(r.key));
   return others.map((row): Sibling => {
     if (elsewhere.has(row.key)) return { row, state: "IN_PARCEL", here: true, words: "Déjà dans un autre colis ouvert." };
-    if (isPicked(row) && row.pair) return { row, state: "PICKED", here: true, words: "Prélevée : à prendre avec (scanner son étiquette)." };
-    if (row.step === "PICK" && row.pair) return { row, state: "SHELF", here: true, words: `Dans l'entrepôt, à prendre avec : ${locationLabel(row.pair)} (scanner son étiquette).` };
+    const how = isBoxPiece(row) ? "scanner l'article ou sa boîte" : "scanner son étiquette";
+    if (isPicked(row) && row.pair) return { row, state: "PICKED", here: true, words: `Prélevée : à prendre avec (${how}).` };
+    if (row.step === "PICK" && row.pair) return { row, state: "SHELF", here: true, words: `Dans l'entrepôt, à prendre avec : ${locationLabel(row.pair)} (${how}).` };
     if (row.tracking && scanned.some((c) => sameTracking(c, row.tracking))) return { row, state: "SAME_PARCEL", here: true, words: "Dans le même colis entrant : à prendre avec." };
     if (row.step === "ARRIVED") return { row, state: "ARRIVED", here: true, words: `Arrivée${row.tracking ? ` (${row.tracking})` : ""} : à prendre avec.` };
-    if (row.step === "ON_THE_WAY") return { row, state: "ON_THE_WAY", here: false, words: `En route${row.tracking ? ` · suivi ${row.tracking}` : ""}${row.eta ? ` · livraison prévue ${day(row.eta)}` : ""}.` };
+    if (row.step === "ON_THE_WAY") return { row, state: "ON_THE_WAY", here: false, words: `En route${row.eta ? ` · livraison prévue ${day(row.eta)}` : ""}${row.tracking ? ` · suivi ${row.tracking}` : ""}.` };
     if (row.step === "TO_BUY") return { row, state: "TO_BUY", here: false, words: "Pas encore là." };
     if (row.step === "SUPPLIER_CANCELLED") return { row, state: "CANCELLED", here: false, words: "Pas encore là (achat annulé)." };
     return { row, state: "OTHER", here: false, words: row.note ?? "Autre source." };
@@ -89,20 +91,42 @@ export function siblingsOf(parcelKey: string, rows: ShippingRow[], inParcel: Rea
 const digits = (v: string | null | undefined) => String(v ?? "").replace(/\D/g, "").replace(/^0+/, "");
 
 /**
+ * The order a product barcode serves from a stock box (identical pieces, no label on each): the most urgent one.
+ * null: no such order, or a pair bought for an order arrived under this barcode, and that one is probably in hand.
+ */
+export function boxPieceFor(code: string, rows: ShippingRow[], taken: ReadonlySet<string>, pairsInParcels: ReadonlySet<string>): ShippingRow | null {
+  if (!isGtinCode(code)) return null;
+  const open = rows.filter((r) => !taken.has(r.key) && digits(r.gtin) === digits(code));
+  if (open.some((r) => r.step === "ARRIVED")) return null;
+  return open.find((r) => isBoxPiece(r) && !pairsInParcels.has(r.pair!.unitId)) ?? null;
+}
+
+/**
  * A product barcode or a carrier number scanned while the « quelles paires dans ce colis » window is open: the other
- * pair of the order it names. A pair that arrived (or came in the same inbound parcel) is taken by its barcode or its
- * parcel number; a shelf pair only by its own label (handled by the caller), never by a barcode that merely matches.
+ * pair of the order it names. The pair is in the person's hand, whatever the list says of its supply (owner,
+ * 2026-12-18): « pas encore là » refused a pair just unpacked. A shelf pair only by its own label (handled by the
+ * caller), except a piece of a stock box.
  */
 export function siblingForCode(code: string, siblings: Sibling[]): { ok: true; sibling: Sibling } | { ok: false; message: string } {
-  const takes = (s: Sibling) => s.state === "ARRIVED" || s.state === "SAME_PARCEL";
   const gtin = isGtinCode(code) ? digits(code) : "";
   const named = siblings.filter((s) => (gtin ? digits(s.row.gtin) === gtin : sameTracking(code, s.row.tracking)));
-  const free = named.find(takes);
+  const shelf = (s: Sibling) => s.state === "PICKED" || s.state === "SHELF";
+  const takes = (s: Sibling) => s.state !== "IN_PARCEL" && (!shelf(s) || (Boolean(gtin) && isBoxPiece(s.row)));
+  const [free] = named.filter(takes).sort((a, b) => rank(a.row) - rank(b.row));
   if (free) return { ok: true, sibling: free };
-  if (named.some((s) => s.state === "PICKED" || s.state === "SHELF")) return { ok: false, message: SHELF_PAIR_NEEDS_LABEL };
-  if (named.length) return { ok: false, message: "Cette paire de la commande n'est pas encore là." };
+  if (named.some(shelf)) return { ok: false, message: SHELF_PAIR_NEEDS_LABEL };
+  if (named.length) return { ok: false, message: "Cette paire est déjà dans un autre colis ouvert." };
   return { ok: false, message: "Ce code n'est pas une autre paire de cette commande." };
 }
+
+/** The pair came for this order (arrived, or in the same inbound parcel): ticked as the window opens. */
+export const tickedAtOnce = (s: Sibling): boolean => s.state === "ARRIVED" || s.state === "SAME_PARCEL";
+
+/**
+ * A pair of the order the person may tick: in the building and not a labelled shelf pair (that one leaves on its own
+ * label). A piece of a stock box has no label to scan: it may be ticked, never by itself.
+ */
+export const tickable = (s: Sibling): boolean => tickedAtOnce(s) || ((s.state === "PICKED" || s.state === "SHELF") && isBoxPiece(s.row));
 
 /** What to tell the person when a parcel is not whole: the pairs to take with it, or why it can leave alone. */
 export function siblingAdvice(siblings: Sibling[]): { tone: "ok" | "warn"; text: string } | null {

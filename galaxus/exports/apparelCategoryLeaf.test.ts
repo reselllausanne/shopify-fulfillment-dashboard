@@ -64,8 +64,8 @@ describe("apparel category leaves", () => {
       ["Supreme Franklin CFX Pro Batting Glove Black", "accessories", "Handschuhe"],
       ["Nike Country Belt Black/Silver", "accessories", "Gürtel"],
       ["Supreme Box Logo Beanie Black", "beanies", "Mütze"],
-      ["Bearbrick Superalloy Keith Haring 200% Multi", "collectibles", "Sammelfiguren"],
-      ["Youtooz Funneh Vinyl Figure", "collectibles", "Sammelfiguren"],
+      ["Bearbrick Superalloy Keith Haring 200% Multi", "collectibles", "Sammelfigur"],
+      ["Youtooz Funneh Vinyl Figure", "collectibles", "Sammelfigur"],
       ["adidas Predator League Fold-Over Tongue Firm Ground", "sneakers", "Fussballschuhe"],
       ["adidas Campus 00s Core Black", "sneakers", "Sneakers"],
     ];
@@ -112,7 +112,8 @@ describe("apparel category leaves", () => {
     ["adidas World Cup Cleats Black White", "Fussballschuhe"],
     ["Nike Hypervenom 3 EA Sports Fifa 18", "Fussballschuhe"],
     // Other sports filed under "cleats" stay where they were.
-    ["Jordan 1 Retro Golf Triple Black", "Sneakers"],
+    ["Jordan 1 Retro Golf Triple Black", "Golfschuhe"],
+    ["Converse One Star Ox Golf le Fleur Color Block Pack Green", "Sneakers"],
     ["adidas RS15 Elite SG Rugby Lucid Red", "Sneakers"],
     ["Brooks Wire 8 Blue Glow Nightlife Red", "Sneakers"],
   ])("cleats leaf: %s → %s", (title, expected) => {
@@ -142,7 +143,7 @@ describe("apparel category leaves", () => {
 
   it.each([
     ["Oakley Holbrook Sunglasses Matte Black Tortoise", ["accessories", "eyewear", "sunglasses"], "Sonnenbrille"],
-    ["Casio G-Shock GW-9400-1", ["accessories", "watches"], "Uhren"],
+    ["Casio G-Shock GW-9400-1", ["accessories", "watches"], "Armbanduhr"],
     ["Jacquemus Le Bob Gadjo Bow Knotted Bucket Hat Off White", ["accessories", "headwear", "bucket-hats"], "Hut"],
     ["Arc'teryx Bird Head Toque Black", ["accessories", "headwear", "beanies"], "Mütze"],
     ["Supreme The North Face S Logo Nuptse Mitts Black", ["accessories", "other-accessories", "gloves"], "Handschuhe"],

@@ -56,13 +56,21 @@ export function isOutsideReturnWindow(
   return now.getTime() - anchor.getTime() > ms;
 }
 
-/** Map fulfillmentLineItemId → delivery anchor for window checks. */
+/**
+ * Map fulfillmentLineItemId → delivery anchor for window checks.
+ * `realDeliveryOnly` (an order delivered in the EU: the 14 days of the right of withdrawal run from the real delivery):
+ * only Shopify's `deliveredAt` counts. Without it the line has no anchor, so the window cannot refuse it: the
+ * estimate (shipped + 3 business days) never closes the window on an EU customer.
+ */
 export function buildFulfillmentLineDeliveryMap(
-  fulfillments: FulfillmentDeliveryHint[]
+  fulfillments: FulfillmentDeliveryHint[],
+  options: { realDeliveryOnly?: boolean } = {}
 ): Map<string, Date> {
   const map = new Map<string, Date>();
   for (const fulfillment of fulfillments) {
-    const anchor = resolveFulfillmentDeliveryAnchor(fulfillment);
+    const anchor = options.realDeliveryOnly
+      ? parseDate(fulfillment.deliveredAt)
+      : resolveFulfillmentDeliveryAnchor(fulfillment);
     if (!anchor) continue;
     for (const id of fulfillment.fulfillmentLineItemIds ?? []) {
       if (!id) continue;

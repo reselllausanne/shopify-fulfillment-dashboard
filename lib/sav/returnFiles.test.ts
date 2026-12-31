@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, toReturnFile, type ReturnRow } from "./returnFiles";
+import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnCoverage, returnRequestDate, toReturnFile, wholeOrderWithdrawn, type ReturnRow } from "./returnFiles";
 import type { SavLine } from "./rules";
 
 const line = (over: Partial<SavLine> = {}): SavLine => ({
@@ -127,5 +127,35 @@ describe("the request date the 14 days are counted to", () => {
     const f = toReturnFile(row(), [line({ deliveredAt: null })]);
     expect(f.deliveredAt).toBeNull();
     expect(quoteReturnFile(f, { currency: "CHF", countryCode: "CH" })).toMatchObject({ days: null, lastDay: null });
+  });
+});
+
+describe("does a return bring the whole order back, before and after its refund", () => {
+  const samba = line({ id: "222", title: "adidas Samba OG", size: "40", sku: "B75806-40" });
+  const refunded = { opsRefund: { method: "original", amount: 135 } };
+  it("gives the same answer once the file is refunded and the shop has taken its line off the order", () => {
+    expect(returnCoverage(toReturnFile(row(), [line()]), [line()])).toBe("WHOLE");
+    const gone = [line({ stage: "REMOVED" })];
+    expect(returnCoverage(toReturnFile(row({ localStatus: "completed", rawJson: { ...(row().rawJson as object), ...refunded } }), gone), gone)).toBe("WHOLE");
+    // Not refunded and nothing left on the order: the sheet cannot tell.
+    expect(returnCoverage(toReturnFile(row(), gone), gone)).toBe("UNKNOWN");
+  });
+  it("a refunded file never counts what is still on the order as coming back", () => {
+    // One unit of two sent back and refunded: the shop shows one unit left, the customer keeps it.
+    const left = [line({ quantity: 1 })];
+    expect(returnCoverage(toReturnFile(row({ localStatus: "completed", rawJson: { ...(row().rawJson as object), ...refunded } }), left), left)).toBe("PARTIAL");
+    const kept = [line({ stage: "REMOVED" }), samba];
+    expect(returnCoverage(toReturnFile(row({ localStatus: "completed", rawJson: { ...(row().rawJson as object), ...refunded } }), kept), kept)).toBe("PARTIAL");
+  });
+  it("wholeOrderWithdrawn: delivered in the EU, of the customer's own will, nothing kept, parcel back with us", () => {
+    const file = (over: Partial<ReturnRow> = {}) => toReturnFile(row(over), [line()]);
+    expect(wholeOrderWithdrawn({ shippingCountry: "FR", lines: [line()] }, [file()])).toBe(true);
+    expect(wholeOrderWithdrawn({ shippingCountry: "fr", lines: [line()] }, [file({ localStatus: "inspecting" })])).toBe(true);
+    expect(wholeOrderWithdrawn({ shippingCountry: "CH", lines: [line()] }, [file()])).toBe(false);
+    expect(wholeOrderWithdrawn({ shippingCountry: "FR", lines: [line(), samba] }, [file()])).toBe(false);
+    expect(wholeOrderWithdrawn({ shippingCountry: "FR", lines: [line()] }, [file({ returnReasonCode: "WRONG_ITEM" })])).toBe(false);
+    expect(wholeOrderWithdrawn({ shippingCountry: "FR", lines: [line()] }, [file({ localStatus: "pending_receipt" })])).toBe(false);
+    expect(wholeOrderWithdrawn({ shippingCountry: "FR", lines: [line()] }, [file({ externalReturnId: "undeliverable:8101" })])).toBe(false);
+    expect(wholeOrderWithdrawn({ shippingCountry: "FR", lines: [line()] }, [])).toBe(false);
   });
 });

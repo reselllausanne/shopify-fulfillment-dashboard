@@ -21,7 +21,7 @@ import { isTerminalStockxBuyStatus } from "@/lib/stockxBuyer/terminalStatus";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 import { slugKindConflict } from "@/lib/stockxBuyer/slugSanity";
 import { loadBuyerExchangeView } from "@/lib/sav/exchangeBuyer";
-import { lineLockedByExchange, type BuyerExchangeView } from "@/lib/sav/exchangeState";
+import { lineBoughtByHand, lineLockedByExchange, type BuyerExchangeView } from "@/lib/sav/exchangeState";
 
 export type ShopifyJob = {
   key: string;
@@ -247,7 +247,7 @@ type Cache = Record<string, { at: number; lines: CachedLine[]; shipCountry?: str
 const AUTO_BUY_COUNTRIES: ReadonlySet<string> = new Set(["CH", "LI"]);
 
 /** One phone alert per line, not one per day (the alert store forgets a key after 30 days). */
-const ABROAD_ALERT_TTL_MS = 30 * 24 * 3600_000;
+const BY_HAND_ALERT_TTL_MS = 30 * 24 * 3600_000;
 
 /** Pure. An order without a delivery address (in-store sale, pickup) is a Swiss one. */
 export function shipsOutsideAutoBuy(country: string | null | undefined): boolean {
@@ -420,12 +420,11 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
   const cache = await readJson<Cache>(LINES_CACHE, {});
   const names = opts.only ? Array.from(new Set([...opts.only].flatMap((n) => [n, n.replace(/^#/, ""), normName(n)]))) : null;
   // Size exchanges (lib/sav/exchange.ts): a new size handed over is bought even on an order older than the window;
-  // a new size not handed over yet (pair not back and checked ok, difference not paid) is never bought.
-  const exchanges: BuyerExchangeView | null = await loadBuyerExchangeView().catch((e: Error) => {
-    log(`shopify exchanges lookup failed: ${e.message}`);
-    return null;
-  });
-  const exchangeOrders = exchanges ? [...exchanges.released.keys()].flatMap((n) => [n, n.replace(/^#/, "")]) : [];
+  // a new size not handed over yet (pair not back and checked ok, difference not paid) is never bought, nor one a
+  // person buys elsewhere. Throws when they cannot be read, like the SAV cancellations below: the caller stops the
+  // pass, a line that must not be bought here is never bought by mistake.
+  const exchanges: BuyerExchangeView = await loadBuyerExchangeView();
+  const exchangeOrders = [...exchanges.released.keys()].flatMap((n) => [n, n.replace(/^#/, "")]);
   const orders = await prisma.shopifyOrder.findMany({
     where: {
       cancelledAt: null,
@@ -478,13 +477,14 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
   ];
 
   const skipOrders = shopifySkipOrders();
+  const savCancelled = await loadSavCancelledLines(ordered.map((o) => o.orderName));
   for (const order of ordered) {
     if (jobs.length >= stopAfter) break;
     const orderName = normName(order.orderName);
     if (skipOrders.has(orderName)) continue;
     const isLinked = linkedNames.has(order.orderName);
     // Lines read before a size exchange was handed over do not have the new size: read again.
-    const releasedAt = exchanges?.released.get(orderName) ?? 0;
+    const releasedAt = exchanges.released.get(orderName) ?? 0;
     if (cache[orderName] && cache[orderName]!.at < releasedAt) delete cache[orderName];
     let lines: CachedLine[] | undefined = cacheEntryFresh(cache[orderName], Date.now(), order.createdAt.getTime())
       ? cache[orderName]!.lines
@@ -511,7 +511,11 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
         log(`shopify skip ${orderName} line_skip ${line.title.slice(0, 60)}`);
         continue;
       }
-      if (exchanges && lineLockedByExchange(exchanges, orderName, { lineItemId: line.lineItemId, sku: line.sku })) {
+      if (lineCancelledBySav(savCancelled, line.lineItemId)) {
+        log(`shopify skip ${orderName} cancelled_by_sav ${line.title.slice(0, 60)}`);
+        continue;
+      }
+      if (lineLockedByExchange(exchanges, orderName, { lineItemId: line.lineItemId, sku: line.sku })) {
         log(`shopify skip ${orderName} exchange_not_released ${line.title.slice(0, 60)}`);
         continue;
       }
@@ -521,25 +525,18 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
       }
       // Lines that never become jobs still get a DB verdict (deduped 24 h): the ops console
       // must see "taille introuvable" / "pas sur StockX" instead of nothing.
-      const queueSkip = async (status: string, reason: string, detail: string | null) => {
+      const queueSkip = async (status: string, reason: string, detail: string | null, link?: string | null) => {
         // Never let an order sit silently for days: push one alert per line per day.
-        if (reason === "abroad_by_hand") {
+        if (reason === "abroad_by_hand" || reason === "exchange_by_hand") {
+          const abroad = reason === "abroad_by_hand";
           await notifyNtfy({
-            title: `Commande ${orderName} hors Suisse: achat manuel`,
+            title: abroad ? `Commande ${orderName} hors Suisse: achat manuel` : `Échange ${orderName} : à acheter à la main`,
             message: `${line.title.slice(0, 80)} (${line.sizeEU || "?"}) — ${detail ?? ""}`,
             priority: "default",
-            tags: ["earth_africa"],
+            tags: [abroad ? "earth_africa" : "arrows_counterclockwise"],
             dedupeKey: `queueskip:${line.lineItemId ?? orderName}:${reason}`,
-            dedupeTtlMs: ABROAD_ALERT_TTL_MS,
-          }).catch(() => undefined);
-        }
-        if (status === "needs_review" && (reason === "no_slug" || reason === "no_size")) {
-          await notifyNtfy({
-            title: `Shopify ${orderName} non achetable`,
-            message: `${line.title.slice(0, 80)} — ${reason}${detail ? ` (${detail.slice(0, 60)})` : ""}${line.express ? " — EXPRESS" : ""}`,
-            priority: line.express ? "high" : "default",
-            tags: ["warning"],
-            dedupeKey: `queueskip:${line.lineItemId ?? orderName}:${reason}:${new Date().toISOString().slice(0, 10)}`,
+            dedupeTtlMs: BY_HAND_ALERT_TTL_MS,
+            ...(link ? { click: link } : {}),
           }).catch(() => undefined);
         }
         return recordVerdict({
@@ -562,6 +559,13 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
         continue;
       }
       if (line.lineItemId && (await lineLinkState(line.lineItemId)) !== "none") continue;
+      // Exchange the SAV recorded as « achat à la main » (cheaper elsewhere): never bought here at the StockX price.
+      const byHand = opts.only ? null : lineBoughtByHand(exchanges, orderName, { sku: line.sku });
+      if (byHand) {
+        log(`shopify skip ${orderName} exchange_by_hand ${line.title.slice(0, 60)}`);
+        await queueSkip("needs_review", "exchange_by_hand", `Paire revenue et contrôlée. ${byHand.seenAt ? `Vu à ${byHand.seenAt} à l'échange.` : "Moins cher ailleurs que sur StockX."}`, byHand.url);
+        continue;
+      }
       // Orders delivered abroad are bought by hand. A run started on named orders (`--orders=#8231`) is that hand.
       if (!opts.only) {
         const entry = cache[orderName];
@@ -675,6 +679,27 @@ export async function fulfillmentByLineId(ids: string[]): Promise<Map<string, st
   return map;
 }
 
+/**
+ * Lines the SAV cancelled and refunded from the order sheet (SavAction, lib/sav/actions.ts). The lines of an order are
+ * cached without expiry, and a cancelled supplier order is bought again on its own: a line paid back to the customer
+ * must never be bought after that. Numeric ids. Throws when the table cannot be read: the caller stops the pass.
+ */
+export async function loadSavCancelledLines(orderNames: string[]): Promise<Set<string>> {
+  const names = [...new Set(orderNames.map(normName))];
+  if (!names.length) return new Set();
+  const rows = await prisma.savAction.findMany({
+    where: { action: "CANCEL", status: "DONE", orderName: { in: names } },
+    select: { lineId: true },
+  });
+  return new Set(rows.map((r) => String(r.lineId ?? "").replace(/\D/g, "")).filter(Boolean));
+}
+
+/** Pure. */
+export function lineCancelledBySav(cancelled: ReadonlySet<string>, lineItemId: string | null | undefined): boolean {
+  const id = String(lineItemId ?? "").replace(/\D/g, "");
+  return Boolean(id) && cancelled.has(id);
+}
+
 const cleanSize = (raw: string | null | undefined): string =>
   stripUsTitlePrefix(String(raw ?? "")).replace(/^EU\s*/i, "").trim();
 
@@ -748,11 +773,16 @@ export async function buildCancelRebuyJobs(opts: {
       ? prisma.orderMatch.findMany({ where: { ...cancelledWhere, id: { in: extraIds } }, select })
       : Promise.resolve([]),
   ]);
+  const savCancelled = await loadSavCancelledLines([...byAge, ...byAlert].map((m) => m.shopifyOrderName));
   const seen = new Set<string>();
   const matches = [...byAge, ...byAlert].filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
   const out: ShopifyJob[] = [];
   const ready: typeof matches = [];
   for (const m of matches) {
+    if (lineCancelledBySav(savCancelled, m.shopifyLineItemId)) {
+      log(`rebuy skip ${m.shopifyOrderName}: cancelled_by_sav`);
+      continue;
+    }
     const window = rebuyWindowAllows({
       orderCreatedAt: m.shopifyCreatedAt ? m.shopifyCreatedAt.getTime() : null,
       cancelledAt: cancelAtById.get(m.id) ?? null,

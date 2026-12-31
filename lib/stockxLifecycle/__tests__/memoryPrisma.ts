@@ -288,6 +288,8 @@ export function createMemoryPrisma() {
     ["shopifyOrder", { unique: [["orderName"]] }],
     ["shopifyFulfillmentRecord", {}],
     ["stockxOrderAlert", { unique: [["scope", "alertType", "refKey"]], nowColumns: ["sentAt"] }],
+    ["savAction", {}],
+    ["marketplaceReturn", {}],
     ["kickDBProduct", {}],
     ["kickDBVariant", {}],
     ["variantMapping", {}],

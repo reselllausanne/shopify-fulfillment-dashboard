@@ -37,6 +37,17 @@ d("void a receiving scan while the batch is still open", () => {
     expect(cancelled.status).toBe("CANCELLED");
   });
 
+  it("the label of a cancelled scan no longer comes out", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const batch = await makeReceivingBatch(w);
+    const r = await receiveOne(w, batch.id, item.id);
+    const jobs = () => w.db.$queryRaw<{ status: string }[]>`SELECT "status" FROM "WarehousePrintJob" WHERE "objectType" = 'UNIT' AND "objectId" = ${r.unit.id}`;
+    expect((await jobs()).map((j) => j.status)).toEqual(["QUEUED"]);
+    await batches.voidReceivedScan(w.db, { opKey: op("void"), unitId: r.unit.id }, w.ctx);
+    expect((await jobs()).map((j) => j.status)).toEqual(["CANCELLED"]);
+  });
+
   it("a closed batch refuses the cancel", async () => {
     const w = await makeWorld();
     const item = await makeItem(w.db);

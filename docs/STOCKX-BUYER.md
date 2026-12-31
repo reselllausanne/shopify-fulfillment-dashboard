@@ -25,6 +25,7 @@ MCP: `scripts/stockx-buyer-mcp.ts`.
 | Prebuy: Gmail receipts (StockX **and GOAT**) + StockX buying list + unlinked match | `prebuyDedupe.ts` |
 | In-flight marker: `attempt` with no result on restart → buying list check, then `needs_review` | `supervisor.ts` |
 | Paid without order number → halt, never retry blind | `policy.ts`, night buyer |
+| Claim of the GOAT buyer, read right after our own `attempt` | `lib/goat/claims.ts` |
 | Single instance lock (`night-buyer.lock`), one Chrome per profile | `galaxusNightBuyer.ts` |
 | Rebuy of a cancelled buy: prebuy check still runs, minus the cancelled order's own receipt / history row (`rebuyOf`); a purchase made after the cancellation blocks; nothing is auto-linked over the cancelled match | `prebuyDedupe.ts` `filterRebuyHits`, `stockxCheckout.ts` |
 
@@ -63,15 +64,23 @@ product, cached 4 min in-process): one all-in per lane, the same numbers the lan
 `STOCKX_BUYER_LIVE_GATE=0` disables it. Counters `liveGatePass` / `liveGateRefused` /
 `liveGateUnavailable` are in `status.json`.
 
-## GOAT watch (alert only)
+## GOAT before StockX is paid
 
-Before each buy, the pckt cached GOAT catalog (`/v1/catalog/goat/search` + `/product`, USD, US
-size; KicksDB `/goat/products` only when `STX_DATA_SOURCE` is not `pckt`) gives the lowest ask. All-in estimate =
-`(ask + GOAT_SHIP_USD) * GOAT_USD_CHF * (1 + GOAT_IMPORT_VAT) + GOAT_IMPORT_FEE_CHF` (defaults 50 USD,
-0.80, 8.1 %, 20 CHF: Théo's rule 2026-12-21). If it beats the StockX all-in by
-`GOAT_MIN_SAVING_CHF` (30) and `GOAT_MIN_SAVING_PCT` (12%): Slack alert, StockX buy of that pair
-pauses `GOAT_HOLD_MINUTES` (30), then resumes by itself. `buyer_hold` blocks it for good.
-The buyer never buys on GOAT.
+This buyer never buys on GOAT; the GOAT buyer does when it is on (`docs/GOAT-BUYER.md`), and this one lets go of any pair the
+other has claimed (`takenByGoat`).
+
+Before each buy the pair is looked up on GOAT: product by style id (pckt catalogue), then GOAT itself for a delivery to
+Switzerland. All-in = `(ask + GOAT_SHIP_USD) * GOAT_USD_CHF * (1 + GOAT_IMPORT_VAT) + GOAT_IMPORT_FEE_CHF` (50 USD, rate
+of the day, 8.1 %, 20 CHF). StockX's side is the live checkout total.
+
+- **By hand** (`goat_cheaper`, `goatPlan`): the size is on sale at a GOAT price (`pckt/README.md`), GOAT is at least 12 %
+  and 15 CHF cheaper, and StockX would leave under 5 % of the sale. Not bought on StockX: the pair waits in « À acheter »
+  with its GOAT link, up to 48 h; then StockX is accepted within the usual loss rule. Never for express, a cancelled pair
+  bought again, or an order older than 72 h.
+- **Pause**: GOAT cheaper by `GOAT_MIN_SAVING_CHF` (30) and `GOAT_MIN_SAVING_PCT` (12 %) but StockX still pays: Slack alert,
+  `GOAT_HOLD_MINUTES` (30), then StockX. `buyer_hold` blocks it for good.
+
+A line cap or a line override buys on StockX anyway.
 
 ## Failure learning
 
@@ -95,7 +104,21 @@ npx tsx scripts/stockx-buyer.ts halt "why" | resume | stop
 ```
 
 State lives in `.data/stockx-buyer/` (`buyer.on`, `buyer.halt`, `ledger.jsonl`, `status.json`,
-`report.md`, `learnings.jsonl`). Remove `buyer.on` to stop after the current pair.
+`report.md`, `learnings.jsonl`).
+
+## On, off, paused
+
+- **`buyer.on` is a person's switch.** `stockx-buyer.ts start` / `stop [why]`; `stop` leaves `buyer.off.json` (when, why)
+  and the buyer stays off until `start`. No machine writes or removes it. The loop of `docker-entrypoint.sh` always runs:
+  the switch alone is enough, no `run --force` needed.
+- **`buyer.pause` is a machine's.** The buyer steps aside while the file exists and is younger than 45 min, then comes back
+  by itself, whatever happened to the machine that wrote it.
+- **StockX session:** `scripts/stockx-selfheal.sh` runs on the host (`deploy/systemd/stockx-selfheal.service`, enabled at
+  boot). Every 20 min: under 3 h of token, a real renewal (the old `token` cookie is left out, else StockX gives the same
+  one back until it is dead). Login asked → autonomous login, the buyer keeps buying on the old token and is paused only
+  for the swap. Test: `bash scripts/stockx-selfheal.test.sh` (Linux).
+- **The phone rings** (`aliveWatch.ts`, ops background worker, every 5 min) when the switch is off and nobody asked, when
+  there is no sign of life for 20 min, when a pause lasts over an hour, or 12 h after a stop by hand.
 
 ## MCP
 
@@ -135,6 +158,16 @@ each `run`; read at process start only, so `stop` + `start` after editing it).
 Data files next to `buyer.env`: `line-overrides.json` (forced Galaxus lines, the only way
 warehouse lines get bought: `lineId`, `capChf`, `maxUnits`), `line-caps.json` (cap per Galaxus
 order id), `until-include.txt` (orders allowed past `UNTIL`), `stockx-never-buy.json`.
+
+**What the phone says** (`troubleWatch.ts`, one voice for every pair not bought):
+
+- a pair that a person must handle rings once, the day it happens, with its reason in words and what to do: too expensive
+  (sale, price seen), no seller, by hand, forgotten;
+- **every morning from 08:00, the whole list again**, until each pair is bought, refunded or closed. A message missed or not
+  understood comes back the next day. Orders older than 45 days and lots of 4 pieces and more are only counted. The touch opens « À acheter »;
+- « Trouvée dans une autre boutique » only for the same barcode (`lib/unbuyableRefund/elsewhere.ts`).
+
+The separate alerts (stuck, review, late Express, supplier refund, morning report) are gone: they said the same thing in five ways.
 
 ntfy pushes dedupe per key for 24 h (`lib/notify/ntfy.ts`), never forever.
 
@@ -182,6 +215,5 @@ spend cap). Default `0`: warehouse lines are bought only through `line-overrides
 
 ## Not covered yet
 
-- GOAT checkout worker (alert only).
 - Shopify margin fallback to the other lane after Review Order (margin gate fails closed).
 - Alerting channel needs `STOCKX_ALERT_SLACK_WEBHOOK_URL` (or `SLACK_WEBHOOK_URL`).

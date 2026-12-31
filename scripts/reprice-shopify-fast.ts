@@ -54,12 +54,16 @@ import {
   type SnapshotVariantNode,
 } from "@/shopify/bulk/variantSnapshot";
 import { chunkJsonlLines, runBulkMutation, type BulkMutationRun } from "@/shopify/bulk/bulkMutation";
-import { computeStxSellPrices, pickShopifyVariantBySize } from "@/shopify/stx/syncShopifyStxPrices";
+import { computeStxSellPrices, pickShopifyVariantBySize, sizeLabelKey, sizesContradict, stockxSizeName } from "@/shopify/stx/syncShopifyStxPrices";
 import { lotCountFromHandle, sameLotSize } from "@/shopify/stx/lotHandle";
+import { buildBarcodeOwners, sizeMatchAllowed } from "@/shopify/stx/sharedPages";
 import { isAdminOnlyShopifyVariant } from "@/shopify/protection/adminOnlyProducts";
 import { cleanGtin } from "@/shopify/restock/gtinNormalize";
 import { ONLINE_LOCATION, PHYSICAL_LOCATIONS } from "@/shopify/inventory/locationConfig";
 import { readLastPushedExpress, sameShopifyPush, shopifyPushMetadata } from "@/shopify/stx/lastPushed";
+import { linkSizes, type PageSize } from "@/shopify/stx/unbarcodedSweep";
+import { goneVariants, readGaps, writeGaps } from "@/shopify/stx/pageGaps";
+import { planWebStockSweep } from "@/shopify/stx/webStockSweepPlan";
 
 /** Zero-padding-tolerant GTIN key (UPC-A vs EAN-13 vs GTIN-14). */
 function gtinKey(value: string | null | undefined): string {
@@ -80,7 +84,7 @@ const LIMIT = num("limit", 1000);
 const SHARDS = Math.max(1, Math.floor(num("shards", 1)));
 const SHARD = Math.min(SHARDS - 1, Math.floor(num("shard", 0)));
 const SKIP_FRESH_HOURS = num("skip-fresh-hours", 24);
-const MAX_PRICE = num("max-price", 5000);
+const MAX_PRICE = num("max-price", 20_000);
 const PROGRESS_EVERY = Math.max(1, Math.floor(num("progress-every", 200)));
 /** Parallel Shopify product pipelines (shared rate limiter). Default 1. */
 const CONCURRENCY = Math.max(1, Math.min(24, Math.floor(num("concurrency", 1))));
@@ -102,10 +106,19 @@ const NO_READ = !VERIFY_BULK && process.argv.includes("--no-read");
 /** Product reads allowed per run in --no-read mode (rows never stamped). */
 const MAX_READS = Math.max(0, Math.floor(num("max-reads", 300)));
 /** Drift mode: also sizes that fell to stock 0 (express removal + Website stock 0). */
+/** Sizes sent and not yet recorded: a deploy in between left the site and our record apart, without anybody knowing. */
+const IN_FLIGHT_PATH = process.env.SHOPIFY_IN_FLIGHT_PATH ?? ".data/shopify-in-flight.json";
+/** Sizes a former pass was sending when it was cut: what their page shows is not known, everything is sent again. */
+let unsure = new Set<string>();
+/** Every record is checked against the size it names, also those of sizes sold out: once, when the pairing rule changes. */
+const ALL_LINKS = process.argv.includes("--all-links");
+const PAGE_GAPS_PATH = process.env.SHOPIFY_PAGE_GAPS_PATH ?? ".data/shopify-page-gaps.json";
 /** Most express options the verify sweep may remove in one pass (safety cap). */
 const EXPRESS_SWEEP_MAX = Math.max(0, num("express-sweep-max", 15000));
-/** Most Website-stock zeroings the verify sweep may send in one pass (safety cap). */
-const WEB_STOCK_SWEEP_MAX = Math.max(0, num("web-stock-sweep-max", 5000));
+/** Most Website-stock zeroings the verify sweep sends in one pass; the rest goes out the next pass. */
+const WEB_STOCK_SWEEP_MAX = Math.max(0, num("web-stock-sweep-max", 45_000));
+/** Above this share of the in-stock catalogue the sweep list is treated as a broken query: nothing sent. */
+const WEB_STOCK_SWEEP_MAX_SHARE = Math.min(1, num("web-stock-sweep-max-share", 0.05));
 const INCLUDE_SOLD_OUT = ONLY_DRIFTED && process.argv.includes("--include-sold-out");
 /** Website-stock location written by the bulk feed (1 with an ask, 0 without). */
 const ONLINE_LOCATION_ID = ONLINE_LOCATION.id;
@@ -260,8 +273,19 @@ function readStampMeta(meta: unknown): { locked: boolean; webStock: number | nul
  */
 let RUN_READ_AT = new Date();
 
-/** One statement per product: row-by-row upserts made a full pass take days. */
-async function stampListingState(rows: StampRow[], productGid: string): Promise<void> {
+/**
+ * The key of a size's listing record. A size without barcode has no provider key: it was never recorded, so the
+ * short passes did not see it and its stock was never taken off (2026-12-30, #8265). Its StockX id does the job.
+ */
+function stampKey(row: { providerKey: string | null; supplierVariantId: string }): string {
+  return row.providerKey ?? row.supplierVariantId;
+}
+
+type PageStamp = StampRow & { productGid: string };
+const STAMP_BATCH = 1000;
+
+/** One statement per batch: row-by-row upserts made a full pass take days. */
+async function stampListingState(rows: PageStamp[]): Promise<void> {
   if (rows.length === 0) return;
   const unique = Array.from(new Map(rows.map((r) => [r.providerKey, r])).values());
   try {
@@ -270,14 +294,14 @@ async function stampListingState(rows: StampRow[], productGid: string): Promise<
          ("id", "channel", "providerKey", "supplierVariantId", "gtin", "externalVariantId",
           "externalProductId", "externalInventoryItemId", "externalLocationId", "lastPushedPrice",
           "lastPushedStock", "metadataJson", "lastSyncedAt", "lastError", "createdAt", "updatedAt")
-       SELECT gen_random_uuid()::text, 'SHOPIFY', v.pk, v.sv, v.gtin, v.vid, $6::text, v.inv,
+       SELECT gen_random_uuid()::text, 'SHOPIFY', v.pk, v.sv, v.gtin, v.vid, v.pid, v.inv,
               CASE WHEN v.stock IS NULL THEN NULL ELSE $10::text END, v.price, NULL,
               jsonb_build_object('expressPrice', v.express, 'locked', v.locked)
                 || CASE WHEN v.stock IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('webStock', v.stock) END,
               $12::timestamptz, NULL, now(), now()
        FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::numeric[], $7::numeric[],
-                   $8::text[], $9::boolean[], $11::int[])
-            AS v(pk, sv, gtin, vid, price, express, inv, locked, stock)
+                   $8::text[], $9::boolean[], $11::int[], $6::text[])
+            AS v(pk, sv, gtin, vid, price, express, inv, locked, stock, pid)
        ON CONFLICT ("channel", "providerKey") DO UPDATE SET
          "supplierVariantId" = EXCLUDED."supplierVariantId",
          "gtin" = EXCLUDED."gtin",
@@ -295,7 +319,7 @@ async function stampListingState(rows: StampRow[], productGid: string): Promise<
       unique.map((r) => r.gtin),
       unique.map((r) => r.variantId),
       unique.map((r) => r.price),
-      productGid,
+      unique.map((r) => r.productGid),
       unique.map((r) => r.expressPrice),
       unique.map((r) => r.inventoryItemId ?? null),
       unique.map((r) => r.locked === true),
@@ -305,7 +329,7 @@ async function stampListingState(rows: StampRow[], productGid: string): Promise<
     );
   } catch (err) {
     // best-effort bookkeeping: the next pass re-reads these rows
-    console.error(`  stamp failed ${productGid}:`, err instanceof Error ? err.message.slice(-200) : err);
+    console.error(`  stamp failed (${unique.length} sizes, ${unique[0]!.productGid}…):`, err instanceof Error ? err.message.slice(-200) : err);
   }
 }
 
@@ -314,6 +338,7 @@ function isPriceDrifted(r: Row): boolean {
     // Sold out on StockX: worth a pass only when our last write left an express option or
     // Website stock on Shopify. Never-stamped sizes wait for the nightly bulk verify.
     if (r.lastPushedPrice == null || !r.externalVariantId) return false;
+    if (unsure.has(r.supplierVariantId)) return true;
     const lastExpress = readLastPushedExpress(r.lastPushedMeta);
     return lastExpress === undefined || lastExpress !== null || (readStampMeta(r.lastPushedMeta).webStock ?? 0) > 0;
   }
@@ -329,6 +354,9 @@ function isPriceDrifted(r: Row): boolean {
     productHandle: r.productHandle,
   });
   if (computed.normalSell == null) return false;
+  if (unsure.has(r.supplierVariantId)) return true;
+  // Back in stock at the price the page already shows: still to be put on sale again.
+  if (readStampMeta(r.lastPushedMeta).webStock === 0) return true;
   return !sameShopifyPush(
     { price: r.lastPushedPrice, express: readLastPushedExpress(r.lastPushedMeta) },
     computed
@@ -361,16 +389,39 @@ async function main() {
   // Drift: pick recently changed sizes on the SupplierVariant.updatedAt index first, then
   // join only those ids. Filtering inside the catalogue join scans every size and times out
   // when the DB is IO-bound. Older drift is covered by the full shard passes.
-  const driftIds = ONLY_DRIFTED
-    ? (
-        await prisma.$queryRawUnsafe<Array<{ id: string }>>(`
+  // Half an hour of changes per statement: 135 000 changes in one read outran the pool's 2 minutes, and no price or
+  // stock left for the shop for over two hours on 2026-12-30.
+  const driftIds: string[] = [];
+  if (ONLY_DRIFTED) {
+    const slices = Math.round(DRIFT_WINDOW_HOURS) * 2;
+    for (let i = slices; i > 0; i -= 1) {
+      const got = await prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '300s'`);
+          return tx.$queryRawUnsafe<Array<{ id: string }>>(`
           SELECT "supplierVariantId" AS id FROM "SupplierVariant"
-          WHERE "updatedAt" > NOW() - INTERVAL '${Math.round(DRIFT_WINDOW_HOURS)} hours'
+          WHERE "updatedAt" > $1::timestamptz AT TIME ZONE 'UTC'
+            ${i > 1 ? `AND "updatedAt" <= $2::timestamptz AT TIME ZONE 'UTC'` : "AND $2::timestamptz IS NOT NULL"}
             ${INCLUDE_SOLD_OUT ? "" : "AND stock > 0"}
             AND "supplierVariantId" LIKE 'stx_%'
-            AND "manualLock" IS DISTINCT FROM TRUE`)
-      ).map((r) => r.id)
-    : [];
+            AND "manualLock" IS DISTINCT FROM TRUE`, new Date(startedAt - i * 1_800_000), new Date(startedAt - (i - 1) * 1_800_000));
+        },
+        { timeout: 330_000, maxWait: 30_000 }
+      );
+      for (const r of got) driftIds.push(r.id);
+    }
+  }
+  if (ONLY_DRIFTED && BULK_PUSH && APPLY) {
+    unsure = new Set(readGaps(IN_FLIGHT_PATH).keys());
+    if (unsure.size > 0) {
+      const list = [...unsure];
+      for (let i = 0; i < list.length; i += 5000)
+        await prisma.$executeRawUnsafe(`UPDATE "ChannelListingState" SET "lastSyncedAt" = NULL WHERE "channel" = 'SHOPIFY' AND "supplierVariantId" = ANY($1::text[])`, list.slice(i, i + 5000));
+      const already = new Set(driftIds);
+      for (const id of list) if (!already.has(id)) driftIds.push(id);
+      console.log(`Pass cut while sending: ${unsure.size} sizes sent again`);
+    }
+  }
   if (ONLY_DRIFTED) console.log(`Drift candidates (changed < ${Math.round(DRIFT_WINDOW_HOURS)}h): ${driftIds.length}`);
   if (ONLY_DRIFTED && driftIds.length === 0) return;
   const driftParams = ONLY_DRIFTED ? [driftIds] : [];
@@ -481,7 +532,7 @@ async function main() {
     INNER JOIN "KickDBProduct" p ON p."id" = kv."productId"
     INNER JOIN "ShopifySyncState" sss ON sss."kickdbProductId" = p."kickdbProductId"
     LEFT JOIN "ChannelListingState" cls
-      ON cls."channel" = 'SHOPIFY' AND cls."supplierVariantId" = sv."supplierVariantId"
+      ON cls."channel" = 'SHOPIFY' AND cls."providerKey" = COALESCE(sv."providerKey", sv."supplierVariantId")
     WHERE ${INCLUDE_SOLD_OUT ? "TRUE" : "sv.stock > 0"}
       AND sv."manualLock" IS DISTINCT FROM TRUE
       AND sv."supplierVariantId" LIKE 'stx_%'
@@ -540,7 +591,10 @@ async function main() {
   // Sizes whose formula price equals our last push are skipped without a Shopify
   // read; external overwrites of those are caught by the --verify-bulk pass.
   const dbDiff = MODE === "db-diff" || MODE === "drift";
-  const loaded = dbDiff ? rows.filter(isPriceDrifted) : rows;
+  const gaps = readGaps(PAGE_GAPS_PATH);
+  const drifted = dbDiff ? rows.filter(isPriceDrifted) : rows;
+  // A size its page does not have: nothing to write, and no reason to read the page again.
+  const loaded = NO_READ ? drifted.filter((r) => r.externalVariantId || !gaps.has(r.supplierVariantId)) : drifted;
   const neverPushed = loaded.filter((r) => r.lastPushedPrice == null).length;
 
   // Group rows by Shopify product. Barcode map for primary match; full list for
@@ -564,7 +618,7 @@ async function main() {
   }
 
   console.log(
-    `Rows: ${rows.length}${dbDiff ? ` | drifted: ${loaded.length} (never pushed: ${neverPushed})` : ""} | products: ${byProduct.size}`
+    `Rows: ${rows.length}${dbDiff ? ` | drifted: ${loaded.length} (never pushed: ${neverPushed}, not on their page: ${drifted.length - loaded.length})` : ""} | products: ${byProduct.size}`
   );
   if (byProduct.size === 0) {
     console.log(formatShopifyApiMetricsLine(`SHOPIFY_API][${MODE}`));
@@ -585,8 +639,8 @@ async function main() {
     );
     snapshot.clear();
   }
-  /** Shopify variants a DB row was paired with this run (the verify sweep leaves them alone). */
-  const pairedVariantIds = new Set<string>();
+  /** Shopify variants a DB row was paired with this run, and that row (the verify sweep leaves them alone). */
+  const pairedVariantIds = new Map<string, string>();
   let productsMissingInSnapshot = 0;
   let verifiedStampSkipped = 0;
 
@@ -603,13 +657,19 @@ async function main() {
   let productErrors = 0;
   let productsFromStamp = 0;
   let productsDeferredNoRead = 0;
+  /** Pages out of reads whose recorded sizes went out all the same. */
+  let productsPartly = 0;
+  const gapsFound: string[] = [];
+  /** Records that point to a size their page no longer has, or to another size. */
+  const goneRecords: Array<{ supplierVariantId: string | null; variantId: string }> = [];
   let readsUsed = 0;
 
   // Sizes without an express ask first: a wrong express option costs the most.
   const withoutExpress = (b: { rows: Row[] }) => b.rows.filter((r) => r.expressBuyPrice == null).length;
-  const productEntries = Array.from(byProduct.entries()).sort(
-    (a, b) => withoutExpress(b[1]) - withoutExpress(a[1])
-  );
+  // Short passes read a limited number of pages: drawn at random, so that none is always the last.
+  const productEntries = NO_READ
+    ? Array.from(byProduct.entries(), (e) => ({ e, k: Math.random() })).sort((a, b) => a.k - b.k).map((x) => x.e)
+    : Array.from(byProduct.entries()).sort((a, b) => withoutExpress(b[1]) - withoutExpress(a[1]));
   // Physically held variants keep their express option. Loaded once, not per product.
   const physicalVariantIds = new Set(
     (
@@ -624,18 +684,33 @@ async function main() {
   // "4x Lot"). A size of such a page is never priced from its stamp: the page is read so the lot-size
   // guard below sees its real handle. 2026-12-23: a 4x Lot page sold at the single's 155 instead of 362,
   // the drift pass pushed the single's stamp onto it between two nightly checks.
+  const sharedPages = await prisma.$queryRawUnsafe<Array<{ id: string; handles: string[]; products: string[] }>>(
+    `SELECT "shopifyProductId" AS id, array_agg(DISTINCT "shopifyHandle") AS handles,
+            array_agg(DISTINCT "kickdbProductId") AS products
+       FROM "ShopifySyncState"
+      WHERE "syncStatus" = 'synced' AND "shopifyProductId" IS NOT NULL
+      GROUP BY 1
+     HAVING count(DISTINCT "kickdbProductId") > 1`
+  );
   const mixedLotProducts = new Set(
-    (
-      await prisma.$queryRawUnsafe<Array<{ id: string; handles: string[] }>>(
-        `SELECT "shopifyProductId" AS id, array_agg(DISTINCT "shopifyHandle") AS handles
-           FROM "ShopifySyncState"
-          WHERE "syncStatus" = 'synced' AND "shopifyProductId" IS NOT NULL AND "shopifyHandle" IS NOT NULL
-          GROUP BY 1
-         HAVING count(DISTINCT "kickdbProductId") > 1`
-      )
-    )
-      .filter((r) => new Set((r.handles ?? []).map((h) => lotCountFromHandle(h))).size > 1)
+    sharedPages
+      .filter((r) => new Set((r.handles ?? []).filter(Boolean).map((h) => lotCountFromHandle(h))).size > 1)
       .map((r) => toProductGid(r.id))
+  );
+  // Pages that two StockX products point to (men's and women's version): never priced from the stamp,
+  // which may sit on the other product's size, and never matched by size number onto its barcode.
+  const sharedProducts = new Set(sharedPages.map((r) => toProductGid(r.id)));
+  const barcodeOwners = buildBarcodeOwners(
+    sharedPages.length === 0
+      ? []
+      : await prisma.$queryRawUnsafe<Array<{ slug: string | null; gtin: string | null; ean: string | null }>>(
+          `SELECT p."urlKey" AS slug, v."gtin", v."ean"
+             FROM "KickDBProduct" p
+             JOIN "KickDBVariant" v ON v."productId" = p."id"
+            WHERE p."kickdbProductId" = ANY($1::text[]) AND (v."gtin" IS NOT NULL OR v."ean" IS NOT NULL)`,
+          sharedPages.flatMap((r) => r.products)
+        ),
+    gtinKey
   );
   let nextIdx = 0;
 
@@ -644,6 +719,8 @@ async function main() {
   type PendingStamp = { stamp: StampRow; productGid: string; refs: Array<{ op: BulkOp; index: number }> };
   const bulkLines: Record<BulkOp, Record<string, unknown>[]> = { price: [], metaSet: [], metaDelete: [], stock: [] };
   const pendingStamps: PendingStamp[] = [];
+  /** Sizes the full check takes off the site: their record says 0 once Shopify accepted it. */
+  const sweptLines: Array<{ variantId: string; index: number }> = [];
   const bulkPushed: Record<BulkOp, number> = { price: 0, metaSet: 0, metaDelete: 0, stock: 0 };
 
   function stockLine(inventoryItemId: string, quantity: number): Record<string, unknown> {
@@ -673,6 +750,14 @@ async function main() {
   /** A node rebuilt from the last stamp: what Shopify showed after our last write. */
   function nodeFromStamp(row: Row): VariantNode {
     const lastExpress = readLastPushedExpress(row.lastPushedMeta);
+    if (unsure.has(row.supplierVariantId)) {
+      // Nothing of the page is known: every value is made to look wrong, so that every value is written.
+      return {
+        id: String(row.externalVariantId), title: null, barcode: row.gtin, price: null, priceLocked: null, usSize: null,
+        expressPrice: { value: "{}" }, inventoryItemId: row.externalInventoryItemId,
+        onlineAvailable: row.externalInventoryItemId ? ((row.stock ?? 0) > 0 ? 0 : 1) : null,
+      };
+    }
     return {
       id: String(row.externalVariantId),
       title: null,
@@ -690,7 +775,7 @@ async function main() {
   function canPushFromStamp(productGid: string, bucket: { rows: Row[] }): boolean {
     if (!NO_READ) return false;
     // A page shared by a single and a lot: only its real handle says which rows may price it.
-    if (mixedLotProducts.has(productGid)) return false;
+    if (mixedLotProducts.has(productGid) || sharedProducts.has(productGid)) return false;
     if (bucket.rows.some((r) => lotCountFromHandle(r.productHandle) > 1)) return false;
     // Two sizes stamped on one Shopify variant: Shopify refuses the whole product
     // ("Duplicated input value"), so read it and let the barcode say which one is right.
@@ -708,6 +793,30 @@ async function main() {
         !readStampMeta(r.lastPushedMeta).locked &&
         !physicalVariantIds.has(r.externalVariantId)
     );
+  }
+
+  /** Out of reads: the recorded sizes of the page can still follow StockX, only the others wait. */
+  function keepRecordedRows(productGid: string, bucket: { byBarcode: Map<string, Row>; rows: Row[] }): boolean {
+    const recorded = bucket.rows.filter(
+      (r) =>
+        r.externalVariantId &&
+        r.lastPushedPrice != null &&
+        !readStampMeta(r.lastPushedMeta).locked &&
+        !physicalVariantIds.has(r.externalVariantId)
+    );
+    if (recorded.length === 0 || !canPushFromStamp(productGid, { rows: recorded })) return false;
+    bucket.rows = recorded;
+    return true;
+  }
+
+  /** Sizes already right on the site: recorded by the thousand, a product at a time took hours. */
+  let verifiedBuffer: PageStamp[] = [];
+  async function stampVerified(rows: StampRow[], productGid: string, flush = false): Promise<void> {
+    for (const r of rows) verifiedBuffer.push({ ...r, productGid });
+    if (verifiedBuffer.length === 0 || (verifiedBuffer.length < STAMP_BATCH && !flush)) return;
+    const batch = verifiedBuffer;
+    verifiedBuffer = [];
+    await stampListingState(batch);
   }
 
   async function processOne(rawProductId: string, bucket: { byBarcode: Map<string, Row>; rows: Row[] }) {
@@ -728,7 +837,10 @@ async function main() {
         return;
       }
       productData = { product: { id: productGid, variants: { pageInfo: { hasNextPage: false }, nodes: fromSnapshot } } };
-    } else if (canPushFromStamp(productGid, bucket)) {
+    } else if (
+      canPushFromStamp(productGid, bucket) ||
+      (NO_READ && readsUsed >= MAX_READS && keepRecordedRows(productGid, bucket) && (productsPartly += 1) > 0)
+    ) {
       productsFromStamp += 1;
       // The catalogue join can return one size twice: send each variant once.
       const oncePerVariant = [...new Map(bucket.rows.map((r) => [r.externalVariantId, r])).values()];
@@ -837,24 +949,41 @@ async function main() {
         pairings.push({ ...p, via: "stamp" });
       }
     } else {
-      // Pass 1: barcode match (preferred when present and unique).
+      // Pass 1: the size itself, as StockX names it. The barcode used to come first, and one moved by StockX to the next
+      // size (or never cleaned on our page) gave a size the price of its neighbour. Pages of two StockX products hold
+      // the same names twice: there the barcode speaks first.
+      if (!sharedProducts.has(productGid)) {
+        for (const row of bucket.rows) {
+          const hit = pickShopifyVariantBySize(nodes, row.sizeEu, row.sizeUs ?? row.sizeRaw);
+          if (!hit || claimedVariantIds.has(hit.id)) continue;
+          matchedSv.add(row.supplierVariantId);
+          claimedVariantIds.add(hit.id);
+          pairings.push({ row, node: hit, via: "size" });
+          if (gtinKey(hit.barcode) !== gtinKey(row.gtin)) variantsMatchedBySize += 1;
+        }
+      }
+
+      // Pass 2: barcode match.
       for (const node of nodes) {
         const barcode = gtinKey(node.barcode);
-        if (!barcode) continue;
+        if (!barcode || claimedVariantIds.has(node.id)) continue;
         const row = bucket.byBarcode.get(barcode);
         if (!row) continue;
         if (matchedSv.has(row.supplierVariantId)) continue;
+        if (!sharedProducts.has(productGid) && sizesContradict(stockxSizeName(row), node.title)) continue;
         matchedSv.add(row.supplierVariantId);
         claimedVariantIds.add(node.id);
         pairings.push({ row, node, via: "barcode" });
       }
 
-      // Pass 2: size EU/US fallback for leftover DB rows (empty/wrong Shopify barcode).
+      // Pass 3: pages of two products, sizes no barcode ties.
       const unmatchedRows = bucket.rows.filter((r) => !matchedSv.has(r.supplierVariantId));
       const freeNodes = nodes.filter((n) => !claimedVariantIds.has(n.id));
       for (const row of unmatchedRows) {
-        const sizeEu = row.sizeEu ?? row.sizeRaw;
-        const hit = pickShopifyVariantBySize(freeNodes, sizeEu, row.sizeUs);
+        const candidates = sharedProducts.has(productGid)
+          ? freeNodes.filter((n) => sizeMatchAllowed(gtinKey(n.barcode), row.productHandle, barcodeOwners))
+          : freeNodes;
+        const hit = pickShopifyVariantBySize(candidates, row.sizeEu, row.sizeUs ?? row.sizeRaw);
         if (!hit) continue;
         matchedSv.add(row.supplierVariantId);
         claimedVariantIds.add(hit.id);
@@ -866,7 +995,7 @@ async function main() {
       }
     }
 
-    for (const p of pairings) pairedVariantIds.add(p.node.id);
+    for (const p of pairings) pairedVariantIds.set(p.node.id, p.row.supplierVariantId);
     for (const { row, node } of pairings) {
       const physical = physicalVariantIds.has(node.id);
       // Website-stock inventory item is only kept when the variant is stocked at that location.
@@ -874,9 +1003,9 @@ async function main() {
       if (truthy(node.priceLocked?.value)) {
         variantsLocked += 1;
         // Remember the lock so --no-read passes leave the size alone until the next read.
-        if (row.providerKey && row.lastPushedPrice != null) {
+        if (row.lastPushedPrice != null) {
           verified.push({
-            providerKey: row.providerKey,
+            providerKey: stampKey(row),
             supplierVariantId: row.supplierVariantId,
             gtin: String(row.gtin ?? ""),
             variantId: node.id,
@@ -900,18 +1029,16 @@ async function main() {
         const stockToZero = inventoryItemId != null && (node.onlineAvailable ?? 0) > 0;
         if (!hasExpress && !stockToZero) {
           variantsUnchanged += 1;
-          if (row.providerKey) {
-            verified.push({
-              providerKey: row.providerKey,
-              supplierVariantId: row.supplierVariantId,
-              gtin: String(row.gtin ?? ""),
-              variantId: node.id,
-              price: null,
-              expressPrice: null,
-              inventoryItemId,
-              stock: inventoryItemId ? 0 : undefined,
-            });
-          }
+          verified.push({
+            providerKey: stampKey(row),
+            supplierVariantId: row.supplierVariantId,
+            gtin: String(row.gtin ?? ""),
+            variantId: node.id,
+            price: null,
+            expressPrice: null,
+            inventoryItemId,
+            stock: inventoryItemId ? 0 : undefined,
+          });
           continue;
         }
         if (hasExpress) {
@@ -919,18 +1046,16 @@ async function main() {
           metafields.push({ ownerId: node.id, namespace: "custom", key: "express_available", type: "boolean", value: "false" });
         }
         if (stockToZero) stockUpdates.push({ inventoryItemId: inventoryItemId!, quantity: 0 });
-        if (row.providerKey) {
-          stamped.push({
-            providerKey: row.providerKey,
-            supplierVariantId: row.supplierVariantId,
-            gtin: String(row.gtin ?? ""),
-            variantId: node.id,
-            price: null,
-            expressPrice: null,
-            inventoryItemId,
-            stock: stockToZero ? 0 : undefined,
-          });
-        }
+        stamped.push({
+          providerKey: stampKey(row),
+          supplierVariantId: row.supplierVariantId,
+          gtin: String(row.gtin ?? ""),
+          variantId: node.id,
+          price: null,
+          expressPrice: null,
+          inventoryItemId,
+          stock: stockToZero ? 0 : undefined,
+        });
         continue;
       }
 
@@ -947,7 +1072,12 @@ async function main() {
       });
       if (normalSell == null) continue;
       if (normalSell > MAX_PRICE) {
+        // Above the ceiling the page kept its old, lower price and stayed on sale: a sale at a loss.
         variantsCeiling += 1;
+        if (!physical && inventoryItemId != null && (node.onlineAvailable ?? 0) > 0) {
+          stockUpdates.push({ inventoryItemId, quantity: 0 });
+          stamped.push({ providerKey: stampKey(row), supplierVariantId: row.supplierVariantId, gtin: String(row.gtin ?? ""), variantId: node.id, price: null, expressPrice: liveExpressAmount(node.expressPrice?.value) ?? null, inventoryItemId, stock: 0 });
+        }
         continue;
       }
       // Compare against the live Shopify price, not our last push: another writer
@@ -979,9 +1109,9 @@ async function main() {
           (inventoryItemId == null || row.externalInventoryItemId === inventoryItemId);
         if (VERIFY_BULK && dbAlreadyCurrent) {
           verifiedStampSkipped += 1;
-        } else if (row.providerKey) {
+        } else {
           verified.push({
-            providerKey: row.providerKey,
+            providerKey: stampKey(row),
             supplierVariantId: row.supplierVariantId,
             gtin: String(row.gtin ?? ""),
             variantId: node.id,
@@ -1012,21 +1142,27 @@ async function main() {
         metafields.push({ ownerId: node.id, namespace: "custom", key: "express_available", type: "boolean", value: "false" });
       }
       if (stockToOne) stockUpdates.push({ inventoryItemId: inventoryItemId!, quantity: 1 });
-      if (row.providerKey) {
-        stamped.push({
-          providerKey: row.providerKey,
-          supplierVariantId: row.supplierVariantId,
-          gtin: String(row.gtin ?? ""),
-          variantId: node.id,
-          price: normalSell,
-          expressPrice: expressSell,
-          inventoryItemId,
-          stock: stockToOne ? 1 : inventoryItemId ? node.onlineAvailable : undefined,
-        });
-      }
+      stamped.push({
+        providerKey: stampKey(row),
+        supplierVariantId: row.supplierVariantId,
+        gtin: String(row.gtin ?? ""),
+        variantId: node.id,
+        price: normalSell,
+        expressPrice: expressSell,
+        inventoryItemId,
+        stock: stockToOne ? 1 : inventoryItemId ? node.onlineAvailable : undefined,
+      });
     }
 
-    for (const r of bucket.rows) if (!matchedSv.has(r.supplierVariantId)) variantsNoMatch += 1;
+    const wholePage = !stampPairings && !lotGuardSkipped && productData?.product?.variants?.pageInfo?.hasNextPage === false;
+    for (const r of bucket.rows) {
+      if (matchedSv.has(r.supplierVariantId)) continue;
+      variantsNoMatch += 1;
+      if (!wholePage) continue;
+      gapsFound.push(r.supplierVariantId);
+      // Neither by name nor by barcode: the record holds another size (the 42 for a 42 2/3), or one that is gone.
+      if (r.externalVariantId) goneRecords.push({ supplierVariantId: r.supplierVariantId, variantId: r.externalVariantId });
+    }
 
     // Sizes the guard left without any row of their own lot size: nothing backs them, so they leave the
     // site (2026-12-23: Spider-Man Prerelease 4x Lot sellable at the single's 177 while the lot was sold out).
@@ -1054,7 +1190,7 @@ async function main() {
       }
     }
 
-    if (APPLY) await stampListingState(verified, productGid);
+    if (APPLY) await stampVerified(verified, productGid);
 
     const nothingToWrite =
       bulkVariants.length === 0 && metafields.length === 0 && expressDeletes.length === 0 && stockUpdates.length === 0;
@@ -1161,7 +1297,7 @@ async function main() {
       return;
     }
 
-    await stampListingState(stamped, productGid);
+    await stampListingState(stamped.map((r) => ({ ...r, productGid })));
 
     variantsPushed += bulkVariants.length;
     productsDone += 1;
@@ -1181,6 +1317,7 @@ async function main() {
     }
   }
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, productEntries.length || 1) }, () => worker()));
+  if (APPLY) await stampVerified([], "", true);
 
   /**
    * Fallback while the app has no bulk-operation access: each line is already the variables of
@@ -1257,49 +1394,234 @@ async function main() {
 
   if (VERIFY_BULK && BULK_PUSH && snapshotNodes && SHARDS === 1) {
     await sweepUnbackedExpress(snapshotNodes);
-    await sweepUnbackedWebStock(snapshotNodes);
+    await linkAndSweep(snapshotNodes);
   }
 
   /**
-   * Website stock left on sizes whose StockX row is sold out. Drift passes only see sizes changed in their window,
-   * and the verify reads in-stock rows only: a sell-out older than the window (a gap, the paused sync) stayed
-   * sellable on the site for days (2026-12-15: 193 sizes, e.g. 315371-300 EU 43 sold out on StockX since 12-10).
-   * Only sizes with a StockX row are touched, and only when none of their rows is in stock, locked or non-StockX.
+   * The sizes no in-stock StockX row was paired with this run. Three answers, and nothing is left to a guess:
+   * - recorded: its StockX size is known; sold out there, it leaves the site;
+   * - never recorded: paired now by its name, or by its barcode, and recorded, sold out or not (unbarcodedSweep.ts);
+   * - StockX has no such size: it leaves the site.
    * Own pairs (delivery_48h), price locks, admin-only products and sizes paired this run are kept.
    */
-  async function sweepUnbackedWebStock(byProductNodes: Map<string, SnapshotVariantNode[]>): Promise<void> {
-    const candidates = new Map<string, string>();
+  async function linkAndSweep(byProductNodes: Map<string, SnapshotVariantNode[]>): Promise<void> {
+    const candidates = new Map<string, { node: SnapshotVariantNode; page: string }>();
+    let onSale = 0;
     for (const [productGid, nodes] of byProductNodes) {
       for (const node of nodes) {
-        if ((node.onlineAvailable ?? 0) <= 0 || !node.inventoryItemId) continue;
-        if (truthy(node.delivery48h?.value)) continue;
+        if ((node.onlineAvailable ?? 0) > 0) onSale += 1;
+        if (!node.inventoryItemId || truthy(node.delivery48h?.value)) continue;
         if (pairedVariantIds.has(node.id) || physicalVariantIds.has(node.id)) continue;
         if (truthy(node.priceLocked?.value) || isAdminOnlyShopifyVariant(node.id, productGid)) continue;
-        candidates.set(node.id, node.inventoryItemId);
+        candidates.set(node.id, { node, page: productGid });
       }
     }
+    const isOnSale = (id: string) => (candidates.get(id)!.node.onlineAvailable ?? 0) > 0;
     const ids = [...candidates.keys()];
-    const drop: string[] = [];
+    const drop = new Set<string>();
+    const known = new Set<string>();
+    // A record is believed when it names the same size as the page, or carries its barcode and does not name another.
+    const sameSize = (node: SnapshotVariantNode, raw: string | null, gtin: string | null): boolean =>
+      !raw ||
+      sizeLabelKey(raw) === sizeLabelKey(node.title) ||
+      (!/^(?:EU|US W|W) ?\d/i.test(raw) && sizeLabelKey(raw) === sizeLabelKey(node.usSize?.value)) ||
+      (gtinKey(gtin) !== "" && gtinKey(gtin) === gtinKey(node.barcode) && !sizesContradict(raw, node.title));
+
+    // Sizes recorded for two StockX sizes: each one's price went out in turn (18 sizes of 1,000 on 2026-12-30). Read once,
+    // when the rule that pairs them changes: 1 million records, and the rule itself makes no new one.
+    const doubles = ALL_LINKS ? await sizesRecordedTwice() : [];
+    const wanted = new Set(doubles);
+    const nodeById = new Map<string, SnapshotVariantNode>();
+    for (const nodes of byProductNodes.values()) for (const n of nodes) if (wanted.has(n.id)) nodeById.set(n.id, n);
+    for (let i = 0; i < doubles.length; i += 5000) {
+      const rows = await prisma.$queryRawUnsafe<Array<{ id: string; sv: string; raw: string | null; gtin: string | null }>>(
+        `SELECT c."externalVariantId" AS id, sv."supplierVariantId" AS sv, sv."sizeRaw" AS raw, sv."gtin" AS gtin
+           FROM "ChannelListingState" c JOIN "SupplierVariant" sv ON sv."supplierVariantId" = c."supplierVariantId"
+          WHERE c."channel" = 'SHOPIFY' AND c."externalVariantId" = ANY($1::text[]) AND sv."supplierVariantId" LIKE 'stx_%'`,
+        doubles.slice(i, i + 5000)
+      );
+      for (const r of rows) {
+        const node = nodeById.get(r.id);
+        const owner = pairedVariantIds.get(r.id);
+        if (!node || (owner ? owner === r.sv : sameSize(node, r.raw, r.gtin))) continue;
+        goneRecords.push({ supplierVariantId: r.sv, variantId: r.id });
+      }
+    }
+    const doubled = goneRecords.length;
+
     for (let i = 0; i < ids.length; i += 5000) {
-      const rows = await prisma.$queryRawUnsafe<Array<{ id: string; keep: boolean }>>(
-        `SELECT cls."externalVariantId" AS id,
-                bool_or(COALESCE(sv.stock, 0) > 0 OR sv."manualLock" IS TRUE OR sv."supplierVariantId" NOT LIKE 'stx_%') AS keep
+      // Two keys: a barcode's, or the StockX id of a size without one.
+      const rows = await prisma.$queryRawUnsafe<Array<{ id: string; sv: string; raw: string | null; gtin: string | null; keep: boolean }>>(
+        `SELECT cls."externalVariantId" AS id, COALESCE(k."supplierVariantId", i."supplierVariantId") AS sv,
+                COALESCE(k."sizeRaw", i."sizeRaw") AS raw, COALESCE(k."gtin", i."gtin") AS gtin,
+                (COALESCE(k.stock, i.stock, 0) > 0 OR COALESCE(k."manualLock", i."manualLock") IS TRUE
+                 OR COALESCE(k."supplierVariantId", i."supplierVariantId") NOT LIKE 'stx_%') AS keep
            FROM "ChannelListingState" cls
-           JOIN "SupplierVariant" sv ON sv."providerKey" = cls."providerKey"
+           LEFT JOIN "SupplierVariant" k ON k."providerKey" = cls."providerKey"
+           LEFT JOIN "SupplierVariant" i ON i."supplierVariantId" = cls."providerKey"
           WHERE cls."channel" = 'SHOPIFY' AND cls."externalVariantId" = ANY($1::text[])
-          GROUP BY 1`,
+            AND (k."id" IS NOT NULL OR i."id" IS NOT NULL)`,
         ids.slice(i, i + 5000)
       );
-      for (const r of rows) if (!r.keep) drop.push(r.id);
+      const kept = new Set<string>();
+      for (const r of rows) {
+        const ours = !r.sv.startsWith("stx_");
+        if (!ours && !sameSize(candidates.get(r.id)!.node, r.raw, r.gtin)) {
+          goneRecords.push({ supplierVariantId: r.sv, variantId: r.id });
+          continue;
+        }
+        known.add(r.id);
+        if (r.keep) kept.add(r.id);
+      }
+      for (const r of rows) if (known.has(r.id) && !kept.has(r.id) && isOnSale(r.id)) drop.add(r.id);
     }
-    if (drop.length > WEB_STOCK_SWEEP_MAX) {
-      console.error(`  [web stock sweep] ${drop.length} sizes > cap ${WEB_STOCK_SWEEP_MAX}: skipped, check the query`);
-      return;
+    console.log(`  [size links] ${doubles.length} sizes with two records, ${goneRecords.length} wrong records to clear (${goneRecords.length - doubled} on sizes not in stock)`);
+    const fresh = await pairNewSizes(byProductNodes, new Map(ids.filter((id) => !known.has(id)).map((id) => [id, candidates.get(id)!.page])));
+    for (const id of [...fresh.soldOut, ...fresh.unbacked]) if (isOnSale(id)) drop.add(id);
+
+    const plan = planWebStockSweep({ drop: drop.size, candidates: onSale, max: WEB_STOCK_SWEEP_MAX, maxShare: WEB_STOCK_SWEEP_MAX_SHARE });
+    if (plan.blocked) {
+      console.error(
+        `  [web stock sweep] ${drop.size} of ${onSale} sizes on sale (> ${WEB_STOCK_SWEEP_MAX_SHARE * 100} %): looks like a broken query or a StockX feed outage, nothing sent`
+      );
+    } else {
+      console.log(
+        `  [web stock sweep] ${drop.size} of ${onSale} sizes on sale that StockX does not sell` +
+          (plan.deferred > 0 ? `: ${plan.send} sent now (cap ${WEB_STOCK_SWEEP_MAX}), ${plan.deferred} next pass` : "")
+      );
     }
-    console.log(`  [web stock sweep] ${drop.length} sizes sellable on the site with StockX sold out`);
+    const sent = new Set([...drop].slice(0, plan.send));
     if (!APPLY) return;
-    for (const id of drop) bulkLines.stock.push(stockLine(candidates.get(id)!, 0));
-    stockWrites += drop.length;
+    for (const id of sent) {
+      const item = candidates.get(id)!.node.inventoryItemId!;
+      sweptLines.push({ variantId: id, index: bulkLines.stock.length });
+      bulkLines.stock.push(stockLine(item, 0));
+    }
+    stockWrites += sent.size;
+    // What the page shows today: a later pass compares against it without reading the page.
+    const stamps: PageStamp[] = [];
+    for (const [id, size] of fresh.links) {
+      const { node, page } = candidates.get(id)!;
+      const price = Number(node.price);
+      stamps.push({
+        providerKey: size.providerKey ?? size.supplierVariantId!,
+        supplierVariantId: size.supplierVariantId!,
+        gtin: size.gtin ?? "",
+        variantId: id,
+        price: node.price != null && Number.isFinite(price) ? price : null,
+        expressPrice: liveExpressAmount(node.expressPrice?.value) ?? null,
+        inventoryItemId: node.onlineAvailable != null ? node.inventoryItemId : null,
+        stock: node.onlineAvailable ?? undefined,
+        productGid: page,
+      });
+    }
+    for (let i = 0; i < stamps.length; i += STAMP_BATCH) await stampListingState(stamps.slice(i, i + STAMP_BATCH));
+    console.log(`  [size links] ${known.size} already recorded, ${stamps.length} recorded now`);
+  }
+
+  /** Walks the index a piece at a time: one statement over the million records outlives its timeout. */
+  async function sizesRecordedTwice(): Promise<string[]> {
+    const PIECE = 20_000;
+    const out = new Set<string>();
+    let after = "";
+    let last = "";
+    for (;;) {
+      const rows = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+        `SELECT "externalVariantId" AS id FROM "ChannelListingState" WHERE "externalVariantId" >= $1 ORDER BY "externalVariantId" LIMIT ${PIECE}`,
+        after
+      );
+      // Each piece starts again with the last size of the one before: its own records are counted afresh.
+      last = "";
+      for (const r of rows) {
+        if (r.id === last) out.add(r.id);
+        last = r.id;
+      }
+      if (rows.length < PIECE || last === after) return [...out];
+      after = last;
+    }
+  }
+
+  /** Pairs sizes never recorded with the StockX sizes of their page, else with the owner of their barcode. */
+  async function pairNewSizes(
+    byProductNodes: Map<string, SnapshotVariantNode[]>,
+    pageOfSize: Map<string, string>
+  ): Promise<{ links: Map<string, PageSize>; soldOut: Set<string>; unbacked: Set<string> }> {
+    const out = { links: new Map<string, PageSize>(), soldOut: new Set<string>(), unbacked: new Set<string>() };
+    if (pageOfSize.size === 0) return out;
+    const pages = new Map<string, Set<string>>();
+    for (const [id, page] of pageOfSize) pages.set(page, (pages.get(page) ?? new Set()).add(id));
+    const synced = await prisma.$queryRawUnsafe<Array<{ page: string; product: string }>>(
+      `SELECT "shopifyProductId" AS page, "kickdbProductId" AS product FROM "ShopifySyncState"
+        WHERE "syncStatus" = 'synced' AND "shopifyProductId" IS NOT NULL`
+    );
+    const pageOf = new Map(synced.filter((l) => pages.has(toProductGid(l.page))).map((l) => [l.product, toProductGid(l.page)]));
+    const products = [...pageOf.keys()];
+    const sizesOf = new Map<string, PageSize[]>();
+    const COLUMNS = `sv."supplierVariantId", sv."providerKey", sv."gtin", sv.stock`;
+    for (let i = 0; i < products.length; i += 1000) {
+      const rows = await prisma.$queryRawUnsafe<Array<PageSize & { product: string }>>(
+        `SELECT p."kickdbProductId" AS product, p."urlKey" AS slug, kv."sizeEu", COALESCE(kv."sizeUs", sv."sizeRaw") AS "sizeUs", ${COLUMNS},
+                (COALESCE(sv."manualLock", false) OR EXISTS (
+                   SELECT 1 FROM "VariantMapping" m
+                     JOIN "SupplierVariant" o ON o."supplierVariantId" = m."supplierVariantId"
+                    WHERE m."kickdbVariantId" = kv."id" AND o.stock > 0
+                      AND o."supplierVariantId" <> 'stx_' || kv."kickdbVariantId")) AS keep
+           FROM "KickDBProduct" p
+           JOIN "KickDBVariant" kv ON kv."productId" = p."id"
+           LEFT JOIN "SupplierVariant" sv ON sv."supplierVariantId" = 'stx_' || kv."kickdbVariantId"
+          WHERE p."kickdbProductId" = ANY($1::text[])`,
+        products.slice(i, i + 1000)
+      );
+      for (const { product, ...size } of rows) {
+        const page = pageOf.get(product)!;
+        const list = sizesOf.get(page);
+        if (list) list.push(size);
+        else sizesOf.set(page, [size]);
+      }
+    }
+    let unknown = 0;
+    const byBarcode = new Map<string, string[]>();
+    const titleOf = new Map<string, string | null>();
+    for (const [page, mine] of pages) {
+      const nodes = byProductNodes.get(page) ?? [];
+      const r = linkSizes(nodes, mine, sizesOf.get(page) ?? [], (n, size) =>
+        !sharedProducts.has(page) || sizeMatchAllowed(gtinKey(n.barcode), size.slug, barcodeOwners)
+      );
+      for (const [id, size] of r.links) out.links.set(id, size);
+      for (const id of r.soldOut) out.soldOut.add(id);
+      unknown += r.unknown;
+      for (const id of r.unbacked) {
+        out.unbacked.add(id);
+        const node = nodes.find((n) => n.id === id);
+        titleOf.set(id, node?.title ?? null);
+        const code = gtinKey(node?.barcode);
+        if (code) byBarcode.set(code, [...(byBarcode.get(code) ?? []), id]);
+      }
+    }
+    // A size of the men's version on the women's page: its barcode says which StockX size it is.
+    const codes = [...byBarcode.keys()];
+    for (let i = 0; i < codes.length; i += 2000) {
+      const part = codes.slice(i, i + 2000);
+      const rows = await prisma.$queryRawUnsafe<Array<PageSize>>(
+        `SELECT NULL AS slug, NULL AS "sizeEu", sv."sizeRaw" AS "sizeUs", ${COLUMNS}, COALESCE(sv."manualLock", false) AS keep
+           FROM "SupplierVariant" sv
+          WHERE sv."gtin" = ANY($1::text[]) AND sv."supplierVariantId" LIKE 'stx_%'`,
+        // Every way the same code is written, so that the index on the barcode is used.
+        [...new Set(part.flatMap((c) => [c, ...[12, 13, 14].map((n) => c.padStart(n, "0"))]))]
+      );
+      for (const size of rows) {
+        const sizes = (byBarcode.get(gtinKey(size.gtin)) ?? []).filter((id) => !sizesContradict(size.sizeUs, titleOf.get(id)));
+        for (const id of sizes) {
+          out.unbacked.delete(id);
+          if (sizes.length === 1) out.links.set(id, size);
+          if (!size.keep && (size.stock ?? 0) <= 0) out.soldOut.add(id);
+        }
+      }
+    }
+    console.log(
+      `  [size links] ${pageOfSize.size} sizes never recorded: ${out.links.size} paired, ${out.soldOut.size} sold out, ${out.unbacked.size} StockX does not have, ${unknown} on pages without readable StockX sizes (left)`
+    );
+    return out;
   }
 
   /**
@@ -1366,6 +1688,9 @@ async function main() {
     console.log(
       `Bulk feed: ${totalLines} lines (price ${bulkLines.price.length}, metafields ${bulkLines.metaSet.length}, deletes ${bulkLines.metaDelete.length}, stock ${bulkLines.stock.length}) for ${pendingStamps.length} sizes`
     );
+    const sending = new Map(readGaps(IN_FLIGHT_PATH));
+    for (const p of pendingStamps) sending.set(p.stamp.supplierVariantId, startedAt);
+    writeGaps(IN_FLIGHT_PATH, sending);
     // Four operations at once (Shopify allows five per shop); each waits for its own slot.
     const [price, metaSet, metaDelete, stock] = await Promise.all([
       runBulkOp("price", BULK_FEED_PRICE_MUTATION),
@@ -1375,19 +1700,27 @@ async function main() {
     ]);
     const outcome: Record<BulkOp, { ok: Set<number>; errors: Map<number, string> }> = { price, metaSet, metaDelete, stock };
     // Stamp a size only when every line it depends on was accepted; the rest is retried next pass.
-    const byProductStamps = new Map<string, StampRow[]>();
+    const accepted: PageStamp[] = [];
     let stampsRefused = 0;
     for (const p of pendingStamps) {
-      const allOk = p.refs.every((ref) => outcome[ref.op].ok.has(ref.index));
-      if (!allOk) {
-        stampsRefused += 1;
-        continue;
-      }
-      const list = byProductStamps.get(p.productGid) ?? [];
-      list.push(p.stamp);
-      byProductStamps.set(p.productGid, list);
+      if (p.refs.every((ref) => outcome[ref.op].ok.has(ref.index))) accepted.push({ ...p.stamp, productGid: p.productGid });
+      else stampsRefused += 1;
     }
-    for (const [productGid, stamps] of byProductStamps) await stampListingState(stamps, productGid);
+    for (let i = 0; i < accepted.length; i += STAMP_BATCH) await stampListingState(accepted.slice(i, i + STAMP_BATCH));
+    // Without this the record still said 1, and a size back at StockX was never put on sale again before the night.
+    const off = sweptLines.filter((l) => stock.ok.has(l.index)).map((l) => l.variantId);
+    for (let i = 0; i < off.length; i += 5000) {
+      await prisma.$executeRawUnsafe(
+        `UPDATE "ChannelListingState" SET "metadataJson" = COALESCE("metadataJson", '{}'::jsonb) || '{"webStock":0}'::jsonb
+          WHERE "channel" = 'SHOPIFY' AND "externalVariantId" = ANY($1::text[])`,
+        off.slice(i, i + 5000)
+      );
+    }
+    writeGaps(IN_FLIGHT_PATH, new Map());
+    for (const [index, error] of price.errors) {
+      const line = bulkLines.price[index] as { variants?: Array<{ id: string }> } | undefined;
+      for (const variantId of goneVariants(line, error)) goneRecords.push({ supplierVariantId: null, variantId });
+    }
     const refused = Object.values(outcome).reduce((a, o) => a + o.errors.size, 0);
     productErrors += refused;
     console.log(
@@ -1395,10 +1728,30 @@ async function main() {
     );
   }
 
+  if (APPLY) {
+    // The full check has looked at every page: its answer replaces the former one.
+    const next = VERIFY_BULK && SHARDS === 1 ? new Map<string, number>() : gaps;
+    for (const id of gapsFound) next.set(id, startedAt);
+    writeGaps(PAGE_GAPS_PATH, next);
+    if (goneRecords.length > 0) {
+      // Left alone, the record sent the same deleted size at every pass and Shopify refused the prices of its whole page.
+      const cleared = await prisma.$executeRawUnsafe(
+        `UPDATE "ChannelListingState" c
+            SET "externalVariantId" = NULL, "externalInventoryItemId" = NULL, "lastPushedPrice" = NULL,
+                "metadataJson" = COALESCE(c."metadataJson", '{}'::jsonb) - 'webStock', "lastError" = 'size no longer on its page', "updatedAt" = now()
+           FROM unnest($1::text[], $2::text[]) AS g(sv, vid)
+          WHERE c."channel" = 'SHOPIFY' AND c."externalVariantId" = g.vid AND (g.sv IS NULL OR c."supplierVariantId" = g.sv)`,
+        goneRecords.map((g) => g.supplierVariantId),
+        goneRecords.map((g) => g.variantId)
+      );
+      console.log(`  [size links] ${cleared} records pointed to a size their page no longer has: cleared`);
+    }
+  }
+
   console.log(
     `\nRESUME shard ${SHARD}/${SHARDS}: products=${productsDone} pushedVariants=${variantsPushed} matchedBySize=${variantsMatchedBySize} unchanged=${variantsUnchanged} locked=${variantsLocked} adminOnly=${variantsAdminOnly} expressRemoved=${expressRemoved} stockWrites=${stockWrites} ceiling=${variantsCeiling} noMatch=${variantsNoMatch} productErrors=${productErrors}${
       VERIFY_BULK ? ` missingInSnapshot=${productsMissingInSnapshot} verifiedStampSkipped=${verifiedStampSkipped}` : ""
-    }${NO_READ ? ` fromStamp=${productsFromStamp} reads=${readsUsed}/${MAX_READS} deferred=${productsDeferredNoRead}` : ""} mode=${MODE} bulk=${BULK_PUSH} durationSec=${Math.round((Date.now() - startedAt) / 1000)}`
+    }${NO_READ ? ` fromStamp=${productsFromStamp} reads=${readsUsed}/${MAX_READS} deferred=${productsDeferredNoRead} partly=${productsPartly}` : ""} mode=${MODE} bulk=${BULK_PUSH} durationSec=${Math.round((Date.now() - startedAt) / 1000)}`
   );
   console.log(formatShopifyApiMetricsLine(`SHOPIFY_API][${MODE}`));
 }

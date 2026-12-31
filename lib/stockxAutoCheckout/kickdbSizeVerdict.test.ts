@@ -18,6 +18,11 @@ describe("sizeVerdictFromVariants (EU read on the product's own StockX chart)", 
     expect(sizeVerdictFromVariants([v("38", "US 6")], "38").kind).toBe("no_match");
   });
 
+  it("plain US labels on an adult chart: the EU tile (#8357 NB 9060 in 39.5); on a kids chart: never bought", () => {
+    expect(sizeVerdictFromVariants([v("39.5", "US 6.5"), v("47.5", "US 13")], "39.5")).toEqual({ kind: "eu_only", eu: "39.5" });
+    expect(sizeVerdictFromVariants([v("38", "US 5.5"), v("38 2/3", "US 6"), v("40", "US 7")], "38").kind).toBe("no_match");
+  });
+
   it("EU-only chart (Moon Boot 39/41, no US label): buy the EU tile itself", () => {
     const chart = [v("36/38", null), v("39/41", null), v("42/44", null)];
     expect(sizeVerdictFromVariants(chart, "39/41")).toEqual({ kind: "eu_only", eu: "39/41" });
@@ -45,6 +50,13 @@ describe("sizeVerdictFromVariants (EU read on the product's own StockX chart)", 
     const chart = [v("XS", "US XS"), v("S", "US S"), v(null, "US M"), v("L", "US L"), v("XL", "US XL")];
     expect(sizeVerdictFromVariants(chart, "M")).toEqual({ kind: "exact", us: "M" });
     expect(sizeVerdictFromVariants(chart, "XXL").kind).toBe("no_match");
+  });
+
+  it("#8299: letter size with both labels is the same letter; a different US letter is not guessed", () => {
+    const chart = [v(null, "US XXS"), v("XS", "US XS"), v("S", "US S"), v(null, "US M"), v("L", "US L")];
+    expect(sizeVerdictFromVariants(chart, "S")).toEqual({ kind: "exact", us: "S" });
+    expect(sizeVerdictFromVariants(chart, "M")).toEqual({ kind: "exact", us: "M" });
+    expect(sizeVerdictFromVariants([v("M", "US S"), v("L", "US M")], "M").kind).toBe("no_match");
   });
 
   it("#8236: plain US label on an adult EU size goes the brand chart / EU tile way; kids stay blocked", () => {

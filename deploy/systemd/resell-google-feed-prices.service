@@ -1,0 +1,11 @@
+[Unit]
+Description=Resell exact shop prices to the French Google feed (sizes changed in the last 5 hours)
+After=network.target docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/resell
+# Same lock as the nightly full run: one at a time.
+ExecStart=/usr/bin/flock -w 5400 /run/resell-google-feed-prices.lock /usr/bin/env bash -lc 'docker compose exec -T web npx tsx scripts/google-feed-prices.ts --since-hours=5 --apply'
+StandardOutput=journal
+StandardError=journal

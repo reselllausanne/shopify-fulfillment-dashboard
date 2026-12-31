@@ -4,10 +4,10 @@ import { countSessionIdleMinutes } from "./config";
 import { normalizeGtin, unitShortRef } from "./codes";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, isUniqueViolation, notFound } from "./errors";
-import { openExceptionTx } from "./exceptions";
+import { openExceptionTx, resolveNotFoundTx } from "./exceptions";
 import { assertSiteInPilot, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import { buildPairLabelPayload, enqueuePrintJobTx, type PrintOutcome } from "./printing";
-import { ensurePutawayTaskTx, markCountedLevelFullTx } from "./putaway";
+import { ensurePutawayTaskTx } from "./putaway";
 import { notifyUnitReceived, notifyUnitVoided } from "./receiveHook";
 import type {
   ActorContext,
@@ -512,13 +512,14 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
     const item = await tx.$queryRaw<{ id: string; gtin: string | null }[]>(Prisma.sql`
       SELECT "id", "gtin" FROM "WarehouseItem" WHERE "id" = ${target.itemId}`);
 
-    // Expected line: explicit, else first open line of this variant with room left.
+    // Expected line: explicit, else first open line of this variant with room left. Barcodes are compared without
+    // their leading zeros (a line announced « 0196… » is the item known as « 196… »), as every other lookup does.
     const takeLine = async (): Promise<{ id: string; lineNo: number; expectedQty: number | null; receivedQty: number } | null> => {
       if (input.lineId) {
         const rows = await tx.$queryRaw<any[]>(Prisma.sql`
           SELECT bl."id", bl."lineNo", bl."expectedQty", bl."receivedQty", bl."status",
-                 (bl."itemId" = ${item[0].id} OR (bl."itemId" IS NULL AND bl."gtin" IS NOT NULL AND bl."gtin" IN (
-                    SELECT "value" FROM "WarehouseItemAlias" WHERE "itemId" = ${item[0].id} AND "namespace" = 'GTIN'))) AS "sameVariant"
+                 (bl."itemId" = ${item[0].id} OR (bl."itemId" IS NULL AND bl."gtin" IS NOT NULL AND ltrim(bl."gtin", '0') IN (
+                    SELECT ltrim("value", '0') FROM "WarehouseItemAlias" WHERE "itemId" = ${item[0].id} AND "namespace" = 'GTIN'))) AS "sameVariant"
           FROM "WarehouseBatchLine" bl
           WHERE bl."id" = ${input.lineId} AND bl."batchId" = ${batch.id} FOR UPDATE OF bl`);
         if (!rows[0]) throw notFound("Ligne attendue");
@@ -533,8 +534,8 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
       const rows = await tx.$queryRaw<any[]>(Prisma.sql`
         SELECT "id", "lineNo", "expectedQty", "receivedQty" FROM "WarehouseBatchLine"
         WHERE "batchId" = ${batch.id} AND "status" = 'OPEN'
-          AND ("itemId" = ${item[0].id} OR ("itemId" IS NULL AND "gtin" IS NOT NULL AND "gtin" IN (
-                SELECT "value" FROM "WarehouseItemAlias" WHERE "itemId" = ${item[0].id} AND "namespace" = 'GTIN')))
+          AND ("itemId" = ${item[0].id} OR ("itemId" IS NULL AND "gtin" IS NOT NULL AND ltrim("gtin", '0') IN (
+                SELECT ltrim("value", '0') FROM "WarehouseItemAlias" WHERE "itemId" = ${item[0].id} AND "namespace" = 'GTIN')))
           AND ("expectedQty" IS NULL OR "receivedQty" < "expectedQty")
         ORDER BY "lineNo" LIMIT 1 FOR UPDATE`);
       return rows[0] ?? null;
@@ -1178,6 +1179,7 @@ export async function stockTakeScanUnit(
           input.opKey
         );
       }
+      if (unit.presence === "MISSING") await resolveNotFoundTx(tx, unit.id, "Retrouvée au comptage", null);
       await recordCountScanTx(tx, session, unit.id, "MOVED_HERE");
       if (countedElsewhere[0]) {
         exceptions.push({
@@ -1283,7 +1285,8 @@ export async function closeCountSession(db: WarehouseDb, input: { sessionId: str
         UPDATE "WarehouseCountSession" SET "status" = 'CLOSED', "closedAt" = now() WHERE "id" = ${s.id}`);
       await tx.$executeRaw(Prisma.sql`
         UPDATE "WarehouseBatch" SET "activeLocationId" = NULL, "updatedAt" = now() WHERE "id" = ${s.batchId} AND "activeLocationId" = ${s.locationId}`);
-      if (s.locationKind === "LEVEL") await markCountedLevelFullTx(tx, s.locationId);
+      // Closing a count says nothing about room (rule of 2026-12-24): the level is not marked full and its
+      // capacity is not set to what was counted. « Pas de place ici » / « Plein » do that when the shelf is full.
       const scanned = await tx.$queryRaw<{ id: string; labelCode: string; createdAt: Date; caseId: string | null }[]>(Prisma.sql`
         SELECT u."id", u."labelCode", c."createdAt", u."caseId"
         FROM "WarehouseCountScan" c
@@ -1588,6 +1591,11 @@ export async function voidReceivedScan(
       SET "status" = 'DISMISSED', "resolution" = 'Scan annulé', "resolutionReason" = ${reason.slice(0, 2000)},
           "resolvedAt" = now(), "updatedAt" = now()
       WHERE "unitId" = ${unit.id} AND "status" = 'OPEN'`);
+    // Its label must not come out afterwards: a label of a cancelled pair on a box is a pair nobody can find.
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehousePrintJob"
+      SET "status" = 'CANCELLED', "completedAt" = now(), "lastError" = 'Scan annulé', "updatedAt" = now()
+      WHERE "objectType" = 'UNIT' AND "objectId" = ${unit.id} AND "status" IN ('QUEUED', 'FAILED')`);
     if (unit.caseId) await retireVoidedCaseTx(tx, unit.caseId, unit.originBatchId, input.opKey, ctx);
     return { unit: await getUnitSummary(tx, unit.id), alreadyVoided: false };
   });

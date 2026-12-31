@@ -90,10 +90,10 @@ export function marketOffersReader(): MarketOffersReader | null {
     const r = await readOnlyQuery<MarketOffer>(
       marketPool(url),
       // Two index scans (barcode, style code as stored): upper("supplierSku") would scan the whole table.
-      `SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized" FROM "SupplierVariant"
+      `SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized", "supplierVariantId" FROM "SupplierVariant"
        WHERE "gtin" = ANY($1::text[]) AND "stock" > 0 AND "price" > 0
        UNION
-       SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized" FROM "SupplierVariant"
+       SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized", "supplierVariantId" FROM "SupplierVariant"
        WHERE "supplierSku" = ANY($2::text[]) AND "stock" > 0 AND "price" > 0`,
       [gtins, styleSpellings(styleCodes)]
     );

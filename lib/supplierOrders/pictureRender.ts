@@ -40,7 +40,7 @@ export type OrderPicture = { png: Buffer; page: number; pages: number; reference
 export async function renderOrderPicture(db: PrismaClient, id: string, page: number): Promise<OrderPicture> {
   const order = await db.supplierPurchaseOrder.findUnique({
     where: { id },
-    select: { reference: true, orderedAt: true, createdAt: true, lines: { orderBy: { lineNo: "asc" }, select: { productName: true, sizeLabel: true, sku: true, quantity: true, status: true, imageUrl: true } } },
+    select: { reference: true, orderedAt: true, createdAt: true, lines: { orderBy: { lineNo: "asc" }, select: { productName: true, sizeLabel: true, sku: true, gtin: true, quantity: true, status: true, imageUrl: true } } },
   });
   if (!order) throw new SupplierOrderError("Commande fournisseur introuvable.", 404);
   return drawOrderPicture({ reference: order.reference, when: order.orderedAt ?? order.createdAt, lines: order.lines, page });

@@ -10,11 +10,15 @@
  * scheduling, `stockChangedAt` for the Python consumer). Shopify prices are published by
  * scripts/shopify-price-publish-cron.sh, so the per-size inline push stays off.
  */
+import { isHiddenStxVariant } from "@/galaxus/stx/variantPriceLanes";
 import { prisma } from "@/app/lib/prisma";
 import { upsertKickdbProductPayload, type KickdbUpsertResult } from "@/galaxus/kickdb/upsertProduct";
+import { goatCostModel } from "@/lib/stockxBuyer/goatWatch";
 import { pcktClient, PcktNotFoundError } from "./client";
 import { applyLanesToCompatPayload } from "./compat";
 import { fetchPcktProductCompat } from "./fetch";
+import { goatRuleFromEnv, withGoatOffer } from "./goatLane";
+import { loadGoatOffers } from "./goatPrices";
 import { lanesFromPriceItems } from "./snapshot";
 
 export { fetchPcktProductCompat } from "./fetch";
@@ -122,6 +126,8 @@ export async function ingestPcktPricesForProducts(
   productIds: string[],
   options: {
     onProgress?: (done: number, total: number) => void;
+    /** Products just dealt with (written, unchanged or reported as errors): a restart does not read them again. */
+    onBatchDone?: (ids: string[]) => void;
     resolveAbsent?: boolean;
     concurrency?: number;
     /** Default true: a product whose asks did not move is only stamped, not rewritten. */
@@ -179,6 +185,8 @@ export async function ingestPcktPricesForProducts(
       batch
     );
     const rawById = new Map(stored.map((r) => [r.kickdbProductId, r.rawJson]));
+    const goat = await loadGoatOffers(batch);
+    const goatCost = await goatCostModel();
     const unchangedIds: string[] = [];
 
     await mapPool(batch, concurrency, async (productId) => {
@@ -194,15 +202,17 @@ export async function ingestPcktPricesForProducts(
           addFull(await ingestPcktProduct(productId), productId);
           return;
         }
-        const merged = {
+        const stockx = {
           ...applyLanesToCompatPayload(existing as Record<string, unknown>, lanes, tickAt),
           price_rule: PCKT_PRICE_RULE,
+          hidden_sizes_dropped: true,
         };
-        if (skipUnchanged && !needsPriceRuleRewrite(existing, merged) && compatAskSignature(existing) === compatAskSignature(merged)) {
+        const merged = withGoatOffer(stockx, goat.get(productId)?.offer ?? null, goatCost, { rule: goatRuleFromEnv(), previous: existing });
+        if (skipUnchanged && !needsPriceRuleRewrite(existing, merged) && !needsHiddenSizeRewrite(existing, merged) && compatAskSignature(existing) === compatAskSignature(merged)) {
           unchangedIds.push(productId);
           return;
         }
-        const res = await upsertKickdbProductPayload({ data: merged, priceOnly: true, existingRaw: existing, skipShopifyPriceSync: true });
+        const res = await upsertKickdbProductPayload({ data: merged, priceOnly: true, existingRaw: existing, skipShopifyPriceSync: true, goat: goat.get(productId) ?? null });
         if (!res.ok) {
           result.errors.push({ productId, error: res.error });
           return;
@@ -228,6 +238,7 @@ export async function ingestPcktPricesForProducts(
       }
     }
     done += batch.length;
+    options.onBatchDone?.(batch);
     options.onProgress?.(done, ids.length);
   });
   return result;
@@ -246,6 +257,16 @@ export function needsPriceRuleRewrite(existing: unknown, merged: unknown): boole
   return variants.some(
     (v) => Array.isArray(v.prices) && (v.prices as Array<Record<string, unknown>>).some((r) => String(r.type ?? "").startsWith("express"))
   );
+}
+
+/**
+ * Stored before hidden sizes were refused and still has asks on one: rewritten once so the
+ * size goes to stock 0 even though its asks did not move.
+ */
+export function needsHiddenSizeRewrite(existing: unknown, merged: unknown): boolean {
+  if ((existing as any)?.hidden_sizes_dropped === true) return false;
+  const variants = Array.isArray((merged as any)?.variants) ? ((merged as any).variants as Array<Record<string, unknown>>) : [];
+  return variants.some((v) => isHiddenStxVariant(v) && Number(v.total_asks ?? 0) > 0);
 }
 
 /**

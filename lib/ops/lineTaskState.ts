@@ -8,6 +8,8 @@
  * Channels share one function. Only the facts differ (Shopify line vs Galaxus unit).
  */
 
+import { isRegionRefusedDetail } from "@/lib/stockxAutoCheckout/chooseLane";
+
 export type OpsChannel = "shopify" | "galaxus_dd" | "galaxus_wh";
 
 export type OpsTaskType =
@@ -84,7 +86,7 @@ export type TaskNumbers = {
   checkedAt: number | null;
 };
 
-export type OpsAction = "release" | "accept_cap" | "hold" | "to_sav" | "link_manual" | "delay_mail";
+export type OpsAction = "release" | "accept_cap" | "hold" | "open_sav" | "link_manual";
 
 export type OpsTaskDraft = {
   type: OpsTaskType;
@@ -201,12 +203,14 @@ const REASON_FR: Record<string, string> = {
   no_slug: "Produit introuvable sur StockX (SKU sans correspondance)",
   qty_gt_1: "Plusieurs unités commandées, une seule achetée automatiquement",
   abroad_by_hand: "Livraison à l'étranger : achat à faire à la main",
+  exchange_by_hand: "Échange, moins cher ailleurs : achat à faire à la main",
   no_size: "Taille absente sur la ligne",
   no_sku_or_size: "SKU ou taille absents",
   size_us_map: "Conversion de taille impossible",
   size_grid: "Taille absente de la grille StockX",
   slug: "Produit introuvable sur StockX",
   slug_unresolved: "Produit introuvable sur StockX",
+  size_conflict: "Taille du code-barres différente de la taille vendue",
   prebuy_dedupe: "Achat possible déjà fait, non lié",
   inflight_possible_buy: "Achat possible non lié : vérifier le compte StockX",
   paid_no_number: "Payé sans numéro de commande",
@@ -220,6 +224,7 @@ const REASON_FR: Record<string, string> = {
   margin: "Au-dessus de la perte acceptée",
   margin_abort: "Au-dessus de la perte acceptée",
   cap: "Au-dessus du plafond de la ligne",
+  goat_cheaper: "Vendue au prix GOAT : à acheter sur GOAT",
 };
 
 function reasonText(reason: string | null): string {
@@ -259,8 +264,8 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
           ageHours: hours(lateMs),
           cause: `Promis le ${new Date(link.etaEnd).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit" })}, toujours pas arrivé`,
           explanation: `Achat StockX ${link.stockxOrderNumber ?? ""} en retard de ${ageText(lateMs)} sur la date promise. Prévenir le client avec le modèle retard, ou proposer l'annulation si l'échéance client est dépassée.`,
-          suggestedAction: "Mail client (modèle retard)",
-          actions: ["delay_mail", "to_sav"],
+          suggestedAction: "Prévenir le client du retard",
+          actions: ["open_sav"],
           numbers: numbersFrom(v, f.sellChf),
           rank: rankFor(f, "delayed"),
         },
@@ -280,8 +285,8 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
             ageHours: hours(now - purchasedAt),
             cause: `Express promis dans ${bd} jours ouvrés`,
             explanation: `Le client a payé l'express mais StockX promet ${bd} jours ouvrés. Prévenir le client ou annuler et racheter sur une lane plus rapide.`,
-            suggestedAction: "Mail client (modèle retard)",
-            actions: ["delay_mail", "to_sav"],
+            suggestedAction: "Prévenir le client du retard",
+            actions: ["open_sav"],
             numbers: numbersFrom(v, f.sellChf),
             rank: rankFor(f, "delayed"),
           },
@@ -335,8 +340,8 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
         ageHours: hours(age),
         cause: `Fournisseur a annulé ${f.link.stockxOrderNumber ?? "l'achat"}`,
         explanation: `${text} Client prévenu par mail automatique ; sans achat lié 5 jours après ce mail, remboursement + mail + code 10 % automatiques.`,
-        suggestedAction: reason === "pending" ? "Attendre le rachat automatique" : reason === "window" || reason === "no_slug" ? "Passer à la SAV" : "Forcer le rachat",
-        actions: reason === "pending" ? ["hold"] : ["release", "accept_cap", "to_sav", "link_manual"],
+        suggestedAction: reason === "pending" ? "Attendre le rachat automatique" : reason === "window" || reason === "no_slug" ? "Voir avec le client" : "Forcer le rachat",
+        actions: reason === "pending" ? ["hold"] : ["release", "accept_cap", "open_sav", "link_manual"],
         numbers,
         rank: rankFor(f, "buy_cancelled"),
       },
@@ -417,8 +422,8 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
           explanation: underwater
             ? `Le prix d'achat live dépasse le prix de vente : la ligne est sous l'eau. Le buyer re-teste toutes les 90 min. Annuler et rembourser (≤ 1 000 CHF), proposer une alternative, ou attendre une baisse.`
             : `${reasonText(v.reason)}. Le buyer re-teste toutes les 90 min avec les prix live. Pour acheter quand même, accepter un plafond${loss != null && loss > THRESHOLDS.ownerLossPct ? " (perte > 10 % : décision admin)" : ""}.`,
-          suggestedAction: underwater ? "Passer à la SAV" : "Accepter le plafond",
-          actions: underwater ? ["to_sav", "accept_cap", "hold"] : ["accept_cap", "to_sav", "hold"],
+          suggestedAction: underwater ? "Voir avec le client" : "Accepter le plafond",
+          actions: underwater ? ["open_sav", "accept_cap", "hold"] : ["accept_cap", "open_sav", "hold"],
           rank: rankFor(f, "buyer_refused"),
           ...common,
         },
@@ -426,6 +431,7 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
     }
     case "no_sellers": {
       const old = sinceVerdict >= THRESHOLDS.unbuyableAfterMs || age >= THRESHOLDS.unbuyableAfterMs;
+      const region = isRegionRefusedDetail(v.detail);
       return {
         state: "blocked",
         task: {
@@ -434,12 +440,16 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
           severity: old || f.express ? "urgent" : "normal",
           ownerRole: "sav",
           slaHours: f.express ? 12 : 48,
-          cause: `Plus en stock chez le fournisseur, dernière vérification il y a ${ageText(sinceVerdict)}`,
-          explanation: old
+          cause: region
+            ? `StockX ne vend pas cet article en Suisse, dernière vérification il y a ${ageText(sinceVerdict)}`
+            : `Plus en stock chez le fournisseur, dernière vérification il y a ${ageText(sinceVerdict)}`,
+          explanation: region
+            ? "StockX a des vendeurs mais refuse la vente en Suisse : attendre ne sert à rien. Chercher ailleurs (GOAT, Amazon, boutique) ou proposer une alternative / annulation au client, et retirer l'article de la vente."
+            : old
             ? "Aucune offre StockX à cette taille depuis plus de 48 h. Chercher ailleurs (GOAT, Amazon, boutique) ou proposer une alternative / annulation au client."
             : "Aucune offre StockX à cette taille pour l'instant. Le buyer re-teste toutes les 90 min ; si rien ne revient sous 48 h, la ligne passe à la SAV.",
-          suggestedAction: old ? "Passer à la SAV" : "Attendre le re-test automatique",
-          actions: old ? ["to_sav", "link_manual", "hold"] : ["hold", "link_manual"],
+          suggestedAction: old || region ? "Voir avec le client" : "Attendre le re-test automatique",
+          actions: old || region ? ["open_sav", "link_manual", "hold"] : ["hold", "link_manual"],
           rank: rankFor(f, "buyer_refused"),
           ...common,
         },
@@ -457,7 +467,7 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
           cause: `Pas sur StockX${v.detail ? ` : ${v.detail}` : ""}`,
           explanation: "Article hors catalogue StockX ou en liste « jamais acheter ». À acheter ailleurs puis lier à la main, ou à traiter avec le client.",
           suggestedAction: "Lier un achat manuel",
-          actions: ["link_manual", "to_sav"],
+          actions: ["link_manual", "open_sav"],
           rank: rankFor(f, "buyer_refused"),
           ...common,
         },
@@ -468,6 +478,8 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
     default: {
       const r = String(v.reason ?? "");
       const transient = v.status === "retry" || v.status === "parked";
+      // The buyer never takes these: a person buys, then links. Starting the buyer again would change nothing.
+      const byHand = /_by_hand$/.test(r);
       if (transient && sinceVerdict < 3 * H) return { state: "to_buy", task: null };
       const label = reasonText(r) || (transient ? "Échecs de page répétés" : "À vérifier");
       return {
@@ -481,11 +493,13 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
           cause: label,
           explanation: /inflight|paid_no_number|prebuy/.test(r)
             ? "Le buyer a peut-être payé sans pouvoir lier la commande. Vérifier le compte StockX avant toute relance, sinon double achat."
-            : transient
+            : byHand
+              ? "L'acheteur automatique n'y touche pas : acheter à la main, puis lier l'achat ici."
+              : transient
               ? `La page StockX a échoué ${v.detail ? `(${v.detail})` : "plusieurs fois"}. Relancer une fois ; si cela recommence, lier un achat manuel.`
               : `${label}. Corriger (SKU, taille, slug) puis relancer, ou lier un achat fait à la main.`,
-          suggestedAction: /inflight|paid_no_number|prebuy/.test(r) ? "Vérifier le compte StockX" : "Relancer l'achat",
-          actions: /inflight|paid_no_number|prebuy/.test(r) ? ["link_manual", "release", "hold"] : ["release", "link_manual", "hold"],
+          suggestedAction: /inflight|paid_no_number|prebuy/.test(r) ? "Vérifier le compte StockX" : byHand ? "Lier un achat manuel" : "Relancer l'achat",
+          actions: /inflight|paid_no_number|prebuy/.test(r) ? ["link_manual", "release", "hold"] : byHand ? ["link_manual", "hold"] : ["release", "link_manual", "hold"],
           rank: rankFor(f, "buyer_refused"),
           ...common,
         },

@@ -54,7 +54,7 @@ describe("WEL classification", () => {
 });
 
 describe("trousers / sweatpants size spec", () => {
-  it("KickDB sweatpants breadcrumb sends Clothing size", () => {
+  it("KickDB sweatpants breadcrumb sends Trouser size", () => {
     const row = buildGalaxusSizeSpecRow({
       providerKey: "STX_TEST",
       sizeRaw: "M",
@@ -63,11 +63,11 @@ describe("trousers / sweatpants size spec", () => {
       breadcrumbAliases: ["apparel", "bottoms", "sweatpants"],
       supplierKey: "stx",
     });
-    expect(row?.SpecificationKey).toBe("Clothing size");
+    expect(row?.SpecificationKey).toBe("Trouser size");
     expect(row?.SpecificationValue).toBe("M");
   });
 
-  it("KickDB pants breadcrumb sends Clothing size", () => {
+  it("KickDB pants breadcrumb sends Trouser size", () => {
     expect(requiresGalaxusSizeSpec("trousers")).toBe(true);
     const row = buildGalaxusSizeSpecRow({
       providerKey: "STX_TEST",
@@ -76,7 +76,7 @@ describe("trousers / sweatpants size spec", () => {
       breadcrumbAliases: ["apparel", "bottoms", "pants"],
       supplierKey: "stx",
     });
-    expect(row?.SpecificationKey).toBe("Clothing size");
+    expect(row?.SpecificationKey).toBe("Trouser size");
   });
 });
 

@@ -25,7 +25,7 @@ import * as ownPrices from "../ownPrices";
 import * as returnIntake from "../returnIntake";
 import * as sales from "../sales";
 import { departure } from "../departureHook";
-import { getShippingBoardSince, reserveForShipping, scanForShipping, searchShipping } from "../shipping";
+import { getShippingBoardSince, releaseCancelledHold, reserveForShipping, scanForShipping, searchShipping } from "../shipping";
 import { getShopStockGaps, toStockScope } from "../shopStock";
 import { surplusLookup } from "../surplus";
 import * as transfers from "../transfers";
@@ -95,7 +95,6 @@ async function listWarehousePartners(c: StaffCall) {
   return c.db.$queryRaw<any[]>(Prisma.sql`
     SELECT p."id", p."key", p."name", p."active",
            coalesce(u."held", 0)::int AS "unitsHeld",
-           coalesce(u."saleAuthorized", 0)::int AS "unitsSaleAuthorized",
            coalesce(u."priced", 0)::int AS "unitsPriced",
            coalesce(u."proposed", 0)::int AS "pricesToValidate",
            coalesce(r."open", 0)::int AS "openRequests",
@@ -106,7 +105,6 @@ async function listWarehousePartners(c: StaffCall) {
     LEFT JOIN "WarehouseDepositorCode" dc ON dc."partnerId" = p."id"
     LEFT JOIN LATERAL (
       SELECT count(*) FILTER (WHERE wu."presence" <> 'OUT') AS "held",
-             count(*) FILTER (WHERE wu."presence" <> 'OUT' AND wu."saleState" = 'SALE_AUTHORIZED') AS "saleAuthorized",
              count(*) FILTER (WHERE wu."presence" <> 'OUT' AND EXISTS (
                SELECT 1 FROM "WarehouseUnitPrice" pr WHERE pr."unitId" = wu."id" AND pr."status" = 'VALIDATED')) AS "priced",
              count(*) FILTER (WHERE wu."presence" <> 'OUT' AND EXISTS (
@@ -215,6 +213,12 @@ const routes: StaffRoute[] = [
         c.ctx
       ),
   },
+  {
+    method: "POST",
+    path: "shipping/release-cancelled",
+    operator: true,
+    handler: (c) => releaseCancelledHold(c.db, { opKey: reqStr(c.body.opKey, "opKey"), unitId: reqStr(c.body.unitId, "Paire") }, c.ctx),
+  },
   { method: "GET", path: "shop-stock/gaps", handler: (c) => getShopStockGaps(c.db, { scope: toStockScope(c.query.get("scope")), location: str(c.query.get("location")) }) },
   { method: "GET", path: "operations/:opKey", handler: (c) => getOperationResult(c.db, c.params.opKey) },
   { method: "GET", path: "scan", handler: (c) => units.resolveScan(c.db, c.query.get("code") ?? "") },
@@ -290,7 +294,7 @@ const routes: StaffRoute[] = [
         rowTo: reqInt(c.body.rowTo, "Dernière rangée"),
         racksPerRow: reqInt(c.body.racksPerRow, "Racks par rangée"),
         levelsPerRack: reqInt(c.body.levelsPerRack, "Niveaux par rack"),
-        capacityPerLevel: reqInt(c.body.capacityPerLevel, "Capacité par niveau"),
+        capacityPerLevel: c.body.capacityPerLevel === null || c.body.capacityPerLevel === undefined || c.body.capacityPerLevel === "" ? null : reqInt(c.body.capacityPerLevel, "Paires par niveau"),
         sizeProfile: str(c.body.sizeProfile),
         productFamily: str(c.body.productFamily),
         serpentine: c.body.serpentine === undefined ? undefined : bool(c.body.serpentine),
@@ -953,6 +957,12 @@ const routes: StaffRoute[] = [
     operator: true,
     handler: (c) => putaway.reportLevelFull(c.db, { opKey: reqStr(c.body.opKey, "opKey"), locationId: reqStr(c.body.locationId, "Niveau"), note: str(c.body.note) ?? null }, c.ctx),
   },
+  {
+    method: "POST",
+    path: "putaway/level-room",
+    operator: true,
+    handler: (c) => putaway.setLevelRoom(c.db, { opKey: reqStr(c.body.opKey, "opKey"), locationId: reqStr(c.body.locationId, "Niveau"), free: reqInt(c.body.free, "Places libres") }, c.ctx),
+  },
   { method: "POST", path: "putaway/expire", handler: (c) => putaway.expireReservations(c.db, str(c.body.siteId)) },
 
   // ---- discrepancies ----
@@ -1496,7 +1506,12 @@ const routes: StaffRoute[] = [
     method: "GET",
     path: "own-prices",
     handler: async (c) => {
-      await ownPrices.refreshOwnAutoPrices(c.db).catch(() => undefined);
+      // In the background: the list must not wait for the market to be read again. The auto-prices loop does the same
+      // every 30 min and logs its errors.
+      void ownPrices
+        .refreshOwnAutoPrices(c.db)
+        .then(() => ownPrices.priceNewOwnPairs(c.db))
+        .catch(() => undefined);
       return ownPrices.listOwnPrices(c.db, {
         search: str(c.query.get("search")),
         only: str(c.query.get("only")) as any,

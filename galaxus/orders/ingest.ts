@@ -5,6 +5,7 @@ import { ensureLocalStockMatchesForOrder } from "@/galaxus/orders/localStockMatc
 import { reconcileGalaxusOrderProcurement } from "@/galaxus/orders/galaxusProcurementReconcile";
 import { rewriteGalaxusOrderLinesPreservingLinks } from "@/galaxus/orders/rewriteLinesPreservingLinks";
 import { GALAXUS_DELIVERY_ROUTE_48H } from "@/galaxus/warehouse/delivery48h";
+import { routeWarehouseCarrierLines } from "@/galaxus/orders/warehouseCarrierLines";
 import { isLegacy48hPromise, isShortGalaxusPromise } from "@/galaxus/orders/expressDelivery";
 
 type IngestResult = {
@@ -306,6 +307,8 @@ export async function ingestGalaxusOrders(orders: GalaxusOrderInput[]): Promise<
       arrivalDateEnd: line.arrivalDateEnd ? parseDate(line.arrivalDateEnd, "arrivalDateEnd") ?? null : null,
       currencyCode: line.currencyCode ?? normalized.currencyCode,
     }));
+    // A line on an old REI_/WEL_ record that carried our pair ships from our shelf (warehouseCarrierLines).
+    await routeWarehouseCarrierLines(normalized.galaxusOrderId, lines);
     const stampExpress = await shouldStampExpressDelivery(normalized.orderDate, lines);
 
     const shipments = order.shipments ?? [];

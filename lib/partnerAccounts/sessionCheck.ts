@@ -9,7 +9,7 @@ import { getTermsStatus, type TermsStatus } from "./terms";
  *  - the cookie's sessionVersion must equal the user's (a password change or a removal signs the user out);
  *  - the partner must be active;
  *  - the role is read from the database, never from the cookie;
- *  - `termsPending` tells whether the active deposit agreement still has to be accepted.
+ *  - `termsPending` tells whether the active deposit agreement was not accepted yet (information only, closes nothing).
  *
  * Results are cached for a few seconds per user so a busy page does not query on every call; a password change
  * clears the entry of this process at once, other processes follow within the TTL.

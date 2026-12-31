@@ -9,6 +9,33 @@ export function normalizeEuLabel(raw: string): string {
     .replace(/,/g, ".");
 }
 
+/**
+ * "EU 41 1/3", "41⅓", "44,5" → 41.333…, 44.5. Null when it is not an EU shoe number (16 to 60): letters,
+ * US numbers in an EU column and one-size never count. Number("41 1/3") is NaN: thirds were skipped by
+ * every size check until 2026-12-30.
+ */
+export function euSizeNumber(raw: string | null | undefined): number | null {
+  const s = normalizeEuLabel(String(raw ?? "")).replace(/\s*⅓/, " 1/3").replace(/\s*⅔/, " 2/3");
+  const m = s.match(/^(\d{1,2}(?:\.\d+)?)(?:\s+([12])\/3)?$/);
+  if (!m) return null;
+  const n = Number(m[1]) + (m[2] ? Number(m[2]) / 3 : 0);
+  return n >= 16 && n < 60 ? n : null;
+}
+
+/** Pure. Both are EU shoe numbers and they are not the same size. */
+export function euSizesDiffer(a: string | null | undefined, b: string | null | undefined): boolean {
+  const x = euSizeNumber(a);
+  const y = euSizeNumber(b);
+  return x != null && y != null && Math.abs(x - y) > 0.05;
+}
+
+/** Pure. The EU size StockX prints under the product name on its /buy page ("Taille :" then "EU 41 1/3"). */
+export function checkoutPageSizeEu(body: string): string | null {
+  const m = String(body ?? "").match(/(?:^|\n)[^\S\n]*(?:Taille|Size|Größe|Grösse|Taglia)\s*[:：]\s*EU\s+([^\n|]+)/i);
+  const size = m?.[1]?.trim() ?? "";
+  return euSizeNumber(size) != null ? size : null;
+}
+
 export type KickdbSizeVerdict =
   | { kind: "exact"; us: string }
   /** EU-only chart (Moon Boot "39/41"): no US label exists, pick the EU tile itself. */
@@ -43,11 +70,12 @@ export function sizeVerdictFromVariants(
   // Same US-numbers chart, and the Shopify label came from that column: it is a US size the
   // KickDB rows simply lack (#8175 361 Degrees "8.5" vs 5…13). The US path converts it.
   if (!hits.length && usNumbersChart && Number(eu) > 0 && Number(eu) < 16) return { kind: "no_eu_chart" };
-  // Letter size whose row lacks the EU label (#8225 FOG Essentials hoodie: M only as "US M").
+  // Letter size: the US label carries the same letter, whether the row has the EU label too (#8299 FOG
+  // hoodie "US S" / "S", refused 20 times) or lacks it (#8225 FOG hoodie: M only as "US M").
+  const usLetter = (us: string | null) => euKey(String(us ?? "").replace(/^US\s*/i, ""));
   if (
-    !hits.length &&
     /^(?:x{0,3}s|m|x{0,3}l)$/.test(eu) &&
-    variants.some((x) => euKey(String(x.sizeUs ?? "").replace(/^US\s*/i, "")) === eu)
+    (hits.length ? hits.every((h) => usLetter(h.sizeUs) === eu) : variants.some((x) => usLetter(x.sizeUs) === eu))
   ) {
     return { kind: "exact", us: eu.toUpperCase() };
   }
@@ -63,9 +91,9 @@ export function sizeVerdictFromVariants(
   if (!tokens.size && hits.every((h) => !String(h.sizeUs ?? "").trim())) {
     return { kind: "eu_only", eu: normalizeEuLabel(String(hits[0]!.sizeEu)) };
   }
-  // Plain "US 13" is ambiguous only on kids charts, and no kids size reaches EU 41
-  // (#8236 NB 9060 EU 47.5): the gender-aware brand chart and the EU tile pick the size.
-  if (!tokens.size && Number(eu) >= 41 && hits.every((h) => /^US\s*\d{1,2}(?:\.5)?$/i.test(String(h.sizeUs ?? "").trim()))) {
+  // Plain "US 13" is ambiguous only on kids charts, and no kids chart reaches EU 41 (#8236 NB 9060 EU 47.5, #8357 the same
+  // shoe in 39.5): on a chart that does, the gender-aware brand chart and the EU tile pick the size.
+  if (!tokens.size && Number(eu) >= 16 && withEu.some((v) => parseFloat(normalizeEuLabel(String(v.sizeEu))) >= 41) && hits.every((h) => /^US\s*\d{1,2}(?:\.5)?$/i.test(String(h.sizeUs ?? "").trim()))) {
     return { kind: "eu_only", eu: normalizeEuLabel(String(hits[0]!.sizeEu)) };
   }
   return {

@@ -1,4 +1,7 @@
 /**
+ * Off since 2026-12-07 (server cron removed). lib/priceGuard/watch.ts does the job now, inside the ops background
+ * worker. Kept for a manual look at every link of the chain (without --send).
+ *
  * Price freshness watchdog (run every 15 min by scripts/price-freshness-watchdog-cron.sh).
  *
  * The StockX live stream stopped on 2026-11-28 and nobody noticed for 8 days while
@@ -11,7 +14,7 @@
  *
  *   npx tsx scripts/price-freshness-watchdog.ts [--sse-age-min=N] [--send]
  */
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { prisma } from "@/app/lib/prisma";
 import { getMailer } from "@/app/lib/mailer";
@@ -19,6 +22,7 @@ import { notifyNtfy } from "@/lib/notify/ntfy";
 
 const STATE_PATH = process.env.PRICE_WATCHDOG_STATE_PATH ?? ".data/price-watchdog.json";
 const REMIND_MS = 6 * 3_600_000;
+const GOAT_CHECKPOINT = process.env.GOAT_CHECKPOINT_PATH ?? ".data/goat-prices.json";
 /** The backlog alert fires above 2000; counting further is wasted IO on a loaded DB. */
 const BACKLOG_COUNT_CAP = 5_000;
 
@@ -102,6 +106,15 @@ async function check(): Promise<{ problems: Problem[]; facts: Record<string, unk
               text: `Le worker pckt (flux de prix StockX) n'a pas réussi de passage depuis ${fmtMin(okAge)} et ne donne plus signe de vie depuis ${fmtMin(hbAge)}${cp?.lastError ? ` (dernière erreur : ${cp.lastError.slice(0, 160)})` : ""}.`,
             }
       );
+    }
+    // GOAT prices (worker-goat-prices): silent for a day, they leave the shop on their own after 36 h.
+    if (existsSync(GOAT_CHECKPOINT)) {
+      const goat = readJsonFile<{ lastOkAt?: string | null; lastError?: string | null }>(GOAT_CHECKPOINT);
+      const goatAge = ageMin(goat?.lastOkAt);
+      facts.goat = { lastOkAgeMin: Number.isFinite(goatAge) ? Math.round(goatAge) : null, lastError: goat?.lastError ?? null };
+      if (goatAge > 26 * 60) {
+        problems.push({ key: "goat-worker", text: `Prix GOAT plus relus depuis ${fmtMin(goatAge)}${goat?.lastError ? ` (${goat.lastError.slice(0, 160)})` : ""}. Au bout de 36 h les prix reviennent à StockX tout seuls.` });
+      }
     }
     const minCredits = Number(process.env.PCKT_CREDITS_ALERT_BELOW ?? 20_000);
     if (cp?.creditsRemaining != null && cp.creditsRemaining < minCredits) {

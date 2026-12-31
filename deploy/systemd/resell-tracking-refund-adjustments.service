@@ -1,0 +1,11 @@
+[Unit]
+Description=Resell refunds and cancellations to Google Ads (orders changed in the last 4 days)
+After=network.target docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/resell
+# Kill switch: TRACKING_GOOGLE_ADS_REFUND_ADJUSTMENTS_DISABLED=1 in the VPS .env.
+ExecStart=/usr/bin/env bash -lc 'docker compose exec -T web npx tsx scripts/tracking-upload-refund-adjustments.ts --days=4 --live'
+StandardOutput=journal
+StandardError=journal

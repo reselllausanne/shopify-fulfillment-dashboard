@@ -41,6 +41,15 @@ describe("returnEligibility", () => {
     expect(excluded).toHaveLength(0);
     expect(resolveReturnExcludeReason({ unitAmount: 700, currencyCode: "CHF", delivery48h: "true" })).toBeNull();
   });
+  it("refuses the Luxe pieces only: final sale (Théo, 29.12)", () => {
+    const { allowed, excluded } = splitReturnableByEligibility([
+      { sku: "LUX-B6710889", unitAmount: 1420, currencyCode: "CHF" },
+      { sku: null, unitAmount: 1420, currencyCode: "CHF", productTags: ["Luxe", "noel10-exclu"] },
+      { sku: "FD4116-400", unitAmount: 186, currencyCode: "CHF", productTags: ["nike", "luxe-inspired"] },
+    ]);
+    expect(excluded.map((l) => l.excludeReason)).toEqual(["FINAL_SALE", "FINAL_SALE"]);
+    expect(allowed.map((l) => l.sku)).toEqual(["FD4116-400"]);
+  });
   describe("a discount is never a sale (Théo, 23.12)", () => {
     it("« hors soldes » collections and tags are not sale ones (#8040 Moon Boot in noel-10-hors-soldes)", () => {
       expect(isSaleCollectionHandle("noel-10-hors-soldes")).toBe(false);

@@ -1,3 +1,4 @@
+import { createDefaultAgreement } from "./defaultAgreement";
 import { AccountError, conflict, invalid, notFound } from "./errors";
 import { createPartnerWithUniqueKey, findKeyConflicts, normalizePartnerKey, suggestPartnerKey } from "./keys";
 import { dispatchInvitation, prepareInvitation, type Deps, type InvitationResult } from "./invitations";
@@ -80,6 +81,8 @@ export async function createPartnerWithOwner(db: AccountsDb, input: CreatePartne
       { partnerId: String(partner.id), email: ownerEmail, name: input.ownerName, role: "OWNER", inviter: { kind: "staff", label: input.staffLabel } },
       now
     );
+    // Same as an accepted application or a self sign-up: without an ACTIVE agreement he can set no price and sell nothing.
+    await createDefaultAgreement(tx, String(partner.id), now);
     return { partner, prepared };
   });
   const invitation = await dispatchInvitation(prepared, deps);

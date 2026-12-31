@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { draftReply, REPLY_LABELS, type Lang, type ReplyKind } from "./replies";
-import { assessOrder, businessDaysBetween, isOrderLate, type Decision, type LineStage, type SavLine, type SavOrder } from "./rules";
+import type { SavReturnFile } from "./returnFiles";
+import { assessOrder, businessDaysBetween, isOrderLate, settledBySav, type Decision, type LineStage, type SavLine, type SavOrder } from "./rules";
 
 const NOW = new Date("2026-12-08T10:00:00Z"); // a Tuesday
 
@@ -130,6 +131,59 @@ describe("address, shipping fees, goodwill", () => {
     expect(pick({ ...o, createdAt: "2026-11-27T09:00:00Z" }, "REFUND_SHIPPING")).toMatchObject({ verdict: "OK", amount: 15 });
     expect(assessOrder(order([line("BOUGHT")]), { now: NOW }).decisions.some((d) => d.action === "REFUND_SHIPPING")).toBe(false);
   });
+  describe("the delivery refund of an EU withdrawal (whole order back, parcel with us)", () => {
+    const back = (over: Partial<SavReturnFile> = {}): SavReturnFile => ({
+      id: "r1",
+      name: "#8101-R1",
+      status: "contrôlé, remboursement à faire",
+      localStatus: "inspected",
+      createdAt: "2026-12-06T10:00:00Z",
+      requestedAt: "2026-12-06T10:00:00Z",
+      label: null,
+      reasonCode: "SIZE_TOO_SMALL",
+      reasonLabel: "Taille trop petite",
+      currency: "CHF",
+      items: [{ title: "Nike Dunk Low", size: "42", sku: null, quantity: 1, unitPrice: 150, lineId: "l1", priceFromOrder: true }],
+      lineIds: ["l1"],
+      deliveredAt: "2026-12-03T09:00:00Z",
+      inspection: { condition: "ok", restocked: true, note: null },
+      refund: null,
+      undeliverable: false,
+      exchange: null,
+      ...over,
+    });
+    const eu = (patch: Partial<SavOrder> = {}, lines: SavLine[] = [line("SHIPPED")]) => order(lines, { shippingCountry: "DE", shippingPaid: 34, ...patch });
+    const offered = (o: SavOrder, returns: SavReturnFile[]) => assessOrder(o, { now: NOW, returns }).decisions.find((d) => d.action === "REFUND_SHIPPING") ?? null;
+
+    it("is offered in that exact case, for what is left of the delivery paid, without Théo", () => {
+      expect(offered(eu(), [back()])).toMatchObject({ verdict: "OK", lineId: null, amount: 34, title: "Rembourser la livraison (rétractation UE)" });
+      // Store credit or card is the customer's choice at the refund: the delivery is owed either way. Still offered
+      // once the return itself is refunded (the shop then shows the line as removed).
+      expect(offered(eu({}, [line("REMOVED")]), [back({ localStatus: "completed", refund: { method: "original", amount: 150 } })])).toMatchObject({ verdict: "OK", amount: 34 });
+      // Part of the delivery already refunded: only the rest.
+      expect(offered(eu({ shippingRefunded: 10 }), [back()])?.amount).toBe(24);
+    });
+    it("is not offered for a partial return, an exchange, a defect, a Swiss order or an express order", () => {
+      const two = [line("SHIPPED"), line("SHIPPED", { id: "l2", title: "adidas Samba" })];
+      expect(offered(eu({}, two), [back()])).toBeNull();
+      expect(offered(eu(), [back({ exchange: { state: "REQUESTED", word: "échange demandé", sizes: ["43"], forced: false } as SavReturnFile["exchange"] })])).toBeNull();
+      expect(offered(eu(), [back({ reasonCode: "DEFECTIVE" })])).toBeNull();
+      expect(offered(eu({ shippingCountry: "CH" }), [back()])).toBeNull();
+      expect(offered(eu({ shippingCountry: "LI" }), [back()])).toBeNull();
+      expect(offered(eu({ shippingCountry: null }), [back()])).toBeNull();
+      // Express paid: the express rule alone decides (late or Théo), the withdrawal never opens the whole express refund.
+      expect(offered(eu({ express: true, createdAt: "2026-12-07T09:00:00Z" }), [back()])).toMatchObject({ verdict: "ASK", title: "Rembourser la livraison express" });
+    });
+    it("is not offered with nothing to refund, before the parcel is back, for a refused file or with no return file", () => {
+      expect(offered(eu({ shippingPaid: 0 }), [back()])).toBeNull();
+      expect(offered(eu({ shippingRefunded: 34 }), [back()])).toBeNull();
+      expect(offered(eu(), [back({ localStatus: "pending_receipt" })])).toBeNull();
+      expect(offered(eu(), [back({ localStatus: "rejected" })])).toBeNull();
+      expect(offered(eu(), [back({ undeliverable: true })])).toBeNull();
+      expect(offered(eu(), [])).toBeNull();
+      expect(assessOrder(eu(), { now: NOW }).decisions.some((d) => d.action === "REFUND_SHIPPING")).toBe(false);
+    });
+  });
   it("caps the goodwill refund at 20 CHF and 10 % of what is still paid", () => {
     expect(pick(order([line("SHIPPED")]), "GESTURE").amount).toBe(15);
     expect(pick(order([line("SHIPPED", { unitPrice: 400 })]), "GESTURE").amount).toBe(20);
@@ -190,5 +244,32 @@ describe("late order compensation (Théo, 2026-12-15)", () => {
   });
   it("keeps the ordinary goodwill ceiling (10 %, 20 CHF max) when the order is not late", () => {
     expect(pick(order([line("BOUGHT", { express: true, unitPrice: 260, standardUnitPrice: 190 })], { createdAt: "2026-12-07T09:00:00Z" }), "GESTURE").amount).toBe(20);
+  });
+});
+
+describe("the SAV settles it alone (Théo, 2026-12-26)", () => {
+  const settled = (o: SavOrder) => settledBySav(assessOrder(o, { now: NOW }));
+  const cases: [string, SavOrder, Decision["action"]][] = [
+    ["a pair bought and on its way", order([line("BOUGHT")]), "CANCEL"],
+    ["a pair already with us", order([line("ARRIVED")]), "CANCEL"],
+    ["a return after the 14 days", order([line("SHIPPED", { deliveredAt: "2026-11-20T09:00:00Z" })]), "RETURN"],
+    ["a wrong or damaged article", order([line("SHIPPED")]), "WRONG_ITEM"],
+    ["a parcel never received", order([line("SHIPPED", { shippedAt: "2026-11-20T09:00:00Z" })]), "LOST_PARCEL"],
+    ["an express fee on an order in time", order([line("BOUGHT")], { express: true, shippingPaid: 15, createdAt: "2026-12-07T09:00:00Z" }), "REFUND_SHIPPING"],
+  ];
+  it.each(cases)("%s is hers to do", (_name, o, action) => {
+    const d = settled(o).decisions.find((x) => x.action === action)!;
+    expect(d.verdict).toBe("OK");
+    expect(d.steps.length).toBeGreaterThan(0);
+  });
+  it("nothing she can do sends her to Théo any more, and no ASK is left", () => {
+    for (const [, o] of cases) {
+      const open = settled(o).decisions.filter((d) => d.verdict !== "NO");
+      expect(open.some((d) => d.verdict === "ASK")).toBe(false);
+      for (const d of open) expect(`${d.reason} ${d.steps.join(" ")}`).not.toMatch(/Théo/);
+    }
+  });
+  it("what is not possible stays closed: a parcel already gone is not cancelled", () => {
+    expect(settled(order([line("SHIPPED")])).decisions.find((d) => d.action === "CANCEL")!.verdict).toBe("NO");
   });
 });

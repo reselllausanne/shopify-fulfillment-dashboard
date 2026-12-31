@@ -3957,6 +3957,9 @@ model WarehouseLocation {
   walkSequence  Int       @default(0)
   /// Max units. NULL = unbounded (receiving zone, cart).
   capacity      Int?
+  /// A person gave the size (typed it, « Plein », « Pas de place ici »). Otherwise a shoe level is taken as big as
+  /// the biggest shoe level of its row (lib/warehouse/levelRoom.ts, rule of 2026-12-24).
+  capacityConfirmed Boolean @default(false)
   /// Box format accepted by a level: STANDARD | LARGE | SMALL | OTHER | ANY (W-50).
   sizeProfile   String    @default("STANDARD")
   /// ACTIVE | BLOCKED | RETIRED
@@ -5046,6 +5049,31 @@ model WarehouseShopifyCreation {
   @@schema("public")
 }
 
+/// A product taken off one sales channel by hand (lib/channelSwitch, page « Où c'est en vente »).
+model ProductChannelBlock {
+  id                String    @id
+  /// GALAXUS | SHOPIFY | DECATHLON
+  channel           String
+  name              String    @default("")
+  /// Barcodes without leading zeros: every size known when the product was taken off.
+  gtinKeys          String[]  @default([])
+  /// KickDBProduct.id: a size StockX adds later is covered too.
+  kickdbProductIds  String[]  @default([])
+  /// Pages put back to draft by this switch (SHOPIFY).
+  shopifyProductIds String[]  @default([])
+  createdBy         String?
+  createdAt         DateTime  @default(now())
+  /// Put back on sale. NULL = in force.
+  endedAt           DateTime?
+  endedBy           String?
+  /// The channel was told of the current position. NULL = the worker still has to.
+  toldAt            DateTime?
+  lastError         String?
+
+  @@index([channel, endedAt])
+  @@schema("public")
+}
+
 /// One row: when the worker last refreshed WarehouseChannelStock. The exports ignore a table left stale.
 model WarehouseChannelStockMeta {
   id        String    @id @default("default")
@@ -5798,6 +5826,30 @@ model VintedMonitorSettings {
   eurChfRate   Decimal?  @db.Decimal(10, 5)
   eurChfAt     DateTime?
   updatedAt    DateTime  @updatedAt
+
+  @@schema("public")
+}
+
+/// GOAT next to StockX (pckt/goatPrices.ts): the GOAT product of a StockX product (same style id), its asks per size,
+/// and the sizes GOAT supplies right now. The offer itself lives in KickDBProduct.rawJson (pckt/goatLane.ts).
+model GoatProductLink {
+  kickdbProductId String    @id
+  styleId         String?
+  /// LINKED | NOT_FOUND | OTHER_PRODUCT
+  status          String
+  goatId          Int?
+  goatSku         String?
+  goatTitle       String?
+  goatSlug        String?
+  /// { "<size>": { u: USD for Switzerland, h: Hong Kong list price, l: 1 when read live } }
+  asks            Json?
+  asksAt          DateTime?
+  liveAt          DateTime?
+  /// { "<StockX variant id>": { size, usd, chf, stx, price, stock } }: the sizes priced from GOAT right now
+  inUse           Json?
+  checkedAt       DateTime
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @default(now())
 
   @@schema("public")
 }

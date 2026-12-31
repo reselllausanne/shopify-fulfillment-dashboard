@@ -9,6 +9,7 @@ import { DEPOSIT_NO_PRICE } from "./depositSale";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
 import { listItemGtins, resolveGtin, type GtinResolution } from "./items";
+import { levelCapacitySql } from "./levelRoom";
 import { resolveLocationCode } from "./locations";
 import { assertSiteInPilot, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import type {
@@ -242,7 +243,8 @@ export type ItemAggregate = {
   toPutAway: number;
   qcPending: number;
   quarantine: number;
-  saleAuthorized: number;
+  /** Pairs that really are for sale: on site, checked, not blocked, not reserved, and priced when they are a depositor's. */
+  sellable: number;
   missing: number;
 };
 
@@ -265,7 +267,13 @@ export async function aggregateUnitsByItem(
            count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" IN ('RECEIVING', 'CART'))::int AS "toPutAway",
            count(*) FILTER (WHERE u."qcState" = 'PENDING')::int AS "qcPending",
            count(*) FILTER (WHERE u."qcState" = 'QUARANTINE')::int AS "quarantine",
-           count(*) FILTER (WHERE u."saleState" = 'SALE_AUTHORIZED' AND u."qcState" = 'PASSED' AND u."presence" = 'PRESENT')::int AS "saleAuthorized",
+           -- Same rule as pairChoice.pairSaleBlocker: only « bloquée » keeps a pair out, a depositor's pair needs its price.
+           count(*) FILTER (WHERE u."presence" = 'PRESENT' AND u."qcState" = 'PASSED' AND u."saleState" <> 'BLOCKED'
+             AND NOT EXISTS (SELECT 1 FROM "WarehouseSaleAllocation" sa WHERE sa."unitId" = u."id" AND sa."status" = 'ACTIVE')
+             AND (u."ownerKind" = 'OWN' OR (u."ownerKind" = 'PARTNER' AND p."active"
+               AND EXISTS (SELECT 1 FROM "WarehouseDepositAgreement" ag WHERE ag."partnerId" = u."ownerPartnerId" AND ag."status" = 'ACTIVE')
+               AND EXISTS (SELECT 1 FROM "WarehouseUnitPrice" pr WHERE pr."unitId" = u."id" AND pr."itemId" = u."itemId" AND pr."status" = 'VALIDATED' AND pr."publicPrice" > 0)
+             )))::int AS "sellable",
            count(*) FILTER (WHERE u."presence" = 'MISSING')::int AS "missing"
     FROM "WarehouseUnit" u
     JOIN "WarehouseItem" i ON i."id" = u."itemId"
@@ -756,10 +764,16 @@ export async function moveOccupancyTx(
       continue;
     }
     if (op.dir === -1) {
+      // Rule of 2026-12-26 (Théo): the first pair leaving a level marked full fixes its size at what it held just
+      // before (the most it takes); from then on each pair out opens one place, each pair in fills one.
       const left = await tx.$queryRaw<{ code: string; wasFull: boolean }[]>(Prisma.sql`
         UPDATE "WarehouseLocation" l
-        SET "occupiedCount" = GREATEST(l."occupiedCount" - 1, 0), "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL, "updatedAt" = now()
-        FROM (SELECT "id", "manuallyFull" FROM "WarehouseLocation" WHERE "id" = ${op.id} FOR UPDATE) old
+        SET "occupiedCount" = GREATEST(l."occupiedCount" - 1, 0), "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL,
+            "capacity" = CASE WHEN old."manuallyFull" AND l."kind" = 'LEVEL'
+                              THEN GREATEST(COALESCE(l."capacity", 0), old."occupiedCount" + old."reservedCount") ELSE l."capacity" END,
+            "capacityConfirmed" = CASE WHEN old."manuallyFull" AND l."kind" = 'LEVEL' THEN true ELSE l."capacityConfirmed" END,
+            "updatedAt" = now()
+        FROM (SELECT "id", "manuallyFull", "occupiedCount", "reservedCount" FROM "WarehouseLocation" WHERE "id" = ${op.id} FOR UPDATE) old
         WHERE l."id" = old."id"
         RETURNING l."code", old."manuallyFull" AS "wasFull"`);
       if (left[0]?.wasFull) releasedFullLevels.set(tx, [...(releasedFullLevels.get(tx) ?? []), { id: op.id, code: left[0].code }]);
@@ -781,7 +795,7 @@ export async function moveOccupancyTx(
         AND (${Boolean(input.force)} OR (
           l."status" = 'ACTIVE'
           AND (${Boolean(input.acceptManualFull)} OR (
-            (l."capacity" IS NULL OR l."occupiedCount" + l."reservedCount" - ${consume} < l."capacity")
+            (${levelCapacitySql("l")} IS NULL OR l."occupiedCount" + l."reservedCount" - ${consume} < ${levelCapacitySql("l")})
             AND NOT l."manuallyFull"))))
       RETURNING old."capacity", l."occupiedCount", l."reservedCount"`);
     if (updated.length === 0) {
@@ -1473,11 +1487,19 @@ export async function setUnitQcState(
     const saleState: UnitSaleState = input.qcState === "QUARANTINE" ? "BLOCKED" : unit.saleState;
     // W-50: a pair in quarantine is not put away, and one released from quarantine must not be forgotten on the cart.
     if (input.qcState === "QUARANTINE") await releaseActiveTaskTx(tx, unit.id, "QUARANTINE");
+    // A pair put aside for a defect does not leave for the order that held it: the order takes another pair. It used to
+    // stay reserved and passed the picking and packing desks as « réservée pour cette commande ».
+    const released = input.qcState === "QUARANTINE" ? await releaseActiveReservationTx(tx, unit.id) : null;
     await applyUnitChangeTx(
       tx,
       unit,
       { qcState: input.qcState, saleState },
-      { type: "QC", reason: input.reason, note: input.note, changes: { qcState: [unit.qcState, input.qcState], saleState: [unit.saleState, saleState] } },
+      {
+        type: "QC",
+        reason: input.reason,
+        note: input.note,
+        changes: { qcState: [unit.qcState, input.qcState], saleState: [unit.saleState, saleState], ...(released ? { releasedAllocationId: released.id, orderRef: released.orderRef } : {}) },
+      },
       ctx,
       input.opKey
     );
@@ -1630,6 +1652,14 @@ export async function changeUnitOwner(
   });
 }
 
+/** The pair's open reservation, given back (the pair is locked by the caller). Null when it holds none. */
+async function releaseActiveReservationTx(tx: WarehouseTx, unitId: string): Promise<{ id: string; orderRef: string } | null> {
+  const rows = await tx.$queryRaw<{ id: string; orderRef: string }[]>(Prisma.sql`
+    UPDATE "WarehouseSaleAllocation" SET "status" = 'RELEASED', "releasedAt" = now(), "updatedAt" = now()
+    WHERE "unitId" = ${unitId} AND "status" = 'ACTIVE' RETURNING "id", "orderRef"`);
+  return rows[0] ?? null;
+}
+
 /**
  * Variant correction (wrong size received, renamed / merged reference — A14, A17). Same UUID,
  * same QR. Prices of the old variant never follow: they are superseded and sale is suspended.
@@ -1656,6 +1686,9 @@ export async function correctUnitItem(
     const src = (await tx.$queryRaw<{ boxProfileSource: string | null }[]>(Prisma.sql`SELECT "boxProfileSource" FROM "WarehouseUnit" WHERE "id" = ${unit.id}`))[0]?.boxProfileSource ?? null;
     const reformat = src === "RULE" || src === "DEFAULT" ? await suggestBoxProfile(tx, { siteId: unit.currentSiteId ?? unit.issuingSiteId, itemId: input.itemId }) : null;
     const nextProfile = reformat && reformat.profile !== unit.boxProfile ? reformat.profile : unit.boxProfile;
+    // The order reserved the variant this pair was believed to be (a 44-45 that is a 42-43): it must not leave for it.
+    // The line is free again and takes a pair of the right variant; this pair is free for an order of its own.
+    const released = await releaseActiveReservationTx(tx, unit.id);
     await applyUnitChangeTx(
       tx,
       unit,
@@ -1664,7 +1697,11 @@ export async function correctUnitItem(
         type: "ITEM_CORRECTION",
         reason,
         note: input.note,
-        changes: { itemId: [unit.itemId, input.itemId], ...(nextProfile !== unit.boxProfile ? { boxProfile: [unit.boxProfile, nextProfile] } : {}) },
+        changes: {
+          itemId: [unit.itemId, input.itemId],
+          ...(nextProfile !== unit.boxProfile ? { boxProfile: [unit.boxProfile, nextProfile] } : {}),
+          ...(released ? { releasedAllocationId: released.id, orderRef: released.orderRef } : {}),
+        },
       },
       ctx,
       input.opKey
@@ -1691,12 +1728,15 @@ export async function markUnitMissing(db: WarehouseDb, input: GestureBase, ctx: 
       throw conflict("UNIT_NOT_PRESENT", "Seule une paire présente peut être déclarée introuvable.", { presence: unit.presence });
     }
     await releaseTaskKeepBoxTx(tx, unit, "MISSING", ctx);
+    // Its order must get another pair: a reservation left on a pair nobody finds keeps the line « served », so no
+    // other pair is taken for it, and the twin on the shelf stays offered on every channel.
+    const released = await releaseActiveReservationTx(tx, unit.id);
     await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id, correction: true });
     await applyUnitChangeTx(
       tx,
       unit,
       { presence: "MISSING", currentLocationId: null },
-      { type: "MARK_MISSING", reason, note: input.note },
+      { type: "MARK_MISSING", reason, note: input.note, changes: released ? { releasedAllocationId: released.id, orderRef: released.orderRef } : null },
       ctx,
       input.opKey
     );

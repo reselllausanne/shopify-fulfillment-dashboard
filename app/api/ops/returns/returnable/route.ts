@@ -4,6 +4,8 @@ import {
   getReturnableItemsForOrderAdmin,
 } from "@/shopify/returns/createAndOpenReturn";
 import { prisma } from "@/app/lib/prisma";
+import { isUndeliverableReturn } from "@/lib/outboundTracking/rules";
+import { settleResentParcels } from "@/lib/outboundTracking/resent";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,12 +19,16 @@ export async function POST(request: Request) {
   }
   try {
     const result = await getReturnableItemsForOrderAdmin({ orderNumber });
-    const existingReturns = await prisma.marketplaceReturn.findMany({
-      where: { platform: "shopify", externalOrderId: result.orderName },
-      select: { externalReturnId: true, productTitle: true, localStatus: true, createdAt: true },
+    // A parcel of ours that came back and was sent again is not a return: its file is closed first (never blocks).
+    await settleResentParcels({ orderName: result.orderName }).catch((err) => console.warn("[OPS][RETURNS][RETURNABLE] resend check:", (err as Error)?.message));
+    const files = await prisma.marketplaceReturn.findMany({
+      // A cancelled return, or a parcel sent again, no longer counts: nothing to warn about.
+      where: { platform: "shopify", externalOrderId: result.orderName, localStatus: { notIn: ["canceled"] } },
+      select: { externalReturnId: true, productTitle: true, localStatus: true, createdAt: true, rawJson: true },
       orderBy: { createdAt: "desc" },
       take: 10,
     });
+    const existingReturns = files.map(({ rawJson, ...f }) => ({ ...f, undeliverable: isUndeliverableReturn({ externalReturnId: f.externalReturnId, rawJson }) }));
     return NextResponse.json({ ok: true, ...result, existingReturns });
   } catch (error) {
     if (error instanceof ShopifyReturnRequestError) {

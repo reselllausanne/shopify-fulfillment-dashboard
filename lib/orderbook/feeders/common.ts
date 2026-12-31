@@ -1,4 +1,5 @@
 import { lineStage } from "@/lib/sav/orderFacts";
+import { scrapedShopOf } from "../shopSale";
 import { NO_SUPPLY, type Supply } from "../types";
 
 /** What every feeder shares: reading a purchase link, naming another supplier, small helpers. */
@@ -49,7 +50,8 @@ export function supplyFromLink(link: PurchaseLink | null | undefined): Supply {
   const tracking = text(link.tracking);
   return {
     stage: stage === "SUPPLIER_CANCELLED" ? "CANCELLED" : stage === "ARRIVED" ? "ARRIVED" : tracking ? "IN_TRANSIT" : "BOUGHT",
-    supplierName: "STOCKX",
+    // A purchase made on GOAT keeps the same record, its number says so (lib/goat/link.ts).
+    supplierName: /^GOAT-/i.test(String(link.stockxOrderNumber ?? "")) ? "GOAT" : "STOCKX",
     supplierRef: text(link.stockxOrderNumber),
     tracking,
     eta: stage === "BOUGHT" ? (link.eta ?? null) : null,
@@ -69,6 +71,11 @@ export function otherSupplier(line: { providerKey: string | null; supplierPid: s
   if (!keys.length || keys.some((k) => /^stx_/i.test(k))) return null;
   // Our own warehouse row (WHS_ / whs:): the pair is on our shelf, nobody else sends it.
   if (keys.some((k) => /^whs[_:]/i.test(k))) return null;
+  // « Fournisseur test » (THE_ / the:): the pair stands at a supplier who sends nothing by itself. We order it, so the
+  // line must show in « À acheter » until a purchase is linked.
+  if (keys.some((k) => /^the[_:]/i.test(k))) return null;
+  // Same for a shop we read each night (Companys, Tally Weijl): we order it there ourselves.
+  if (keys.some((k) => scrapedShopOf(k))) return null;
   const prefix = /^([A-Za-z]{2,6})_/.exec(keys[0])?.[1];
   return prefix ? prefix.toUpperCase() : null;
 }

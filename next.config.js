@@ -14,6 +14,8 @@ const nextConfig = {
     "prisma",
     "patchright",
     "patchright-core",
+    // Price-tag reading: loads its own worker script and wasm from node_modules.
+    "tesseract.js",
   ],
   experimental: {
     /**

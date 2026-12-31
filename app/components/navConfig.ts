@@ -105,6 +105,7 @@ const ADMIN: NavGroup = {
         { label: "Accueil", href: "/admin" },
         { label: "Commandes ouvertes", href: "/admin/commandes" },
         { label: "Questions du SAV", href: "/sav/demandes" },
+        { label: "Décisions du SAV", href: "/sav/decisions" },
       ],
     },
     {
@@ -113,6 +114,7 @@ const ADMIN: NavGroup = {
         { label: "À acheter", href: "/admin/achats" },
         { label: "Scanner magasin", href: "/aubonne/scanner" },
         { label: "Commandes fournisseur", href: "/admin/fournisseurs" },
+        { label: "Fournisseur test", href: "/admin/fournisseur-test" },
         { label: "Prix magasin", href: "/admin/releve-prix" },
         { label: "Prix du stock", href: "/admin/prix-stock" },
       ],
@@ -120,6 +122,7 @@ const ADMIN: NavGroup = {
     {
       title: "Ventes",
       links: [
+        { label: "Où c'est en vente", href: "/admin/canaux" },
         { label: "Ventes du stock", href: "/admin/prix-stock?vue=ventes" },
         { label: "Publicités", href: "/admin/ads-analytics" },
       ],
@@ -193,7 +196,7 @@ const LEGACY: NavGroup = {
     {
       title: "Achats",
       links: [
-        { label: "Réglages de l'acheteur", href: "/admin/stockx-checkout" },
+        { label: "Achat StockX à la main", href: "/admin/stockx-checkout" },
         { label: "Revue du stock fournisseurs", href: "/supplier-stock" },
       ],
     },
@@ -213,7 +216,7 @@ const LEGACY: NavGroup = {
     {
       title: "Anciens tableaux",
       links: [
-        { label: "Decathlon (vue générale)", href: "/decathlon" },
+        { label: "Decathlon", href: "/decathlon" },
         { label: "Galaxus factures", href: "/galaxus/invoices" },
         { label: "Galaxus base de données", href: "/galaxus/db" },
         { label: "Écran TV", href: "/tv" },

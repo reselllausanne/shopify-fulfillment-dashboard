@@ -38,13 +38,13 @@ const RULES = [
     id: "SAV",
     icon: Wallet,
     title: `Remboursement : seule jusqu'à ${chf(SAV_SELF_DECIDE_MAX_CHF)} par commande`,
-    body: `Le SAV décide seul jusqu'à ${chf(SAV_SELF_DECIDE_MAX_CHF)} remboursés par commande. Au-delà : « Demander à Théo » dans la carte Gorgias.`,
+    body: `Le client a raison par défaut : annulation, retour, défaut, geste, le SAV décide et le fait, sans demander, jusqu'à ${chf(SAV_SELF_DECIDE_MAX_CHF)} remboursés par commande. Au-delà, le bouton demande l'accord de Théo.`,
   },
   {
     id: "SAV",
     icon: Gift,
-    title: `Geste commercial : ${P.gestureMaxPercent} % de la commande, ${chf(P.gestureMaxChf)} maximum`,
-    body: `Sans accord, un geste va jusqu'à ${P.gestureMaxPercent} % du montant payé, plafonné à ${chf(P.gestureMaxChf)}. Plus : « Demander à Théo ».`,
+    title: `Geste commercial : ${chf(P.gestureMaxChf)} pour un petit désagrément, plus si le cas le mérite`,
+    body: `Repère : ${P.gestureMaxPercent} % du montant payé, ${chf(P.gestureMaxChf)} au plus, pour un petit désagrément. Pour une vraie erreur de notre part, le SAV choisit le montant et écrit pourquoi en une ligne.`,
   },
   {
     id: "SAV",
@@ -67,6 +67,12 @@ const RULES = [
     example: "Tuto avec captures à venir : comment poser l'offre, où voir si elle est passée.",
   },
   {
+    id: "SAV",
+    icon: Ban,
+    title: "Annulation : oui tant que le colis n'est pas parti",
+    body: "Pas achetée, en route vers nous ou déjà chez nous : on annule et on rembourse en entier, sans frais. La paire achetée entre dans notre stock. Colis parti : c'est un retour, gratuit en échange ou en avoir.",
+  },
+  {
     id: "RETOURS",
     icon: PackageCheck,
     title: "Retour : la logistique contrôle, le SAV rembourse",
@@ -76,7 +82,7 @@ const RULES = [
     id: "RETOURS",
     icon: Percent,
     title: `Retour : carte intégral (étiquette au client), avoir +${F.storeCreditBonusFlat} CHF et étiquette offerte`,
-    body: `Retour demandé dans les ${F.windowDays} jours après la livraison. Remboursé sur la carte ou TWINT : intégral, le client achète son étiquette à la Poste. En avoir : ${F.storeCreditBonusFlat} CHF offerts en plus et étiquette prépayée (le bonus n'est pas encore versé par le bouton). Échange : étiquette prépayée. Client livré dans l'UE : remboursé en entier. Règle du 20.12.2026.`,
+    body: `Retour demandé dans les ${F.windowDays} jours après la livraison. Remboursé sur la carte ou TWINT : intégral, le client achète son étiquette à la Poste. En avoir : ${F.storeCreditBonusFlat} CHF offerts en plus et étiquette prépayée (le bonus n'est pas encore versé par le bouton). Échange de taille ou de modèle : étiquette prépayée, choisi en ouvrant le retour, différence calculée sur ce que la taille nous coûte vraiment (même prix si moins de 50 CHF de surcoût), modifiable par le SAV ; si le client préfère recommander lui-même, avoir au prix payé, sans les ${F.storeCreditBonusFlat} CHF. Client livré dans l'UE : remboursé en entier. Pièce Luxe (article LUX-…) livrée en Suisse : vente finale, ni retour ni échange, sauf défaut non annoncé sur la fiche. Règle du 20.12.2026.`,
     example: `Paire payée ${chf(EXAMPLE_PAID)} : ${chf(EXAMPLE_PAID)} sur la carte, ou ${chf(EXAMPLE_PAID + F.storeCreditBonusFlat)} en avoir avec étiquette offerte.`,
   },
   {

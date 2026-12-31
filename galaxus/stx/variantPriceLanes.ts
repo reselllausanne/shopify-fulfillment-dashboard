@@ -203,6 +203,15 @@ export function isStxMarketplacePublishableDeliveryType(
 }
 
 /**
+ * StockX keeps old duplicate sizes flagged `hidden`: no barcode, no recent sale, a few
+ * forgotten asks far off the real price (AQ9129-101 "11" at 31 CHF next to "11W" at 112).
+ * They are not a size we can sell.
+ */
+export function isHiddenStxVariant(variant: unknown): boolean {
+  return (variant as { hidden?: unknown } | null | undefined)?.hidden === true;
+}
+
+/**
  * DB mirror + Shopify STX pricing: store every size with a usable StockX ask.
  *
  * Two express selections, one per channel:
@@ -215,7 +224,7 @@ export function isStxMarketplacePublishableDeliveryType(
  *   as standard delivery, never as express.
  */
 export function buildStxDualPriceFields(
-  variant: { prices?: unknown },
+  variant: { prices?: unknown; hidden?: unknown },
   payload: ShippingPayload,
   productName: string | null,
   _options?: {
@@ -225,6 +234,7 @@ export function buildStxDualPriceFields(
     productAskMedian?: number | null;
   }
 ): StxDualPriceFields | null {
+  if (isHiddenStxVariant(variant)) return null;
   const median = _options?.productAskMedian ?? null;
   const expressRaw = selectStxActiveOffer(variant?.prices, { expressLanes: stxGalaxusExpressLanes() });
   const shopifyExpressRaw = selectStxActiveOffer(variant?.prices, { expressLanes: stxExpressLanes() });

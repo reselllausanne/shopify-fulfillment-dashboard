@@ -22,7 +22,7 @@ type CustomerReturn = {
   id: string;
   orderName: string;
   productTitle: string | null;
-  lineItems: { title: string | null; variantTitle: string | null }[];
+  lineItems: { title: string | null; variantTitle: string | null; gtin?: string | null; sku?: string | null }[];
   tracking: string | null;
   localStatus: string;
   createdAt: string;
@@ -124,7 +124,7 @@ export default function WarehouseReturnsPage() {
         flow.notify("warn", `Code-barres ${g.gtin} inconnu de l'entrepôt.`, "Scanner l'étiquette de la paire revenue, ou le numéro de suivi du colis retour.");
         return;
       }
-      const hits = expected.filter((r) => fileMatchesModel(r, { brand: model.brand ?? null, name: model.name ?? "", sizeLabel: model.sizeLabel ?? null, sizeEu: "sizeEu" in model ? model.sizeEu : null }));
+      const hits = expected.filter((r) => fileMatchesModel(r, { brand: model.brand ?? null, name: model.name ?? "", sizeLabel: model.sizeLabel ?? null, sizeEu: "sizeEu" in model ? model.sizeEu : null, gtin: g.gtin, styleCode: model.styleCode ?? null }));
       if (hits.length === 1) {
         flow.notify("info", `${label} : colis retour de la commande ${hits[0].orderName}.`);
         setScannedGtin({ fileId: hits[0].id, gtin: g.gtin });
@@ -133,7 +133,7 @@ export default function WarehouseReturnsPage() {
         flow.notify("warn", `${label} : ${hits.length} retours annoncés pour ce modèle (commandes ${hits.map((h) => h.orderName).join(", ")}).`, "Choisir le bon dans la liste « Colis retour attendus » et cliquer sur Contrôler.");
       } else {
         // Already checked « ok » (or a parcel refused by the customer and checked) but not yet a warehouse pair: take it in.
-        const toTake = (awaited.data?.toTakeIn ?? []).filter((r) => fileMatchesModel(r, { brand: model.brand ?? null, name: model.name ?? "", sizeLabel: model.sizeLabel ?? null, sizeEu: "sizeEu" in model ? model.sizeEu : null }));
+        const toTake = (awaited.data?.toTakeIn ?? []).filter((r) => fileMatchesModel(r, { brand: model.brand ?? null, name: model.name ?? "", sizeLabel: model.sizeLabel ?? null, sizeEu: "sizeEu" in model ? model.sizeEu : null, gtin: g.gtin, styleCode: model.styleCode ?? null }));
         if (toTake.length === 1) {
           flow.notify("info", `${label} : retour contrôlé de la commande ${toTake[0].orderName}, à rentrer en stock.`);
           void startTakeIn(toTake[0], g.gtin);

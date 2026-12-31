@@ -1015,9 +1015,14 @@ def find_existing_product(title, product_info, shopify_products, source_slug=Non
         print(f"[DEBUG] product_info is None, skipping matching")
         return None
     
+    # Same name, other style code = another product with its own page.
+    style_code = str((product_info.get("__raw_vendor__") or {}).get("sku") or "").strip()
+
     normalized_title = title.strip().lower()
     for p in shopify_products:
         if p.get("title") and p["title"].strip().lower() == normalized_title:
+            if is_other_product(p, style_code):
+                continue
             print(f"[DEBUG] Found EXACT title match: '{p['title']}'")
             return p
     
@@ -1029,7 +1034,7 @@ def find_existing_product(title, product_info, shopify_products, source_slug=Non
             pass
 
     if stockx_slug:
-        by_slug, via = find_product_by_stockx_slug(stockx_slug, title=title)
+        by_slug, via = find_product_by_stockx_slug(stockx_slug, title=title, style_code=style_code)
         if by_slug:
             old_handle = by_slug.get("handle")
             print(f"[DEBUG] Found product via {via}: '{by_slug.get('title')}' (handle={old_handle})")

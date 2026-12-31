@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { classifyNerGalaxusKind } from "@/app/lib/nerGalaxusCategories";
-import { classifyGalaxusProductKind, resolveGalaxusProductCategoryPath } from "@/galaxus/exports/productClassification";
+import { classifyGalaxusProductKind, resolveGalaxusDescription, resolveGalaxusProductCategoryPath } from "@/galaxus/exports/productClassification";
 import { buildGalaxusSizeSpecRow } from "@/galaxus/exports/sizeSpecifications";
-import { galaxusAssortmentBlockReason } from "@/galaxus/exports/assortmentPolicy";
+import { galaxusAssortmentBlockReason, leavesGalaxusProductFile } from "@/galaxus/exports/assortmentPolicy";
 
 describe("classifyNerGalaxusKind", () => {
   it.each([
@@ -229,5 +229,167 @@ describe("classifyNerGalaxusKind — English titles end with the product noun", 
         galaxusAssortmentBlockReason({ providerKey: "NER_1", title, brand, sizeRaw, purchasePriceExVatChf: 30 })
       ).toBeNull();
     }
+  });
+});
+
+describe("NER articles that are not shoes (sent as Sneakers until 30.12.2026)", () => {
+  const kind = (title: string, brand: string, sizeRaw: string) => classifyGalaxusProductKind({ title, brand, sizeRaw, supplierKey: "ner" });
+
+  it.each([
+    ["Brn Cargo basket", "Brn", "OS"],
+    ["Carrera 1137 55-19-145 mm glasses frame", "Carrera", "OS"],
+    ["Victoria beckham VB21245515756 woman glasses", "Victoria beckham", "140/55MM"],
+    ["Polaroid eyewear 0028/R/BB 51-18-140 mm Reading Glasses", "Polaroid eyewear", "+2.50"],
+    ["Tommy hilfiger AM0AM14791 wallet", "Tommy hilfiger", "OS"],
+    ["Bidon Elite Jet 950 ml Noir/Gris", "Elite", "OS"],
+    ["Casque Route Smith Network Mips Noir", "Smith", "M"],
+    ["Oakley Line Miner M Prizm replacement lenses", "Oakley", "PRIZMGARNET/CAT2"],
+    ["Jibbitz Pet Turtle charm", "Jibbitz", "OS"],
+  ])("%s is neither clothes nor shoes", (title, brand, size) => expect(kind(title, brand, size)).toBe("unknown"));
+
+  it.each([
+    ["Radiant RY000011 bracelet", "Radiant", "OS", "bracelet"],
+    ["Folli follie 3R16S040Rs-54 ring", "Folli follie", "54", "ring"],
+    ["MAUL Sport Rennsteig XT", "MAUL Sport", "48", "apparel"],
+    ["Falke Sensitive Berlin", "Falke", "39-42", "sport_socks"],
+    ["Falke Shelina 12 DEN", "Falke", "39-42", "hosiery"],
+    ["Levi's - Stay Loose Denim - 32/32", "Levi's", "3 2/32", "trousers"],
+    ["Carhartt Steel Rugged Flex Ripstop Cargo", "Carhartt", "W34", "trousers"],
+    ["Carhartt Marquette Full-Zip", "Carhartt", "SREGULAR", "pullover"],
+    ["Reusch Hope R-tex XT", "Reusch", "8.5", "gloves"],
+    ["Basil Portland (25 l)", "Basil", "OS", "bag"],
+    ["Nike Swoosh Wristband", "Nike", "OS", "wristband"],
+    ["Palm Angels Logo Knit Scarf Black/ Off White", "Palm Angels", "OS", "scarf"],
+    ["Endura FS260 leg warmers", "Endura", "S-M", "arm_warmers"],
+    ["Bracelet de Montre Suunto Dive 1 Silicone 22 mm Wildberry - Rose", "Suunto", "OS", "watch_strap"],
+    ["Osprey Kestrel 38 Atlas Blue", "Osprey", "S-M", "backpack"],
+  ] as const)("%s → %s", (title, brand, size, expected) => expect(kind(title, brand, size)).toBe(expected));
+
+  // 30.12.2026: a wrong category is corrected, the article stays in the product file.
+  const path = (title: string, brand: string, sizeRaw: string) => resolveGalaxusProductCategoryPath({ title, brand, sizeRaw, supplierKey: "ner" }).split(" > ").pop();
+  it.each([
+    ["Safta Real Betis Triple pencil case", "Safta", "OS", "Etui"],
+    ["Dbramante Copenhagen iPhone 15 Pro phone case", "Dbramante", "OS", "Smartphone Hülle"],
+    ["Carrera 1137 55-19-145 mm glasses frame", "Carrera", "OS", "Brillen Zubehör"],
+    ["Polaroid eyewear 0028/R/BB 51-18-140 mm Reading Glasses", "Polaroid eyewear", "+2.50", "Lesebrille"],
+    ["Brn Cargo basket", "Brn", "OS", "Velokorb"],
+    ["Contec Cricker pannier rack", "Contec", "26´´", "Gepäckträger"],
+    ["VAUDE Karakorum Pro pannier", "VAUDE", "OS", "Velotasche"],
+    ["Casque Route Smith Network Mips Noir", "Smith", "M", "Velohelm"],
+    ["Bidon Elite Jet 950 ml Noir/Gris", "Elite", "OS", "Trinkflasche + Thermosflasche"],
+    ["Éclairage Avant Knog Plus Front Noir", "Knog", "OS", "Velolicht"],
+    ["Lunettes de Natation Speedo Fastskin Hyper Elite", "Speedo", "OS", "Schwimmbrille"],
+    ["Seland Polar canyoning neoprene suit", "Seland", "XL", "Neoprenanzug"],
+    ["Occ motorsport Steering wheel Keychain", "Occ motorsport", "OS", "Schlüsselanhänger"],
+    ["Tommy hilfiger AM0AM14791 wallet", "Tommy hilfiger", "OS", "Portemonnaie"],
+    ["Fjällräven Räven 28", "Fjällräven", "OS", "Rucksack"],
+    ["Barts Witzia", "Barts", "OS", "Mütze"],
+    ["Barts Multicol Polar Topographic", "Barts", "OS", "Sturmhaube + Halsschlauch"],
+    ["Under Armour W Blitzing Low ADJ", "Under Armour", "OS", "Cap"],
+    ["Carhartt Relaxed Tapered Rigby", "Carhartt", "W40REGULAR", "Hosen"],
+    ["Puma teamLIGA26 Core", "Puma", "3(39-42)", "Sportsocken"],
+    ["Shimano XC302", "Shimano", "WIDE41", "Veloschuhe"],
+    ["Paire de Chaussures VTT Neatt Basalte Flat Noir", "Neatt", "42", "Veloschuhe"],
+    ["La Sportiva Mantra Chalk chaussons d'escalade", "La Sportiva", "41.5", "Kletterschuhe"],
+    ["Asics Gel-Challenger 15 padel shoes", "Asics", "40", "Tennisschuhe"],
+    ["Hummel Speed Court indoor court shoes", "Hummel", "49", "Hallenschuhe"],
+    ["Aigle Bison 2 rain boots", "Aigle", "45", "Gummistiefel"],
+    ["Typhoon Storm 3 Neoprene booties", "Typhoon", "44-45", "Badeschuhe"],
+    ["Chaussures de course sur route Brooks Ghost", "Brooks", "42", "Laufschuhe"],
+    ["HOKA Bondi 9", "HOKA", "462/3(12)", "Sneakers"],
+  ])("%s (%s, %s) → %s", (title, brand, size, leaf) => expect(path(title, brand, size)).toBe(leaf));
+
+  it("keeps on sale what Galaxus did not ask to remove, under its own category", () => {
+    const why = (title: string, brand: string, sizeRaw: string) => galaxusAssortmentBlockReason({ title, brand, sizeRaw, supplierKey: "ner", providerKey: "NER_1" });
+    expect(why("100percent Strata 2 Goggles", "100percent", "OS")).toBeNull();
+    expect(why("Carrera 1137 55-19-145 mm glasses frame", "Carrera", "OS")).toBeNull();
+    expect(why("Hummel Speed Court indoor court shoes", "Hummel", "49")).toBeNull();
+    expect(why("Shimano XC302 MTB Shoes", "Shimano", "42")).toBeNull();
+    expect(why("Tommy hilfiger AM0AM14791 wallet", "Tommy hilfiger", "OS")).toBe("product_type_block");
+  });
+
+  it("does not describe a bike rack as sneakers", () => {
+    expect(resolveGalaxusDescription({ title: "Contec Cricker pannier rack", brand: "Contec", sizeRaw: "OS", supplierKey: "ner" })).not.toMatch(/sneakers/i);
+  });
+
+  it.each([
+    ["Air Jordan 1 Low SE", "Jordan", "42", "sneakers"],
+    ["Karhu Albatross 82 Black/Black", "Karhu", "38", "sneakers"],
+    ["Columbia Woodburn III Mid Omni-Heat", "Columbia", "8.5", "sneakers"],
+    ["Puma Rapid Fgag Jr", "Puma", "13K", "sneakers"],
+    ["Danner Mountain 600 ID GTX", "Danner", "10MEDIUM", "sneakers"],
+    ["Hoka Y Speedgoat 7 Big Kids Fuchsia/ Fuchsia", "HOKA", "38Y", "sneakers"],
+    ["Crocs Trailbreak 2 Tech Bone", "Crocs", "43-44", "sneakers"],
+    ["Vans Classic Slip-On Pop Sage", "Vans", "38", "sneakers"],
+    ["SKX Aero Pulse Slip-In Neutralschuh Damen - dunkelblau, türkis", "Skechers", "39", "running_shoes"],
+    ["New Balance U2010 753 Grey Day Pack", "New Balance", "44.5", "sneakers"],
+    ["Birkenstock Arizona Soft Footbed", "Birkenstock", "38", "sneakers"],
+    ["Hummel Essential Pool Slide", "Hummel", "42", "sandals"],
+    ["Geox Spherica Ec16 loafers", "Geox", "43", "halbschuhe"],
+    ["PUMA Herren Fußballschuhe Ultra 6", "PUMA", "42.5", "football_boots"],
+  ] as const)("%s stays a shoe", (title, brand, size, expected) => expect(kind(title, brand, size)).toBe(expected));
+
+  it("keeps football boots on sale: the parent category « Fussball » means balls only for balls", () => {
+    const row = { title: "PUMA Herren Fußballschuhe Ultra 6", brand: "PUMA", sizeRaw: "42.5", supplierKey: "ner", providerKey: "NER_1" };
+    expect(galaxusAssortmentBlockReason(row)).toBeNull();
+    expect(galaxusAssortmentBlockReason({ ...row, title: "Tommy hilfiger AM0AM14791 wallet", sizeRaw: "OS" })).not.toBeNull();
+  });
+});
+
+describe("NER articles blocked because the filter read French and English only (30.12.2026)", () => {
+  const row = (title: string, brand: string, sizeRaw: string) => ({ title, brand, sizeRaw, supplierKey: "ner", providerKey: "NER_1" });
+
+  it.each([
+    ["PUMA teamRISE Poly Trainingsjacke Kids Grün F05", "PUMA", "110-116CM", "pullover"],
+    ["JAKO Base Poloshirt Kids Rot F01", "JAKO", "164", "tshirt"],
+    ["Erima Stutzenstrumpf Gelb", "Erima", "3(41-43)", "sport_socks"],
+    ["Fjällräven Kånken", "Fjällräven", "OS", "backpack"],
+    ["Reusch Hope R-tex XT", "Reusch", "8.5", "gloves"],
+    ["MAIER SPORTS Herren Skihose Majelletta 2.0", "MAIER SPORTS", "54(KURZ)", "outdoor_pants"],
+    ["DU/ER Performance Denim Athletic Taper", "DU/ER", "33W32L", "trousers"],
+    ["Falke Wool-Tech Light", "Falke", "M", "apparel"],
+    ["Carhartt Hubbard Loose Plaid", "Carhartt", "LREGULAR", "apparel"],
+    ["Bucketz Ball Park Sleeveless", "Bucketz", "L", "apparel"],
+    ["Trespass Qikpac poncho", "Trespass", "M", "rain_jacket"],
+    ["JAKO One S Tasche Rot F100", "JAKO", "M", "unknown"],
+    ["Liewood Yanni Grow Printed SS Bodystocking 2-pack", "Liewood", "5 0/56", "apparel"],
+    ["CMP Poly Mid", "CMP", "3 9/42", "sport_socks"],
+  ] as const)("%s (%s, %s) is on sale as %s", (title, brand, size, expected) => {
+    expect(classifyGalaxusProductKind({ title, brand, sizeRaw: size, supplierKey: "ner" })).toBe(expected);
+    expect(galaxusAssortmentBlockReason(row(title, brand, size))).toBeNull();
+  });
+
+  it("a bag sold in S, M, L goes out as a bag", () => {
+    expect(resolveGalaxusProductCategoryPath({ title: "JAKO One S Tasche Rot F100", brand: "JAKO", sizeRaw: "M", supplierKey: "ner" })).toMatch(/ > Tasche$/);
+  });
+
+  it("a shoe comes back with a European size only: « 7 » alone is a US or a UK size", () => {
+    expect(galaxusAssortmentBlockReason(row("Haglöfs Rosson FG Proof Mid", "Haglöfs", "7"))).toBe("ner_not_apparel");
+    expect(galaxusAssortmentBlockReason(row("Shimano RC703", "Shimano", "WIDE41"))).toBeNull();
+  });
+
+  it.each([
+    ["Bauerfeind Sports Knee Support", "Bauerfeind", "M"],
+    ["Otso Running running belt", "Otso", "M"],
+    ["Cocoon Packing Cubes Ultralight", "Cocoon", "L"],
+  ])("%s stays blocked", (title, brand, size) => expect(galaxusAssortmentBlockReason(row(title, brand, size))).not.toBeNull());
+});
+
+describe("leavesGalaxusProductFile", () => {
+  const candidate = (id: string, title: string, sizeRaw: string) => ({
+    providerKey: id.replace(":", "_").toUpperCase(),
+    gtin: "4006381333931",
+    sellPriceExVat: 20,
+    mapping: { supplierKey: id.split(/[:_]/)[0], gtin: "4006381333931" },
+    variant: { supplierVariantId: id, supplierProductName: title, supplierBrand: "Topeak", sizeRaw },
+  });
+  it("a bike basket nobody can buy leaves the file, unless we have it on the shelf", () => {
+    expect(leavesGalaxusProductFile(candidate("ner:1", "Topeak Aero Wedge saddle bag", "OS"), 0)).toBe(true);
+    expect(leavesGalaxusProductFile(candidate("ner:1", "Topeak Aero Wedge saddle bag", "OS"), 2)).toBe(false);
+  });
+  it("what we sell stays, and so do StockX rows and price blocks", () => {
+    expect(leavesGalaxusProductFile(candidate("ner:1", "adidas Kit 3 Stripes hoodie", "L"), 0)).toBe(false);
+    expect(leavesGalaxusProductFile({ ...candidate("ner:1", "adidas Kit 3 Stripes hoodie", "L"), sellPriceExVat: 900 }, 0)).toBe(false);
+    expect(leavesGalaxusProductFile(candidate("stx_1", "Topeak Aero Wedge saddle bag", "OS"), 0)).toBe(false);
   });
 });

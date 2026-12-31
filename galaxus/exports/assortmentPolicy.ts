@@ -45,14 +45,15 @@ import { isWarehouseSupplier } from "@/galaxus/exports/warehouseSupplier";
  * Master + offer skip blocked rows; stock feed pushes QuantityOnStock=0 to delist.
  * Kill switch: GALAXUS_ASSORTMENT_POLICY=0.
  */
-import { classifyGalaxusProductKind, isFootwearKind } from "@/galaxus/exports/productClassification";
+import { classifyGalaxusProductKind, isFootwearKind, nerGearPath } from "@/galaxus/exports/productClassification";
 import { galaxusCategoryPathForKind, type GalaxusProductKind } from "@/galaxus/exports/galaxusCategoryPaths";
 import { classifyStxBrand, normalizeStxBrand } from "@/galaxus/exports/stxBrandBuckets";
 import { bwzShipChfFromManualNote, isBwzUnshippableNote } from "@/app/lib/bwzParcel";
 import { isGalaxusReiAllowlistEnabled, isReiGalaxusAllowlisted } from "@/galaxus/exports/reiGalaxusAllowlist";
 import { galaxusCategoryBlocklistCategory, isGalaxusManuallyBlocked } from "@/galaxus/exports/galaxusManualBlocklist";
 import { matchesGalaxusProductTypeBlocklist } from "@/galaxus/exports/galaxusProductTypeBlocklist";
-import { isGalaxusNerApparelOnlyEnabled, isNerApparelOrShoe } from "@/galaxus/exports/nerApparelOnly";
+import { feedSizeOf } from "@/galaxus/exports/nerShoeSize";
+import { isGalaxusNerApparelOnlyEnabled, isNerApparelOrShoe, isNerWornByKind } from "@/galaxus/exports/nerApparelOnly";
 import {
   galaxusCategoryBlockExemptProviderKeys,
   galaxusDisabledSupplierExemptProviderKeys,
@@ -180,6 +181,8 @@ const FASHION_EXTRA_LEAVES = new Set([
   "Sport-BH",
   "Velohosen",
   "Sturmhaube + Halsschlauch",
+  "Armlinge + Beinlinge",
+  "Schweissband",
   "Rucksack",
   "Tasche",
   "Bauchtasche",
@@ -217,7 +220,7 @@ const CATEGORY_BLOCK_EXEMPT_PROVIDER_KEYS = galaxusCategoryBlockExemptProviderKe
 const HOBBY_TOY_EXEMPT_PROVIDER_KEYS = galaxusHobbyToyExemptProviderKeys();
 /** Absolute 300 CHF price-cap holes — same ledger. */
 const PRICE_CAP_EXEMPT_PROVIDER_KEYS = galaxusPriceCapExemptProviderKeys();
-const FASHION_UNKNOWN_KIND_SUPPLIERS = new Set(["stx", "ner", "gld", "whs"]);
+const FASHION_UNKNOWN_KIND_SUPPLIERS = new Set(["stx", "gld", "whs"]);
 const APPAREL_SIZE_RE = /^(?:[2-5]?X{0,3}[SL]|XS|M|\d{2,3}(?:\/\d{2,3})?\s*cm)$/i;
 const APPAREL_TEXT_RE =
   /\b(t-?shirts?|tees?|shirts?|hoodies?|sweat\w*|pullover|crewneck|beanies?|m[uü]tze|caps?|hats?|slides?|jackets?|jacke|hosen?|cordhose|pants|shorts|jeans|socks?|socken|leggings?|tights|dress|kleid|body|strampler)\b/i;
@@ -662,6 +665,14 @@ export function isGalaxusFashionKept(
   if (FASHION_EXEMPT_SUPPLIERS.has(supplierKey)) return true;
   if (FASHION_EXEMPT_KINDS.has(kind)) return true;
   if (FASHION_EXEMPT_PROVIDER_KEYS.has(String(input.providerKey ?? "").trim().toUpperCase())) return true;
+  // Companys and Tally Weijl name their category themselves: without one, « unknown » would go out as sneakers.
+  if (kind === "unknown" && (supplierKey === "cpy" || supplierKey === "tly")) return false;
+  if (supplierKey === "ner") {
+    // "unknown" is glasses, a wetsuit, ski goggles… under their real category (nerGearCategories.ts). What Galaxus asked to
+    // remove is already out (product types, ner_not_apparel): the rest was on sale as "Sneakers" and stays on sale.
+    if (kind === "unknown") return nerGearPath({ title: input.title, brand: input.brand, sizeRaw: input.sizeRaw, supplierKey }) !== null;
+    if (isFootwearKind(kind)) return true; // "40¾": a shoe size our patterns do not read
+  }
   if (hasFashionEvidence(input)) return true;
   // Unclassified falls back to the Sneakers path — only trustworthy for sneaker suppliers.
   if (kind === "unknown") return FASHION_UNKNOWN_KIND_SUPPLIERS.has(supplierKey);
@@ -687,6 +698,19 @@ const WAREHOUSE_ALL_GOODS_LIFTS: ReadonlySet<GalaxusAssortmentBlockReason> = new
 
 export function isWarehouseAllGoodsEnabled(env: Record<string, string | undefined> = process.env): boolean {
   return ["1", "true", "yes", "on"].includes(String(env.WAREHOUSE_GALAXUS_ALL_GOODS ?? "").trim().toLowerCase());
+}
+
+/** Reasons about the supplier itself: our own pair riding on that supplier's row is free of them. */
+const WAREHOUSE_PAIR_SUPPLIER_LIFTS: ReadonlySet<GalaxusAssortmentBlockReason> = new Set(["supplier_disabled", "rei_not_allowlisted"]);
+
+/**
+ * Whether our pairs riding on another supplier's row (lib/warehouseCatalog: an old record Galaxus still has) lift
+ * this block, as they would on our WHS_ row: the supplier-level blocks always, the kinds of goods only when the
+ * warehouse sells all goods (WAREHOUSE_ALL_GOODS_LIFTS).
+ */
+export function warehousePairLiftsAssortmentBlock(reason: GalaxusAssortmentBlockReason): boolean {
+  if (WAREHOUSE_PAIR_SUPPLIER_LIFTS.has(reason)) return true;
+  return WAREHOUSE_ALL_GOODS_LIFTS.has(reason) && isWarehouseAllGoodsEnabled();
 }
 
 export function galaxusAssortmentBlockReason(
@@ -718,9 +742,6 @@ function galaxusAssortmentBlockReasonRaw(
   ) {
     return "supplier_disabled";
   }
-  if (supplierKey === "ner" && isGalaxusNerApparelOnlyEnabled() && !isNerApparelOrShoe(input)) {
-    return "ner_not_apparel";
-  }
   if (
     supplierKey === "rei" &&
     isGalaxusReiAllowlistEnabled() &&
@@ -737,7 +758,12 @@ function galaxusAssortmentBlockReasonRaw(
     supplierKey,
     supplierProductType: input.supplierProductType,
   });
-  const categoryPath = galaxusCategoryPathForKind(kind, supplierKey);
+  if (supplierKey === "ner" && isGalaxusNerApparelOnlyEnabled() && !isNerApparelOrShoe(input) && !isNerWornByKind(input, kind)) {
+    return "ner_not_apparel";
+  }
+  const categoryPath =
+    (kind === "unknown" ? nerGearPath({ title: input.title, brand: input.brand, sizeRaw: input.sizeRaw, supplierKey }) : null) ??
+    galaxusCategoryPathForKind(kind, supplierKey);
   const hasShoeSize = SHOE_SIZE_RE.test(String(input.sizeRaw ?? "").trim());
   const keptItItem = IT_COMPONENT_KEEP_RE.test(`${input.title ?? ""} ${input.brand ?? ""}`);
   if (
@@ -857,6 +883,37 @@ export function galaxusAssortmentStatsHeaderValue(stats: GalaxusAssortmentStats)
   return `electronics=${stats.electronics};shoe_over_cap=${stats.shoe_over_cap};size_price_outlier=${stats.size_price_outlier};price_outlier=${stats.price_outlier};bulky_shipping=${stats.bulky_shipping};gift_card=${stats.gift_card};rei_not_allowlisted=${stats.rei_not_allowlisted};plush=${stats.plush};lego=${stats.lego};hobby_toy=${stats.hobby_toy};non_fashion=${stats.non_fashion};manual_block=${stats.manual_block};food=${stats.food};category_block=${stats.category_block};product_type_block=${stats.product_type_block};supplier_disabled=${stats.supplier_disabled};ner_not_apparel=${stats.ner_not_apparel}`;
 }
 
+/** What the article is, not its price nor a switch of ours: these blocks do not lift by themselves. */
+const BLOCKS_ABOUT_THE_ARTICLE: ReadonlySet<GalaxusAssortmentBlockReason> = new Set([
+  "ner_not_apparel",
+  "product_type_block",
+  "category_block",
+  "non_fashion",
+  "hobby_toy",
+  "plush",
+  "food",
+  "electronics",
+  "gift_card",
+]);
+
+/**
+ * NER articles we never put on sale leave the product file too. Since 15.10.2026 they stayed in it (42,000 wallets, bike
+ * baskets, bottles…): Galaxus checked, rejected and asked us to remove goods nobody could buy. StockX rows stay whatever
+ * the block, and so does any row whose barcode has a pair on our shelf: our own pairs are sold on them.
+ */
+export function leavesGalaxusProductFile(candidate: any, pairsOnOurShelf: number): boolean {
+  if (pairsOnOurShelf > 0) return false;
+  const variant = candidate?.variant ?? {};
+  const supplierKey = resolveAssortmentSupplierKey({
+    supplierKey: candidate?.mapping?.supplierKey ?? null,
+    supplierVariantId: variant?.supplierVariantId ?? null,
+    providerKey: candidate?.providerKey ?? null,
+  });
+  if (supplierKey !== "ner") return false;
+  const reason = galaxusAssortmentBlockReasonForCandidate(candidate);
+  return reason !== null && BLOCKS_ABOUT_THE_ARTICLE.has(reason);
+}
+
 /** Feed-candidate adapter shared by master / offer / stock routes. */
 export function galaxusAssortmentBlockReasonForCandidate(
   candidate: any,
@@ -870,14 +927,17 @@ export function galaxusAssortmentBlockReasonForCandidate(
     const n = Number(String(value));
     return Number.isFinite(n) ? n : null;
   };
-  return galaxusAssortmentBlockReason({
+  const title = variant?.supplierProductName ?? product?.name ?? null;
+  const brand = variant?.supplierBrand ?? product?.brand ?? null;
+  const size = feedSizeOf({ sizeRaw: variant?.sizeRaw, supplierVariantId: variant?.supplierVariantId, brand, title });
+  const reason = galaxusAssortmentBlockReason({
     providerKey: candidate?.providerKey ?? null,
     supplierVariantId: variant?.supplierVariantId ?? null,
     supplierKey: candidate?.mapping?.supplierKey ?? null,
     gtin: candidate?.gtin ?? variant?.gtin ?? null,
-    title: variant?.supplierProductName ?? product?.name ?? null,
-    brand: variant?.supplierBrand ?? product?.brand ?? null,
-    sizeRaw: variant?.sizeRaw ?? null,
+    title,
+    brand,
+    sizeRaw: size.size,
     supplierProductType: variant?.supplierProductType ?? null,
     suggestedRetailInclVatChf: toNum(variant?.suggestedRetailPriceInclVat),
     purchasePriceExVatChf: toNum(variant?.manualLock ? variant?.manualPrice : null) ?? toNum(candidate?.sellPriceExVat),
@@ -885,4 +945,7 @@ export function galaxusAssortmentBlockReasonForCandidate(
     manualNote: variant?.manualNote ?? null,
     productSizeMedianChf: sizeKey ? stxSizeMedianIndex!.get(sizeKey) ?? null : null,
   });
+  // A shoe whose UK or US number has no proven European size: the customer would get another size than the one shown.
+  if (reason === null && size.unproven && isGalaxusAssortmentPolicyEnabled() && isGalaxusNerApparelOnlyEnabled()) return "ner_not_apparel";
+  return reason;
 }

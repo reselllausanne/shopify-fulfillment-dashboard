@@ -14,13 +14,17 @@ import { resolveGtinFromLocalSources } from "@/shopify/restock/scanRestockOrches
 import {
   findExistingShopifyProductForCatalogIdentifier,
   findShopifyProductIdByStyleSku,
+  pageCarriesArticle,
   pickVariantBySize,
   type ShopifyVariantChoice,
 } from "@/shopify/restock/shopifyExistingProduct";
 import { findShopifyVariantByGtin } from "@/shopify/restock/shopifyRestockInventory";
+import { loadBlockedKeys } from "@/lib/channelSwitch/blocks";
 import { tableExists, type Query } from "./load";
 import type { Exec } from "./mirror";
 import {
+  NO_SIZE_VALUE,
+  SIZE_OPTION_NAME,
   buildDataListing,
   creationDue,
   euSizeOf,
@@ -117,6 +121,14 @@ const RECORD_SQL = `
     "attempts" = "WarehouseShopifyCreation"."attempts" + 1, "lastTriedAt" = excluded."lastTriedAt", "updatedAt" = excluded."updatedAt"`;
 
 /** The mirror looks this barcode up again on its next pass (its NOT_ON_SHOPIFY answer is otherwise kept a day). */
+/**
+ * An article left out for want of a price is due again as soon as it has one. Six daily tries gave up for good: the
+ * Booster Bundles priced on 2026-12-28 would never have had a page.
+ */
+const PRICED_SINCE_SQL = `UPDATE "WarehouseShopifyCreation" s SET "attempts" = 0, "lastTriedAt" = NULL, "updatedAt" = ${UTC_NOW}
+  FROM "WarehouseChannelStock" c
+  WHERE c."gtinKey" = s."gtinKey" AND c."priceChf" IS NOT NULL AND s."status" = 'NEEDS_DATA' AND s."detail" LIKE '%aucun prix%'`;
+
 const RERESOLVE_SQL = `UPDATE "WarehouseShopifyListing" SET "resolvedAt" = NULL, "resolveError" = NULL, "updatedAt" = ${UTC_NOW} WHERE "gtinKey" = $1`;
 
 const HEARTBEAT_SQL = `
@@ -128,7 +140,7 @@ const HEARTBEAT_SQL = `
     "lastError" = excluded."lastError", "report" = excluded."report", "updatedAt" = excluded."updatedAt"`;
 
 const PRODUCT_VARIANTS_QUERY = `query WarehouseCreateVariants($id: ID!) {
-  product(id: $id) { variants(first: 100) { nodes { id title sku barcode price inventoryItem { id } } } }
+  product(id: $id) { handle variants(first: 100) { nodes { id title sku barcode price inventoryItem { id } } } }
 }`;
 
 const PRODUCT_SET = `mutation WarehouseCreateProduct($input: ProductSetInput!) {
@@ -141,6 +153,13 @@ const PRODUCT_SET = `mutation WarehouseCreateProduct($input: ProductSetInput!) {
 function images(value: unknown): string[] {
   if (Array.isArray(value)) return value.map((v) => String(v ?? "")).filter((u) => /^https?:\/\//i.test(u));
   return [];
+}
+
+async function pageIsFor(productId: string, article: { slug: string; styleCode: string | null }): Promise<boolean> {
+  const res = await shopifyGraphQL<{ product: { handle: string; variants: { nodes: { sku: string | null }[] } } | null }>(PRODUCT_VARIANTS_QUERY, { id: productId });
+  if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
+  const page = res.data?.product;
+  return Boolean(page && pageCarriesArticle({ handle: page.handle, skus: page.variants.nodes.map((v) => v.sku) }, article));
 }
 
 async function productVariants(productId: string): Promise<ShopifyVariantChoice[]> {
@@ -283,7 +302,8 @@ async function createFromData(group: MissingArticle[], dry: boolean): Promise<Ar
     }
     return out;
   }
-  const optionName = listing.optionName ?? "Title";
+  // Never Shopify's lone "Default Title" variant: such a page has no buy button on the shop (see SIZE_OPTION_NAME).
+  const optionName = listing.optionName ?? SIZE_OPTION_NAME;
   const input: Record<string, unknown> = {
     title: listing.title,
     handle: listing.handle,
@@ -295,9 +315,9 @@ async function createFromData(group: MissingArticle[], dry: boolean): Promise<Ar
     status: "ACTIVE",
     seo: { title: listing.seoTitle, description: listing.seoDescription },
     metafields: listing.metafields,
-    productOptions: [{ name: optionName, position: 1, values: listing.variants.map((v) => ({ name: v.option ?? "Default Title" })) }],
+    productOptions: [{ name: optionName, position: 1, values: listing.variants.map((v) => ({ name: v.option ?? NO_SIZE_VALUE })) }],
     variants: listing.variants.map((v) => ({
-      optionValues: [{ optionName, name: v.option ?? "Default Title" }],
+      optionValues: [{ optionName, name: v.option ?? NO_SIZE_VALUE }],
       price: v.price.toFixed(2),
       barcode: standardGtin(v.gtin) || v.gtin,
       inventoryPolicy: "DENY",
@@ -384,6 +404,7 @@ async function processGroup(group: MissingArticle[], shelfKeys: Set<string>, dry
   const head = pending[0]!;
   if (slug) {
     let productId = (await findExistingShopifyProductForCatalogIdentifier({ slug, styleSku: head.styleCode }).catch(() => null))?.productId ?? null;
+    if (productId && !(await pageIsFor(productId, { slug, styleCode: head.styleCode }))) productId = null;
     let made = "";
     if (!productId) {
       if (dry) {
@@ -462,6 +483,8 @@ export async function runCreateMissing(deps: {
   const hasState = await tableExists(deps.q, "WarehouseShopifyCreation");
   if (!hasState && mode === "live") return { ...done(), skipped: "table WarehouseShopifyCreation absent: run the migration" };
 
+  if (hasState && mode === "live") await deps.exec(PRICED_SINCE_SQL, []);
+
   // A dry run works before the migration: no retry state, nothing recorded.
   const rows = await deps.q<any>(hasState ? MISSING_SQL : MISSING_SQL.replace(/LEFT JOIN "WarehouseShopifyCreation"[^\n]*\n/, "").replace(/s\."status" AS "createStatus", s\."attempts" AS "createAttempts", s\."lastTriedAt"::text AS "createLastTriedAt"/, 'NULL AS "createStatus", NULL AS "createAttempts", NULL AS "createLastTriedAt"'));
   const shelf = await deps.q<{ gtinKey: string }>(`SELECT "gtinKey" FROM "WarehouseChannelStock"`).catch(() => []);
@@ -469,8 +492,12 @@ export async function runCreateMissing(deps: {
   const offSite: Array<{ gtinKey: string; gtin: string; name: string; why: string }> = [];
   const only = deps.onlyGtins?.length ? new Set(deps.onlyGtins.map((g) => g.replace(/\D/g, "").replace(/^0+/, ""))) : null;
 
+  // Taken off the site by hand before it ever had a page: none is made for it.
+  const removed = await loadBlockedKeys(deps.q, "SHOPIFY");
+
   const articles: MissingArticle[] = [];
   for (const r of rows) {
+    if (removed.has(String(r.gtinKey))) continue;
     report.missing += 1;
     if (only && !only.has(String(r.gtinKey))) continue;
     const state = r.createStatus ? { status: String(r.createStatus), attempts: Number(r.createAttempts ?? 0), lastTriedAt: r.createLastTriedAt ?? null } : null;

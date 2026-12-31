@@ -15,6 +15,8 @@ function healthy(): SystemFacts {
     galaxusPortal: { lastOkAt: hoursAgo(9), error: null, sessionExpired: false },
     mirror: { lastOkAt: minutesAgo(3), lastRunAt: minutesAgo(3), lastError: null },
     catalog: { lastOkAt: minutesAgo(40), lastRunAt: minutesAgo(40), lastError: null },
+    galaxusPrices: { lastOkAt: minutesAgo(30), lastRunAt: minutesAgo(30), lastError: null },
+    decathlon: { lastOkAt: minutesAgo(4), lastError: null, offers: 290, pairs: 400, toLookAt: 0 },
     shopifyPrices: { lastDriftAt: minutesAgo(50), lastResult: "RESUME productErrors=0" },
     lastShopifyOrderAt: minutesAgo(30),
     lastGalaxusOrderAt: minutesAgo(45),
@@ -40,7 +42,7 @@ describe("ago", () => {
 describe("judgeSystems", () => {
   it("is all green when everything ran recently", () => {
     const checks = judgeSystems(healthy());
-    expect(checks.length).toBe(13);
+    expect(checks.length).toBe(15);
     expect(checks.filter((c) => c.tone !== "ok").map((c) => c.key)).toEqual([]);
     expect(checks.find((c) => c.key === "buyer")!.fact).toContain("dépensé 1200 CHF sur 12000 CHF");
     expect(checks.find((c) => c.key === "galaxusErrors")!.fact).toContain("produits refusés par Galaxus");
@@ -62,6 +64,14 @@ describe("judgeSystems", () => {
     expect(byKey({ ...healthy(), galaxusErrors: null }).galaxusErrors).toMatchObject({ tone: "off", fact: "jamais téléchargé" });
     expect(byKey({ ...healthy(), galaxusErrors: { lastOkAt: hoursAgo(50), lastTryAt: hoursAgo(1), error: "500", products: 31000, day: "2026-12-19" } }).galaxusErrors.tone).toBe("warn");
     expect(byKey({ ...healthy(), galaxusPortal: { lastOkAt: hoursAgo(2), error: null, sessionExpired: true } }).galaxusPortal.tone).toBe("bad");
+  });
+
+  it("follows Decathlon: off, failing, silent, something to look at", () => {
+    expect(byKey(healthy()).decathlon.fact).toContain("290 articles, 400 paires en vente");
+    expect(byKey({ ...healthy(), decathlon: null }).decathlon.tone).toBe("off");
+    expect(byKey({ ...healthy(), decathlon: { lastOkAt: hoursAgo(2), lastError: "Mirakl 500", offers: 290, pairs: 400, toLookAt: 0 } }).decathlon.tone).toBe("bad");
+    expect(byKey({ ...healthy(), decathlon: { lastOkAt: minutesAgo(45), lastError: null, offers: 290, pairs: 400, toLookAt: 0 } }).decathlon.tone).toBe("warn");
+    expect(byKey({ ...healthy(), decathlon: { lastOkAt: minutesAgo(4), lastError: null, offers: 290, pairs: 400, toLookAt: 2 } }).decathlon).toMatchObject({ tone: "warn", href: "/decathlon" });
   });
 
   it("worries when no order arrived for half a day", () => {

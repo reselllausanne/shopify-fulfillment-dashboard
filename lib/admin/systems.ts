@@ -31,6 +31,10 @@ export type SystemFacts = {
   /** Warehouse mirror and catalogue passes (WarehouseChannelStockMeta). */
   mirror: { lastOkAt: Date | null; lastRunAt: Date | null; lastError: string | null } | null;
   catalog: { lastOkAt: Date | null; lastRunAt: Date | null; lastError: string | null } | null;
+  /** Hourly check « Galaxus is told the warehouse price » (lib/warehouseChannelStock/galaxusReadBack). */
+  galaxusPrices: { lastOkAt: Date | null; lastRunAt: Date | null; lastError: string | null } | null;
+  /** Decathlon loop (decathlon/stock): null = switched off or never passed. */
+  decathlon: { lastOkAt: Date | null; lastError: string | null; offers: number | null; pairs: number | null; toLookAt: number } | null;
   /** Shopify price/express bulk feed (.data/shopify-bulk-feed.json). */
   shopifyPrices: { lastDriftAt: Date | null; lastResult: string | null } | null;
   /** Last order received per channel. */
@@ -150,6 +154,30 @@ export function judgeSystems(f: SystemFacts): SystemCheck[] {
     else if (c.lastError && olderThan(c.lastOkAt, now, 3 * HOUR)) out.push({ key, label, tone: "bad", fact: `en échec : ${c.lastError.slice(0, 100)}` });
     else if (olderThan(c.lastOkAt, now, 3 * HOUR)) out.push({ key, label, tone: "warn", fact: `dernier passage réussi ${ago(c.lastOkAt, now)}` });
     else out.push({ key, label, tone: "ok", fact: `dernier passage ${ago(c.lastOkAt, now)}` });
+  }
+
+  {
+    const key = "galaxusPrices";
+    const label = "Prix Galaxus = prix entrepôt";
+    const href = "/admin/prix-stock";
+    const c = f.galaxusPrices;
+    if (!c) out.push({ key, label, tone: "off", fact: "pas encore passé (nouveau)", href });
+    else if (c.lastError) out.push({ key, label, tone: "bad", fact: c.lastError.slice(0, 160), href });
+    else if (olderThan(c.lastOkAt, now, 3 * HOUR)) out.push({ key, label, tone: "warn", fact: `dernier contrôle réussi ${ago(c.lastOkAt, now)}`, href });
+    else out.push({ key, label, tone: "ok", fact: `dernier contrôle ${ago(c.lastOkAt, now)}`, href });
+  }
+
+  {
+    const key = "decathlon";
+    const label = "Stock entrepôt → Decathlon";
+    const href = "/decathlon";
+    const d = f.decathlon;
+    const sells = d?.offers != null ? ` · ${d.offers} articles, ${d.pairs ?? 0} paires en vente` : "";
+    if (!d) out.push({ key, label, tone: "off", fact: "éteint", href });
+    else if (d.lastError && olderThan(d.lastOkAt, now, HOUR)) out.push({ key, label, tone: "bad", fact: `en échec : ${d.lastError.slice(0, 100)}`, href });
+    else if (olderThan(d.lastOkAt, now, 30 * MIN)) out.push({ key, label, tone: "warn", fact: `dernier passage réussi ${ago(d.lastOkAt, now)}`, href });
+    else if (d.toLookAt > 0) out.push({ key, label, tone: "warn", fact: `${d.toLookAt} point${d.toLookAt > 1 ? "s" : ""} à regarder (versements, retours)${sells}`, href });
+    else out.push({ key, label, tone: "ok", fact: `dernier passage ${ago(d.lastOkAt, now)}${sells}`, href });
   }
 
   // 7. Shopify prices.

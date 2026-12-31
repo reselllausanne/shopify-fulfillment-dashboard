@@ -596,3 +596,31 @@ export function estimateListedAt(itemId: string, clock: IdClock | null, now: Dat
   const ageMs = Math.max(0, ((idNow - Number(id)) / rate) * 3_600_000);
   return new Date(now.getTime() - ageMs);
 }
+
+export type RingHit = { title: string; totalPrice: number; photoUrl: string | null; watchName: string };
+
+/**
+ * Does a stored listing ring the phone? Put online less than 3 hours before we saw it (not an old one pushed up), and
+ * not found by the first check of its search, which stores days of history at once.
+ */
+export function ringsPhone(listedAt: Date | null, firstSeenAt: Date, watchCreatedAt: Date): boolean {
+  if (!listedAt || firstSeenAt.getTime() - listedAt.getTime() >= 3 * 3_600_000) return false;
+  return firstSeenAt.getTime() - watchCreatedAt.getTime() > 10 * 60_000;
+}
+
+export function ringTitle(list: readonly RingHit[]): string {
+  const names = [...new Set(list.map((l) => l.watchName))];
+  return `${list.length} nouveaux articles${names.length === 1 ? ` · ${names[0]}` : ""}`;
+}
+
+/** « Ash 5 · Ganni 7 », the cheapest price, then three titles. */
+export function ringBody(list: readonly RingHit[]): string {
+  const per = new Map<string, number>();
+  for (const l of list) per.set(l.watchName, (per.get(l.watchName) ?? 0) + 1);
+  const cheapest = Math.min(...list.map((l) => l.totalPrice));
+  return [
+    per.size > 1 ? [...per].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([n, c]) => `${n} ${c}`).join(" · ") : "",
+    `À partir de ${cheapest.toFixed(2).replace(".", ",")} €`,
+    ...list.slice(0, 3).map((l) => `• ${l.title}`),
+  ].filter(Boolean).join("\n");
+}

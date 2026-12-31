@@ -1,0 +1,10 @@
+[Unit]
+Description=Resell exact shop prices to the French Google feed (whole shop)
+After=network.target docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/resell
+ExecStart=/usr/bin/flock -w 5400 /run/resell-google-feed-prices.lock /usr/bin/env bash -lc 'docker compose exec -T web npx tsx scripts/google-feed-prices.ts --full --apply'
+StandardOutput=journal
+StandardError=journal

@@ -215,9 +215,9 @@ export function useTodo(opts: { intervalMs?: number; onLoaded?: (d: TodoResult) 
 /**
  * What needs a person, with the actions to fix it. `only` narrows it to one order, inside « Commandes ouvertes ».
  */
-export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { channel: string; orderRef: string }; onChanged?: () => void }) {
+export function Todo({ isAdmin, only, onChanged, initialSearch }: { initialSearch?: string; isAdmin: boolean; only?: { channel: string; orderRef: string }; onChanged?: () => void }) {
   const todo = useTodo();
-  return <TodoBody isAdmin only={only} onChanged={onChanged} todo={todo} />;
+  return <TodoBody isAdmin only={only} onChanged={onChanged} todo={todo} initialSearch={initialSearch} />;
 }
 
 /**
@@ -228,7 +228,7 @@ export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { 
 /** Tabs next to the issue kinds that show something else than order lines (the owner's dashboard: La Poste parcels). */
 export type ExtraTabs = { tabs: { id: string; label: string; count: number; tone: "red" | "amber" | "slate" }[]; render: (id: string) => React.ReactNode };
 
-export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extra }: { search?: string; isAdmin: boolean; only?: { channel: string; orderRef: string }; section?: TodoSection; onChanged?: () => void; todo: TodoSource; extra?: ExtraTabs }) {
+export function TodoBody({ isAdmin, only, section, onChanged, todo, search, initialSearch, extra }: { search?: string; /** What the own search box starts with (a link to one order). */ initialSearch?: string; isAdmin: boolean; only?: { channel: string; orderRef: string }; section?: TodoSection; onChanged?: () => void; todo: TodoSource; extra?: ExtraTabs }) {
   const [kind, setKind] = useState<string | null>(null);
   const extraTabs = (extra?.tabs ?? []).filter((t) => t.count > 0);
   const extraOpen = extraTabs.some((t) => t.id === kind);
@@ -245,21 +245,18 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extr
   const bestSources = useBestSources();
   const [shown, setShown] = useState(50);
   /** The screen's own search box, unless the page already has one. */
-  const [ownSearch, setOwnSearch] = useState("");
+  const [ownSearch, setOwnSearch] = useState(initialSearch ?? "");
   const q = (search ?? ownSearch).trim().toLowerCase().replace(/^#/, "");
 
   const d = todo.data;
   // The part of the to-do this body shows (one order, one section of the dashboard, or all), then the person's filters.
   const scope = (d?.units ?? []).filter((u) => (only ? u.channel === only.channel && u.orderRef === only.orderRef : section ? sectionOf(u) === section : true));
-  const rows = only
-    ? scope
-    : scope.filter(
-        (u) =>
-          (!kind || u.issue.kind === kind) &&
-          (!expressOnly || u.express) &&
-          (!q || [u.orderRef, u.channelOrderId, u.customerName, u.productName, u.gtin, u.sku, u.supplier.ref].some((v) => (v ?? "").toLowerCase().includes(q)))
-      );
+  const inView = (u: TodoUnit) =>
+    (!kind || u.issue.kind === kind) && (!q || [u.orderRef, u.channelOrderId, u.customerName, u.productName, u.gtin, u.sku, u.supplier.ref].some((v) => (v ?? "").toLowerCase().includes(q)));
+  const rows = only ? scope : scope.filter((u) => inView(u) && (!expressOnly || u.express));
   const counts = section ? countsOf(scope) : d?.counts;
+  // The express count of what the tab and the search show, not of the whole to-do: ticking it never shows fewer rows than it says.
+  const expressInView = scope.filter((u) => u.express && inView(u)).length;
   const head = (u: TodoUnit) => `${u.orderRef} · ${u.productName}${u.sizeLabel ? ` ${u.sizeLabel}` : ""}`;
 
   const run = async (u: TodoUnit, call: () => Promise<Answer>, success: (a: Answer) => string) => {
@@ -505,7 +502,7 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extr
                 className="w-80 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900"
               />
             ) : null}
-            <Toggle checked={expressOnly} onChange={setExpressOnly} label={`Express seulement (${counts.express})`} />
+            <Toggle checked={expressOnly} onChange={setExpressOnly} label={`Express seulement (${expressInView})`} />
             {counts.restock > 0 ? (
               <Chip tone="red" title="Unités vendues au-delà du stock, à commander">
                 Réassort : {counts.restock}
@@ -683,10 +680,7 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extr
                   <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
                     {shops.result.offers.map((o, i) => (
                       <li key={`${o.seller}-${i}`} className="flex flex-wrap items-center gap-3 py-2">
-                        <span className="min-w-[10rem] font-semibold">
-                          {o.seller}
-                          {o.isSelf ? <Chip tone="slate" className="ml-1.5">nous</Chip> : null}
-                        </span>
+                        <span className="min-w-[10rem] font-semibold">{o.seller}</span>
                         <span className="tabular-nums">
                           {o.price != null ? `${o.price.toFixed(2)} ${o.currency ?? "(devise à vérifier)"}` : "prix sur la boutique"}
                           {o.priceChf != null && o.currency !== "CHF" ? <span className="ml-1 text-xs text-slate-500 dark:text-slate-400">≈ {chf(o.priceChf)}</span> : null}

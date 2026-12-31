@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assortmentErrorsDue, errorRowsOf, fetchAssortmentErrorReport, fragmentOf, reportUrlOf, stateOf, summarize } from "./assortmentErrors";
+import { assortmentErrorsDue, errorRowsOf, fetchAssortmentErrorReport, fragmentOf, reportUrlOf, stateOf, storedRows, summarize } from "./assortmentErrors";
 import { CookieJar } from "./portalDownload";
 
 const ROOT =
@@ -109,5 +109,14 @@ describe("fetchAssortmentErrorReport", () => {
     );
     vi.stubGlobal("fetch", fake);
     await expect(fetchAssortmentErrorReport(new CookieJar([]), { fetch: fake as unknown as typeof fetch, sleep: async () => {} })).rejects.toThrow(/pas pu générer/);
+  });
+});
+
+describe("storedRows", () => {
+  it("leaves out of the table only the errors with too many lines", () => {
+    const row = (providerKey: string, errorTitle: string) => ({ providerKey, errorTitle }) as Parameters<typeof storedRows>[0][number];
+    const rows = [row("A", "mass"), row("B", "mass"), row("C", "mass"), row("A", "image")];
+    expect(storedRows(rows, 2)).toEqual([row("A", "image")]);
+    expect(storedRows(rows, 3)).toEqual(rows);
   });
 });

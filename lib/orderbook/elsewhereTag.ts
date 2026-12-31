@@ -1,15 +1,18 @@
 import { decimalToNumber, normalizeGtin } from "@/lib/priceObservations/normalize";
 import type { PriceDb } from "@/lib/priceObservations/store";
-import { goatAllInChf, goatCostModelFromEnv, goatStyleId, normSku, type GoatCostModel } from "@/lib/stockxBuyer/goatWatch";
+import { goatAllInChf, goatCostModel, goatStyleId, normSku, type GoatCostModel } from "@/lib/stockxBuyer/goatWatch";
 import { MAX_LOSS_PCT } from "@/lib/stockxAutoCheckout/types";
 import { bestElsewhere, ELSEWHERE_TTL_MS } from "@/lib/unbuyableRefund/elsewhere";
 import { exactOffers, type BuyableOffer } from "./buyElsewhere";
+import { goatSalesOf, goatSizeWords, type GoatSale } from "./goatSale";
+import { shopSalesOf, type ShopSale } from "./shopSale";
 import { selectFreshSearch, whereToBuyKey, within, type StoredRow } from "./buyElsewhereStore";
 
 /**
  * Where else a pair StockX cannot supply was seen, as one tag on its row of « À acheter »: « Trouvée : <shop> 123 CHF »
  * or « GOAT ≈ 121 CHF », with the link. Read from what is already stored (the searches of « Où acheter ailleurs »
  * and of the background fill, the GOAT asks of the fill), in two queries: the list never searches by itself.
+ * A pair on sale at a GOAT price says « À acheter sur GOAT » before anything else (goatSale.ts).
  */
 
 /** Seen at most this long ago, or not shown (the shop searches are reused as long, see elsewhere.ts). */
@@ -29,6 +32,35 @@ export type ElsewhereTag = {
   title: string;
   at: string;
 };
+
+/** Pure: the tag of a pair sold at a GOAT price: that is where it is to be bought. */
+export function goatSaleTag(s: GoatSale, saleChf: number | null, at: Date): ElsewhereTag {
+  const cap = saleChf != null && saleChf > 0 ? saleChf * (1 + MAX_LOSS_PCT) : null;
+  const fits = cap == null ? null : s.chf <= cap + 0.005;
+  return {
+    source: "goat",
+    // An old order, sold before GOAT got dearer: GOAT has the pair, it is not the place to buy it.
+    label: `${fits === false ? "GOAT" : "À acheter sur GOAT"} ≈ ${Math.round(s.chf)} CHF · ${goatSizeWords(s.sizeUs)}`,
+    url: s.url,
+    totalChf: s.chf,
+    fits,
+    title: `En vente au prix GOAT : ${Math.round(s.usd)} USD, soit environ ${Math.round(s.chf)} CHF avec port, TVA et import`,
+    at: at.toISOString(),
+  };
+}
+
+/** Pure: the tag of an article sold from a shop we read each night: its own page there. */
+export function shopSaleTag(s: ShopSale, saleChf: number | null, at: Date): ElsewhereTag {
+  return {
+    source: "shop",
+    label: `À acheter chez ${s.shop} ${Math.round(s.buyChf)} CHF${s.shopSize ? ` · ${s.shopSize}` : ""}`,
+    url: s.url,
+    totalChf: s.buyChf,
+    fits: saleChf != null && saleChf > 0 ? s.buyChf <= saleChf * (1 + MAX_LOSS_PCT) + 0.005 : null,
+    title: `${s.shop}, ${s.buyChf.toFixed(2)} CHF sans la livraison · ${s.onSale ? "en stock" : "stock bas ou épuisé"} à la lecture du ${when(s.readAt ?? "")}`,
+    at: s.readAt ?? at.toISOString(),
+  };
+}
 
 /** The GOAT ask stored for one pair (USD; null when GOAT has none at this size). */
 export type GoatSeen = { askUsd: number | null; url: string; at: string };
@@ -119,7 +151,7 @@ export async function readGoatSeen(db: PriceDb, since: Date): Promise<Map<string
   return latestGoat(rows);
 }
 
-export type TagUnit = { id: string; gtin: string | null; sku: string | null; productName: string; sizeLabel: string | null; saleChf: number | null };
+export type TagUnit = { id: string; gtin: string | null; sku: string | null; productName: string; sizeLabel: string | null; saleChf: number | null; /** An express sale does not wait for GOAT. */ express?: boolean };
 
 /**
  * The tag of each unit, from what is stored. Best effort: a slow or failing database gives no tag at all
@@ -142,9 +174,11 @@ export async function loadElsewhereTags(db: PriceDb, units: TagUnit[], opts: { n
     take: 4000,
     select: { sourceKind: true, sourceName: true, title: true, url: true, price: true, currency: true, notes: true, observedAt: true, details: true },
   });
-  const read = await within(Promise.all([searches, readGoatSeen(db, since)]), opts.timeoutMs ?? 2_500);
+  const sold = goatSalesOf(db, units.filter((u) => !u.express)).catch(() => new Map<string, GoatSale>());
+  const fromShops = shopSalesOf(db, units).catch(() => new Map<string, ShopSale>());
+  const read = await within(Promise.all([searches, readGoatSeen(db, since), sold, fromShops]), opts.timeoutMs ?? 2_500);
   if (!read) return out;
-  const [rows, goat] = read;
+  const [rows, goat, sales, shopSales] = read;
   const bySearch = new Map<string, StoredRow[]>();
   for (const r of rows) {
     const key = isObj(r.details) && typeof r.details.search === "string" ? r.details.search : null;
@@ -153,8 +187,18 @@ export async function loadElsewhereTags(db: PriceDb, units: TagUnit[], opts: { n
     if (list) list.push(r);
     else bySearch.set(key, [r]);
   }
-  const model = opts.model ?? goatCostModelFromEnv();
+  const model = opts.model ?? (await goatCostModel());
   for (const u of units) {
+    const shopSale = shopSales.get(u.id);
+    if (shopSale) {
+      out.set(u.id, shopSaleTag(shopSale, u.saleChf, now));
+      continue;
+    }
+    const sale = sales.get(u.id);
+    if (sale) {
+      out.set(u.id, goatSaleTag(sale, u.saleChf, now));
+      continue;
+    }
     const key = whereToBuyKey({ gtin: u.gtin, name: u.productName, size: u.sizeLabel });
     const stored = bySearch.has(key) ? selectFreshSearch(bySearch.get(key)!, key, now.getTime(), TAG_MAX_AGE_MS) : null;
     const goatKey = goatKeyOf(u);

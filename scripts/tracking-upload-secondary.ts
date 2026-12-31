@@ -151,6 +151,8 @@ async function main() {
   let built = 0;
   let skipped = 0;
   let sent = 0;
+  let refused = 0;
+  let lastRefusal: string | null = null;
   let withEc = 0;
   let emailOnly = 0;
   const sample: unknown[] = [];
@@ -180,7 +182,11 @@ async function main() {
       adsConfig: ads,
       validateOnly: validateOnly && !live,
     });
-    if (result.status === "uploaded" || result.status === "validate_only") sent += 1;
+    // Google answers HTTP 200 even when it refuses a row: the refusal sits in partialFailureError.
+    if (result.response?.partialFailureError) {
+      refused += 1;
+      lastRefusal = JSON.stringify(result.response.partialFailureError).slice(0, 400);
+    } else if (result.status === "uploaded" || result.status === "validate_only") sent += 1;
     else skipped += 1;
   }
 
@@ -193,6 +199,8 @@ async function main() {
         built,
         skipped,
         sent,
+        refused,
+        lastRefusal,
         withEnhancedConversions: withEc,
         emailPhoneOnlyNoClick: emailOnly,
         sample,
@@ -201,6 +209,9 @@ async function main() {
       2,
     ),
   );
+
+  // A refused upload must fail the job instead of being logged as sent.
+  if (refused > 0) process.exitCode = 1;
 
   if (!live && !validateOnly) {
     console.log("Dry-run only. Pass --validate-only (API validate) or --live after APPROVED_AT.");

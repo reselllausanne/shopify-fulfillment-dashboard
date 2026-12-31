@@ -36,10 +36,13 @@ const ALL_NEEDLES_NORM = new Set(
 );
 
 function pathSegments(categoryPath: string | null | undefined): string[] {
-  return String(categoryPath ?? "")
+  const segments = String(categoryPath ?? "")
     .split(">")
     .map((s) => s.trim())
     .filter(Boolean);
+  // "Sport > Ballsport > Fussball > Fussballschuhe": the parents "Fussball", "Basketball" stand for balls in the synonyms, not for shoes.
+  const leaf = segments[segments.length - 1] ?? "";
+  return /schuhe$/i.test(leaf) ? [leaf] : segments;
 }
 
 /**

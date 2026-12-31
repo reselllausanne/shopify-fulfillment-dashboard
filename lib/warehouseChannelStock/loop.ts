@@ -37,20 +37,45 @@ function pushThroughFeedQueue(origin: string): MirrorPush {
   };
 }
 
+/** Products taken off Galaxus by hand, or put back (page « Où c'est en vente »): told with « live » only, like any stock change. */
+async function channelSwitches(origin: string): Promise<void> {
+  try {
+    const [{ tellGalaxus }, { pushMarketplaceStockForProviderKeys }] = await Promise.all([import("@/lib/channelSwitch/tellGalaxus"), import("@/inventory/marketplaceStockSync")]);
+    const r = await tellGalaxus({
+      q,
+      exec,
+      push: async (providerKeys) => {
+        for (let i = 0; i < providerKeys.length; i += PUSH_CHUNK) {
+          const res = await pushMarketplaceStockForProviderKeys({ providerKeys: providerKeys.slice(i, i + PUSH_CHUNK), origin, galaxusOnly: true });
+          if (res.galaxus && !res.galaxus.ok) throw new Error(`Galaxus n'a pas pris l'envoi : ${res.galaxus.error ?? "raison inconnue"}`);
+        }
+      },
+    });
+    if (r.error) console.error("[channel-switch] Galaxus not told", r);
+    else if (r.products) console.info("[channel-switch] Galaxus told", r);
+  } catch (err) {
+    console.error("[channel-switch] failed", err instanceof Error ? err.message : String(err));
+  }
+}
+
 /**
  * Shopify leg (WAREHOUSE_SHOPIFY_MIRROR shadow | live): the table the first leg wrote, made true on Shopify (the
  * Bussigny location, 48 h, price lock, owner). Its own report row; a failure here never touches the Galaxus leg.
  */
+const READ_BACK_EVERY_MS = 60 * 60_000;
+let readBackLastAt = 0;
 async function shopifyLeg(): Promise<void> {
   if (warehouseShopifyMirrorMode() === "off") return;
   try {
     const { bussignyLocation, realShopifyWriter } = await import("./shopifyWriter");
-    const r = await runWarehouseShopifyLeg({ q, exec, shop: realShopifyWriter(), bussignyLocationId: bussignyLocation().id });
+    const readBack = Date.now() - readBackLastAt >= READ_BACK_EVERY_MS;
+    const r = await runWarehouseShopifyLeg({ q, exec, shop: realShopifyWriter(), bussignyLocationId: bussignyLocation().id, readBack });
+    if (readBack && !r.skipped && r.drifted != null) readBackLastAt = Date.now();
     if (r.skipped) console.warn(`[warehouse-shopify-stock] nothing done: ${r.skipped}`);
     else
       console.info("[warehouse-shopify-stock] pass", {
         mode: r.mode, ms: r.ms, targets: r.targets, orphans: r.orphans, resolvedNow: r.resolvedNow, notOnShopify: r.notOnShopify, ambiguous: r.ambiguous,
-        pending: r.pending, applied: r.applied, failed: r.failed, ...(r.errors.length ? { errors: r.errors.slice(0, 3) } : {}),
+        pending: r.pending, applied: r.applied, failed: r.failed, ...(r.drifted != null ? { drifted: r.drifted, unhidden: r.unhidden } : {}), ...(r.errors.length ? { errors: r.errors.slice(0, 3) } : {}),
       });
   } catch (err) {
     console.error("[warehouse-shopify-stock] pass failed", err instanceof Error ? err.message : String(err));
@@ -122,6 +147,32 @@ function stale48hTick(): void {
   })();
 }
 
+/** What Galaxus is told, read back against the shelf every hour (./galaxusReadBack.ts). « live » only. */
+let galaxusReadBackAt = 0;
+let galaxusRepaired: ReadonlySet<string> = new Set();
+async function galaxusReadBackTick(origin: string, push: MirrorPush): Promise<void> {
+  if (Date.now() - galaxusReadBackAt < READ_BACK_EVERY_MS) return;
+  galaxusReadBackAt = Date.now();
+  try {
+    const { readBackGalaxus } = await import("./galaxusReadBack");
+    const { repaired, ...r } = await readBackGalaxus({
+      q,
+      exec,
+      before: galaxusRepaired,
+      push: async (providerKeys) => void (await push({ providerKeys, offerChanged: true })),
+      pushFile: async () => {
+        const { startFeedPushAsync } = await import("@/galaxus/ops/feedPipelineCore");
+        await startFeedPushAsync({ origin, scope: "stock", triggerSource: "inventory-sync" });
+      },
+    });
+    galaxusRepaired = repaired;
+    if (r.stillWrong.length) console.error("[warehouse-galaxus-read-back] still wrong after a repair", r);
+    else console.info("[warehouse-galaxus-read-back] pass", r);
+  } catch (err) {
+    console.error("[warehouse-galaxus-read-back] failed", err instanceof Error ? err.message : String(err));
+  }
+}
+
 export function startWarehouseChannelStockLoop(origin: string): void {
   const mode = warehouseGalaxusMirrorMode();
   if (mode === "off") {
@@ -140,6 +191,16 @@ export function startWarehouseChannelStockLoop(origin: string): void {
         next = 10 * 60_000;
       } else if (r.refused) {
         console.error(`[warehouse-channel-stock] REFUSED: ${r.refused}`);
+        // A refusal used to be a line in a log: every pass refused again, the channels kept the old quantities and
+        // nobody knew. Said once a day on the phone, in plain words.
+        const n = r.refused.match(/from (\d+) to (\d+)/);
+        const { notifyNtfy } = await import("@/lib/notify/ntfy");
+        await notifyNtfy({
+          title: "Stock entrepôt : envoi aux canaux arrêté",
+          message: `Les paires en vente passeraient de ${n?.[1] ?? "?"} à ${n?.[2] ?? "?"} d'un coup : rien n'est envoyé à Galaxus, Decathlon et au site tant que ce n'est pas confirmé. Les quantités affichées restent les anciennes.`,
+          priority: "high",
+          dedupeKey: "warehouse-mirror-refused",
+        }).catch(() => false);
       } else {
         console.info("[warehouse-channel-stock] pass", {
           mode: r.mode,
@@ -162,7 +223,9 @@ export function startWarehouseChannelStockLoop(origin: string): void {
       console.error("[warehouse-channel-stock] pass failed", err instanceof Error ? err.message : String(err));
     }
     try {
+      if (warehouseGalaxusMirrorMode() === "live") await channelSwitches(origin);
       await shopifyLeg();
+      if (warehouseGalaxusMirrorMode() === "live") await galaxusReadBackTick(origin, push);
     } finally {
       // Pages for the barcodes Shopify lacks: in the background, the stock passes never wait for it.
       if (warehouseShopifyMirrorMode() === "live") createMissingTick();

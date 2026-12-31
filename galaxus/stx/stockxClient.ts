@@ -1,3 +1,4 @@
+import { redactSecrets } from "@/lib/stockxBuyer/redact";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -1211,7 +1212,7 @@ async function callStockx<T>(
           console.warn("[STOCKX] proxy transport failed → direct", {
             operationName,
             attempt,
-            error: String((err as { message?: string })?.message || err).slice(0, 180),
+            error: redactSecrets(String((err as { message?: string })?.message || err)).slice(0, 180),
           });
           continue;
         }

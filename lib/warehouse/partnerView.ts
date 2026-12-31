@@ -4,6 +4,7 @@ import type { WarehouseConn } from "./db";
 import { getDepositorCode } from "./depositorCodes";
 import { invalid, notFound } from "./errors";
 import { effectiveCommissionRate } from "./pricing";
+import { saleChannelLabel } from "./sales";
 
 /**
  * Partner-facing read model ("Accueil", "Mon stock").
@@ -23,6 +24,8 @@ export type PartnerUnitStatus =
   | "BLOCKED"
   | "IN_TRANSIT"
   | "CHECKING"
+  /** Sold, its order arrived, the parcel is being prepared (an active sale reservation, rule of 2026-12-25). */
+  | "RESERVED"
   | "SOLD"
   | "OUT";
 
@@ -41,6 +44,7 @@ const STATUS_LABELS: Record<PartnerUnitStatus, string> = {
   BLOCKED: "Retenue",
   IN_TRANSIT: "En transfert entre sites",
   CHECKING: "Localisation en vérification",
+  RESERVED: "Vendue, en préparation",
   SOLD: "Vendue",
   OUT: "Sortie du stock",
 };
@@ -58,10 +62,13 @@ export function partnerUnitStatus(u: {
   outReason?: string | null;
   accepted: boolean;
   priced: boolean;
+  /** An active sale reservation: its order arrived. */
+  reserved?: boolean;
 }): PartnerUnitStatus {
   if (u.presence === "OUT") return u.outReason === "SOLD" ? "SOLD" : "OUT";
   if (u.presence === "IN_TRANSIT" || u.presence === "THIRD_PARTY") return "IN_TRANSIT";
   if (u.presence === "MISSING") return "CHECKING";
+  if (u.reserved) return "RESERVED";
   if (u.qcState !== "PASSED" || u.saleState === "BLOCKED") return "BLOCKED";
   if (!u.accepted) return "BLOCKED";
   return u.priced ? "SALE_AUTHORIZED" : "STORED";
@@ -73,6 +80,7 @@ const STATUS_SQL = Prisma.sql`
     WHEN u."presence" = 'OUT' THEN 'OUT'
     WHEN u."presence" IN ('IN_TRANSIT', 'THIRD_PARTY') THEN 'IN_TRANSIT'
     WHEN u."presence" = 'MISSING' THEN 'CHECKING'
+    WHEN EXISTS (SELECT 1 FROM "WarehouseSaleAllocation" x WHERE x."unitId" = u."id" AND x."status" = 'ACTIVE') THEN 'RESERVED'
     WHEN u."qcState" <> 'PASSED' OR u."saleState" = 'BLOCKED' THEN 'BLOCKED'
     WHEN NOT EXISTS (
       SELECT 1 FROM "Partner" pa JOIN "WarehouseDepositAgreement" ag ON ag."partnerId" = pa."id" AND ag."status" = 'ACTIVE'
@@ -111,6 +119,8 @@ export type PartnerStockSummary = {
   saleAuthorized: number;
   /** « Retenue »: control pending or failed, sale blocked, agreement not active. */
   blocked: number;
+  /** « Vendue, en préparation »: the order arrived, the parcel is not gone yet. */
+  reserved: number;
   inTransit: number;
   checking: number;
   /** No per-channel count is kept: null + the reason, never an invented number. */
@@ -137,6 +147,7 @@ export async function getPartnerStockSummary(conn: WarehouseConn, partnerId: str
            count(*) FILTER (WHERE s.st = 'STORED')::int AS "stored",
            count(*) FILTER (WHERE s.st = 'SALE_AUTHORIZED')::int AS "saleAuthorized",
            count(*) FILTER (WHERE s.st = 'BLOCKED')::int AS "blocked",
+           count(*) FILTER (WHERE s.st = 'RESERVED')::int AS "reserved",
            count(*) FILTER (WHERE s.st = 'IN_TRANSIT')::int AS "inTransit",
            count(*) FILTER (WHERE s.st = 'CHECKING')::int AS "checking",
            max(u."receivedAt") AS "lastReceivedAt"
@@ -182,6 +193,7 @@ export async function getPartnerStockSummary(conn: WarehouseConn, partnerId: str
     stored: c.stored,
     saleAuthorized: c.saleAuthorized,
     blocked: c.blocked,
+    reserved: c.reserved,
     inTransit: c.inTransit,
     checking: c.checking,
     published,
@@ -456,13 +468,41 @@ export type PartnerSaleRow = {
   channel: string | null;
   /** dd.mm.yyyy of the order, same condition. */
   orderDate: string | null;
+  /** Sold, the order arrived, the parcel is not gone yet (« en préparation »). */
+  pending: boolean;
 };
 
 /** The only part of an exit reason a depositor may read: channel and order date, nothing free-form. */
 const SALE_REASON = /^Vente ([A-Za-z]{3,20}) du (\d{2}\.\d{2}\.\d{4})$/;
 
-/** Sold pairs of the depositor. No amount here: no payout is computed in lot 1. */
+const ddmmyyyy = (v: unknown): string | null => {
+  const t = Date.parse(String(v ?? ""));
+  if (!Number.isFinite(t)) return null;
+  const d = new Date(t);
+  return new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", day: "2-digit", month: "2-digit", year: "numeric" }).format(d);
+};
+
+/**
+ * Sold pairs of the depositor, newest first: first the ones whose order arrived and whose parcel is being prepared
+ * (active sale reservation, made at the order since 2026-12-25), then the ones that left. No amount here.
+ */
 export async function listPartnerSales(conn: WarehouseConn, partnerId: string): Promise<{ items: PartnerSaleRow[] }> {
+  const pending = await conn.$queryRaw<any[]>(Prisma.sql`
+    SELECT u."id", i."name" AS "itemName", i."brand" AS "itemBrand", i."sizeLabel" AS "itemSizeLabel",
+           i."imageUrl" AS "itemImageUrl", a."createdAt", a."channel", a."terms"->>'orderDate' AS "orderDate"
+    FROM "WarehouseSaleAllocation" a
+    JOIN "WarehouseUnit" u ON u."id" = a."unitId"
+    JOIN "WarehouseItem" i ON i."id" = u."itemId"
+    WHERE a."status" = 'ACTIVE' AND ${owned(partnerId)} AND u."presence" = 'PRESENT'
+    ORDER BY a."createdAt" DESC LIMIT 200`);
+  const preparing: PartnerSaleRow[] = pending.map(({ createdAt, channel, orderDate, ...r }) => ({
+    ...r,
+    shortRef: unitShortRef(r.id),
+    soldAt: new Date(createdAt).toISOString(),
+    channel: channel ? saleChannelLabel(String(channel)) : null,
+    orderDate: ddmmyyyy(orderDate),
+    pending: true,
+  }));
   const rows = await conn.$queryRaw<any[]>(Prisma.sql`
     SELECT u."id", i."name" AS "itemName", i."brand" AS "itemBrand", i."sizeLabel" AS "itemSizeLabel",
            i."imageUrl" AS "itemImageUrl", u."outAt",
@@ -472,10 +512,9 @@ export async function listPartnerSales(conn: WarehouseConn, partnerId: string): 
     JOIN "WarehouseItem" i ON i."id" = u."itemId"
     WHERE ${owned(partnerId)} AND u."presence" = 'OUT' AND u."outReason" = 'SOLD'
     ORDER BY u."outAt" DESC, u."id" DESC LIMIT 200`);
-  return {
-    items: rows.map(({ reason, outAt, ...r }) => {
-      const sale = SALE_REASON.exec(String(reason ?? ""));
-      return { ...r, shortRef: unitShortRef(r.id), soldAt: new Date(outAt).toISOString(), channel: sale?.[1] ?? null, orderDate: sale?.[2] ?? null };
-    }),
-  };
+  const left: PartnerSaleRow[] = rows.map(({ reason, outAt, ...r }) => {
+    const sale = SALE_REASON.exec(String(reason ?? ""));
+    return { ...r, shortRef: unitShortRef(r.id), soldAt: new Date(outAt).toISOString(), channel: sale?.[1] ?? null, orderDate: sale?.[2] ?? null, pending: false };
+  });
+  return { items: [...preparing, ...left] };
 }

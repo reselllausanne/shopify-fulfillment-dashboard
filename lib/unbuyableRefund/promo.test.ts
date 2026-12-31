@@ -10,7 +10,7 @@ describe("apology code", () => {
 
   it("is 10 % on the whole shop, single use, 6 months", () => {
     const d = apologyDiscountInput("EXCUSE-ABCDEFGH", "#8067", new Date("2026-12-23T10:00:00Z"));
-    expect(d).toMatchObject({ code: "EXCUSE-ABCDEFGH", usageLimit: 1, appliesOncePerCustomer: true, context: { all: "ALL" }, customerGets: { value: { percentage: 0.1 }, items: { all: true } } });
+    expect(d).toMatchObject({ code: "EXCUSE-ABCDEFGH", usageLimit: 1, appliesOncePerCustomer: true, context: { all: "ALL" }, customerGets: { value: { percentage: 0.1 }, items: { collections: { add: ["gid://shopify/Collection/691564773762"] } } } });
     expect(d.endsAt).toBe("2027-06-24T10:00:00.000Z");
   });
 

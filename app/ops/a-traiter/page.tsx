@@ -5,12 +5,10 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
-  AlarmClock,
   AlertTriangle,
   Bot,
   CheckCircle2,
   ExternalLink,
-  Flag,
   Link2,
   Mail,
   MoreHorizontal,
@@ -20,7 +18,6 @@ import {
   Rows4,
   Search,
   ShoppingCart,
-  UserPlus,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { Badge, Dot } from "@/components/ui/badge";
@@ -29,29 +26,25 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Avatar, Segmented, Skeleton, Tabs, TabsList, TabsTrigger, Tooltip } from "@/components/ui/misc";
-import { DataTable, FacetFilter, ResetFilters, SortHeader, inList, selectionColumn } from "@/components/ops/data-table";
+import { Segmented, Skeleton, Tabs, TabsList, TabsTrigger, Tooltip } from "@/components/ui/misc";
+import { DataTable, FacetFilter, ResetFilters, SortHeader, inList } from "@/components/ops/data-table";
 import { EmptyState, KpiCard } from "@/components/ops/patterns";
 import { Card } from "@/components/ui/card";
 import { ageLabel, chf, dateTimeLabel } from "../_lib/format";
-import { CURRENT_USER, TEAM } from "../_lib/mock";
 import { CHANNEL, ROLE, SEVERITY, TASK_TYPE } from "../_lib/vocabulary";
 import type { AutoEvent, Channel, Role, Task, TaskType } from "../_lib/types";
 import { ChannelTag, PageBody, PageTitle, ProductCell, TaskTypeBadge, TopBar } from "../_components/parts";
 import { isActionable, orderHref, tasksForRole, useOps } from "../_components/store";
-import { SNOOZE_PRESETS, TaskDrawer, useTaskActions } from "./TaskDrawer";
+import { TaskDrawer } from "./TaskDrawer";
 import { AubonneWaitingCard } from "@/app/aubonne/_components/AubonneWaitingCard";
 
-type View = "all" | "mine" | "urgent" | "sav" | "logistique" | "compta" | "system" | "auto";
+type View = "all" | "urgent" | "sav" | "logistique" | "compta" | "system" | "auto";
 
 const VIEWS: { value: View; label: string; match: (t: Task) => boolean; roles: Role[] }[] = [
   { value: "all", label: "Toutes", match: (t) => t.type !== "link_accounting" && t.type !== "to_buy", roles: ["owner", "sav", "logistics"] },
-  { value: "mine", label: "Pour moi", match: (t) => t.assignee === CURRENT_USER.name, roles: ["owner", "sav", "logistics"] },
   { value: "urgent", label: "Urgentes", match: (t) => t.severity === "urgent" && t.type !== "to_buy", roles: ["owner", "sav", "logistics"] },
   { value: "sav", label: "SAV", match: (t) => TASK_TYPE[t.type].group === "sav", roles: ["owner"] },
   {
@@ -104,7 +97,6 @@ function AutoLog({ events }: { events: AutoEvent[] }) {
 }
 
 function RowMenu({ task, onOpen }: { task: Task; onOpen: () => void }) {
-  const { assign, snooze, escalate, resolve } = useTaskActions();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -128,24 +120,6 @@ function RowMenu({ task, onOpen }: { task: Task; onOpen: () => void }) {
             <ExternalLink />
             Ouvrir la commande
           </Link>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => assign([task.id], CURRENT_USER.name)}>
-          <UserPlus />
-          M'assigner
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => snooze([task.id], SNOOZE_PRESETS[1])}>
-          <AlarmClock />
-          Reporter à demain
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => escalate(task.id)}>
-          <Flag />
-          Escalader à Théo
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => resolve([task.id], "Pas un problème")}>
-          <CheckCircle2 />
-          Marquer résolue
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -185,12 +159,11 @@ function InboxPage() {
   const pathname = usePathname();
   const params = useSearchParams();
   const { role, tasks, density, setDensity, live } = useOps();
-  const { resolve, assign, snooze } = useTaskActions();
   const [view, setView] = React.useState<View>("all");
   const [query, setQuery] = React.useState("");
 
   const openId = params.get("t");
-  const queue = tasksForRole(tasks, role).filter((t) => t.status !== "snoozed");
+  const queue = tasksForRole(tasks, role);
   const openTask = tasks.find((t) => t.id === openId) ?? null;
   const views = VIEWS.filter((v) => v.roles.includes(role));
   const viewDef = views.find((v) => v.value === view) ?? views[0];
@@ -211,12 +184,10 @@ function InboxPage() {
   const urgent = actionable.filter((t) => t.severity === "urgent").length;
   const overdue = actionable.filter((t) => t.ageHours > t.slaHours).length;
   const blockedChf = Math.round(actionable.reduce((s, t) => s + (t.numbers?.sellChf ?? t.salePrice ?? 0), 0));
-  const resolvedByHand = tasks.filter((t) => t.status === "resolved").length;
   const auto = live.auto;
 
   const columns = React.useMemo<ColumnDef<Task, any>[]>(
     () => [
-      selectionColumn<Task>(),
       {
         id: "severity",
         accessorFn: (t) => SEVERITY[t.severity].rank,
@@ -302,23 +273,6 @@ function InboxPage() {
         },
       },
       {
-        id: "assignee",
-        accessorFn: (t) => t.assignee ?? "Non assignée",
-        size: 60,
-        filterFn: inList as never,
-        header: () => <span className="sr-only">Responsable</span>,
-        cell: ({ row }) =>
-          row.original.assignee ? (
-            <Avatar name={row.original.assignee} />
-          ) : (
-            <Tooltip content="Non assignée">
-              <span className="inline-flex size-6 items-center justify-center rounded-full border border-dashed text-muted-foreground">
-                <UserPlus className="size-3" />
-              </span>
-            </Tooltip>
-          ),
-      },
-      {
         id: "action",
         size: 220,
         header: () => <span className="sr-only">Action</span>,
@@ -350,7 +304,6 @@ function InboxPage() {
       return { value: k, label: TASK_TYPE[k].label, icon: <Icon className="size-3.5 text-muted-foreground" /> };
     });
   const channelOptions = (Object.keys(CHANNEL) as Channel[]).map((c) => ({ value: c, label: CHANNEL[c].short }));
-  const assigneeOptions = ["Non assignée", ...TEAM].map((a) => ({ value: a, label: a }));
 
   return (
     <>
@@ -398,7 +351,7 @@ function InboxPage() {
           <KpiCard
             label="Ouvertes"
             value={live.loading ? <Skeleton className="h-7 w-10" /> : actionable.length}
-            hint={role === "owner" && systemCount ? `+ ${systemCount} alertes système` : "hors tâches reportées"}
+            hint={role === "owner" && systemCount ? `+ ${systemCount} alertes système` : "à regarder"}
             active={view === "all"}
             onClick={() => setView("all")}
           />
@@ -413,10 +366,10 @@ function InboxPage() {
           <KpiCard label="Hors délai" value={live.loading ? <Skeleton className="h-7 w-10" /> : overdue} tone={overdue ? "warning" : "neutral"} hint="âge > délai visé" />
           <KpiCard label="Argent bloqué" value={live.loading ? <Skeleton className="h-7 w-16" /> : chf(blockedChf)} hint="ventes des lignes ouvertes" />
           <KpiCard
-            label="Réglées (24 h)"
-            value={live.loading ? <Skeleton className="h-7 w-10" /> : resolvedByHand + auto.length}
+            label="Réglées seules (24 h)"
+            value={live.loading ? <Skeleton className="h-7 w-10" /> : auto.length}
             tone="success"
-            hint={`dont ${auto.length} par le système`}
+            hint="par le système"
             active={view === "auto"}
             onClick={() => setView("auto")}
           />
@@ -467,7 +420,6 @@ function InboxPage() {
                 </div>
                 <FacetFilter table={table} columnId="type" title="Type" options={typeOptions} />
                 <FacetFilter table={table} columnId="channel" title="Canal" options={channelOptions} />
-                <FacetFilter table={table} columnId="assignee" title="Responsable" options={assigneeOptions} />
                 <ResetFilters table={table} />
                 <Segmented
                   className="ml-auto h-7"
@@ -480,56 +432,6 @@ function InboxPage() {
                 />
               </>
             )}
-            bulkActions={(rows, clear) => {
-              const ids = rows.map((r) => r.original.id);
-              return (
-                <>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      assign(ids, CURRENT_USER.name);
-                      clear();
-                    }}
-                  >
-                    <UserPlus />
-                    M'assigner
-                  </Button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="sm">
-                        <AlarmClock />
-                        Reporter
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent side="top">
-                      <DropdownMenuLabel>Revient dans la file…</DropdownMenuLabel>
-                      {SNOOZE_PRESETS.map((p) => (
-                        <DropdownMenuItem
-                          key={p}
-                          onSelect={() => {
-                            snooze(ids, p);
-                            clear();
-                          }}
-                        >
-                          {p}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      resolve(ids, "");
-                      clear();
-                    }}
-                  >
-                    <CheckCircle2 />
-                    Résoudre
-                  </Button>
-                </>
-              );
-            }}
             empty={
               <EmptyState
                 icon={PartyPopper}

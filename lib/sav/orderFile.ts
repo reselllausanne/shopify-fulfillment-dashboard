@@ -13,8 +13,10 @@ function beforeAutoRefund(orderCreatedAt: string | null | undefined): boolean {
   const t = Date.parse(String(orderCreatedAt ?? ""));
   return !Number.isFinite(t) || t < since.getTime();
 }
-import { toReturnFile, type SavReturnFile } from "./returnFiles";
-import { assessOrder, type SavAssessment, type SavLine, type SavOrder } from "./rules";
+import { toReturnFile, type SavReturnFile, isUndeliverableReturnRow, RESENT_WORD } from "./returnFiles";
+import { savDecidesAloneNow } from "./actionRules";
+import { compactNumber, resentParcel } from "@/lib/outboundTracking/resent";
+import { assessOrder, settledBySav, type SavAssessment, type SavLine, type SavOrder } from "./rules";
 
 export { isServiceLine, lineStage, toOrderSearch };
 
@@ -61,6 +63,7 @@ query SavOrderFile($q: String!) {
       totalPriceSet { shopMoney { amount currencyCode } }
       totalRefundedSet { shopMoney { amount } }
       totalShippingPriceSet { shopMoney { amount } }
+      totalRefundedShippingSet { shopMoney { amount } }
       shippingLine { title }
       customer { id firstName lastName }
       shippingAddress { name firstName lastName company phone address1 address2 zip city countryCodeV2 }
@@ -154,20 +157,25 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
     if (m && e.emailedAt) autoRefundByLine.set(numericId(String(m.shopifyLineItemId)), autoRefundDue(e.emailedAt).toISOString());
   }
 
+  // While the SAV decides alone, the sheet and the Gorgias card speak to someone who decides (2026-12-26).
+  const settle = savDecidesAloneNow() ? settledBySav : (a: SavAssessment) => a;
   return nodes.map((n) => {
     const currency = n.totalPriceSet?.shopMoney?.currencyCode ?? "CHF";
     // First parcel that carries the line: its date, tracking and (estimated) delivery.
     const parcelByLine = new Map<string, { shippedAt: string; deliveredAt: string | null; number: string | null; url: string | null }>();
+    const mine = returns.filter((r) => r.externalOrderId === n.name);
+    // Numbers of our parcels that came back undelivered: the customer is given the parcel sent after, not that one.
+    const cameBack = new Set(mine.filter(isUndeliverableReturnRow).map((r) => compactNumber(r.returnLabelNumber)));
     for (const f of n.fulfillments ?? []) {
       if (String(f.status ?? "").toUpperCase() === "CANCELLED") continue;
-      const info = f.trackingInfo?.[0] ?? null;
+      const infos: any[] = f.trackingInfo ?? [];
+      const info = (cameBack.size ? infos.filter((t) => !cameBack.has(compactNumber(t?.number))).pop() : null) ?? infos[0] ?? null;
       const delivered = f.deliveredAt ?? (f.createdAt ? addBusinessDays(new Date(f.createdAt), PUBLIC_RETURN_FULFILL_TO_DELIVERY_BUSINESS_DAYS).toISOString() : null);
       for (const fl of f.fulfillmentLineItems?.nodes ?? []) {
         const id = numericId(String(fl.lineItem?.id ?? ""));
         if (id && !parcelByLine.has(id)) parcelByLine.set(id, { shippedAt: f.createdAt, deliveredAt: delivered, number: info?.number ?? null, url: info?.url ?? null });
       }
     }
-    const mine = returns.filter((r) => r.externalOrderId === n.name);
     const allLines: any[] = n.lineItems?.nodes ?? [];
     const serviceOf = (li: any) => isServiceLine(String(li.title ?? ""), matchByLine.get(numericId(String(li.id))) ?? null);
     const services = allLines
@@ -202,8 +210,15 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
       };
     });
     // Return files, newest first; each line shows the newest file it is in.
-    const returnFiles = mine.map((r) => toReturnFile({ ...r, returnAmount: Number(r.returnAmount.toString()) }, lines, currency));
-    for (const l of lines) l.returnStatus = returnFiles.find((r) => r.lineIds.includes(l.id))?.status ?? null;
+    const returnFiles = mine.map((r) => {
+      const file = toReturnFile({ ...r, returnAmount: Number(r.returnAmount.toString()) }, lines, currency);
+      if (!file.undeliverable || file.resent || !["pending_receipt", "failed", "inspected"].includes(file.localStatus)) return file;
+      // Sent again since: said at once, the file itself is closed by the parcel watch (lib/outboundTracking/resent.ts).
+      const again = resentParcel({ returnedNumber: r.returnLabelNumber, returnedAt: (r.rawJson as any)?.parcel?.returnedAt ?? null, fulfillments: n.fulfillments ?? [] });
+      return again ? { ...file, resent: again, localStatus: "canceled", status: RESENT_WORD } : file;
+    });
+    // A cancelled return, or a parcel sent again, no longer holds the line: a real return can be opened.
+    for (const l of lines) l.returnStatus = returnFiles.find((r) => r.localStatus !== "canceled" && r.lineIds.includes(l.id))?.status ?? null;
     const shippingTitle = n.shippingLine?.title ? String(n.shippingLine.title) : null;
     const order: SavOrder = {
       name: String(n.name),
@@ -212,6 +227,7 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
       totalPaid: num(n.totalPriceSet?.shopMoney?.amount),
       totalRefunded: num(n.totalRefundedSet?.shopMoney?.amount),
       shippingPaid: num(n.totalShippingPriceSet?.shopMoney?.amount),
+      shippingRefunded: num(n.totalRefundedShippingSet?.shopMoney?.amount),
       express: /express/i.test(shippingTitle ?? ""),
       cancelledAt: n.cancelledAt ?? null,
       financialStatus: String(n.displayFinancialStatus ?? ""),
@@ -244,7 +260,7 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
       services,
       refunds: (n.refunds ?? []).map((r: any) => ({ at: String(r.createdAt), amount: num(r.totalRefundedSet?.shopMoney?.amount), note: r.note ?? null })),
       returns: returnFiles,
-      assessment: assessOrder(order, { now: opts.now, customerDeadline: opts.customerDeadline }),
+      assessment: settle(assessOrder(order, { now: opts.now, customerDeadline: opts.customerDeadline, returns: returnFiles })),
     };
   });
 }

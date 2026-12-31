@@ -19,6 +19,7 @@ const REASON_WORD: Record<string, string> = {
   NOT_SELLABLE: "pas vendables",
   BLOCKED: "bloquées",
   MISSING_DATA: "fiche incomplète",
+  REMOVED: "retirées à la main",
 };
 
 function Tile({ label, value, hint, href, tone = "slate" }: { label: string; value: string; hint?: string | null; href?: string; tone?: "slate" | "amber" | "red" }) {
@@ -77,7 +78,7 @@ export function StockTiles() {
               : "toutes les paires vendables sont en ligne"
         }
         tone={g && g.notLive > 0 ? "amber" : "slate"}
-        href="/admin/prix-stock"
+        href="/admin/canaux"
       />
       <Tile label="Vendues 7 j / 30 j" value={`${NUM.format(data.sold.own7 + data.sold.partner7)} / ${NUM.format(data.sold.own30 + data.sold.partner30)}`} hint={`à nous ${data.sold.own30} sur 30 j · ${NUM.format(data.sold.ownRevenue30Chf)} CHF encaissés`} href="/admin/prix-stock?vue=ventes" />
       <Tile label="Nos lignes sans prix" value={unpriced == null ? "—" : NUM.format(unpriced)} hint={unpriced == null ? "illisible pour l'instant" : unpriced > 0 ? "elles partent au prix catalogue" : "tout a un prix"} tone={unpriced ? "amber" : "slate"} href="/admin/prix-stock?only=UNPRICED" />

@@ -38,12 +38,24 @@ vi.mock("@/lib/sav/returnMail", async (importOriginal) => ({
 import {
   ShopifyReturnRequestError,
   createAndOpenReturnFromFormData,
+  getReturnableItemsForOrder,
   getReturnableItemsForOrderAdmin,
   mapFormReasonToShopify,
   normalizeOrderNumber,
 } from "../createAndOpenReturn";
 
-function setupHappyPathGraphqlMocks(opts: { restockingFee?: unknown; countryCode?: string | null; expectedReason?: string } = {}) {
+function setupHappyPathGraphqlMocks(
+  opts: {
+    restockingFee?: unknown;
+    countryCode?: string | null;
+    expectedReason?: string;
+    presentment?: { amount: string; currencyCode: string } | "fails";
+    /** The parcel of the line: when it left and, if Shopify knows it, when it was delivered. */
+    parcel?: { createdAt: string; deliveredAt?: string | null };
+    /** More on the order line (price, sale marks). */
+    lineItem?: Record<string, unknown>;
+  } = {}
+) {
   const expectedFee = "restockingFee" in opts ? opts.restockingFee : undefined;
   mockGenerateShopifyReturnLabel.mockResolvedValue({
     labelKey: "abc123.pdf",
@@ -72,12 +84,21 @@ function setupHappyPathGraphqlMocks(opts: { restockingFee?: unknown; countryCode
                     defaultEmailAddress: { emailAddress: "customer@example.com" },
                   },
                   shippingAddress: opts.countryCode === undefined ? null : { countryCodeV2: opts.countryCode },
+                  // The currency the customer paid in (the lines carry the shop's, CHF).
+                  ...(opts.presentment ? { presentmentCurrencyCode: opts.presentment === "fails" ? "EUR" : opts.presentment.currencyCode } : {}),
+                  ...(opts.parcel
+                    ? { fulfillments: [{ id: "gid://shopify/Fulfillment/5", createdAt: opts.parcel.createdAt, deliveredAt: opts.parcel.deliveredAt ?? null, fulfillmentLineItems: { edges: [{ node: { id: "gid://shopify/FulfillmentLineItem/77" } }] } }] }
+                    : {}),
                 },
               },
             ],
           },
         },
       };
+    }
+    if (query.includes("query PresentmentUnitPricesForReturn")) {
+      if (!opts.presentment || opts.presentment === "fails") throw new Error("Shopify HTTP 502");
+      return { data: { order: { lineItems: { nodes: [{ id: "gid://shopify/LineItem/91", discountedUnitPriceAfterAllDiscountsSet: { presentmentMoney: opts.presentment } }] } } } };
     }
     if (query.includes("query ReturnableFulfillmentsForOrder")) {
       return {
@@ -103,6 +124,7 @@ function setupHappyPathGraphqlMocks(opts: { restockingFee?: unknown; countryCode
                                   currencyCode: "CHF",
                                 },
                               },
+                              ...opts.lineItem,
                             },
                           },
                         },
@@ -690,6 +712,124 @@ describe("createAndOpenReturnFromFormData", () => {
     }
   });
 
+  it("an EU withdrawal confirmed on the portal is acknowledged at once by mail: articles, date and time of receipt", async () => {
+    const run = async (reason: string, countryCode: string, refundChoice = "original_payment") => {
+      setupHappyPathGraphqlMocks({ countryCode, expectedReason: reason === "DEFECTIVE" ? "DEFECTIVE" : "SIZE_TOO_SMALL" });
+      prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+      mockSendReturnMail.mockClear();
+      mockSendReturnMail.mockResolvedValue({ sent: true });
+      const result = await createAndOpenReturnFromFormData(
+        { orderNumber: "#1234", reason, details: "", refundChoice },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", requestOnly: true, autoAcceptVoluntary: true, labelMode: "return_license" }
+      );
+      return { result, mails: mockSendReturnMail.mock.calls.map(([to, mail]) => ({ to, ...mail })) };
+    };
+    try {
+      // Delivered in Germany, card: the request waits for the SAV, the acknowledgement leaves now. The moment is the
+      // one Shopify recorded for the request (08:00 UTC = 09:00 in Switzerland), with its time zone.
+      const card = await run("WRONG_SIZE", "DE");
+      expect(card.result).toMatchObject({ requestPending: true, withdrawal: { receivedAt: "2026-12-01T08:00:00.000Z", items: [expect.stringContaining("Nike Dunk")], mailSent: true } });
+      expect(card.mails).toHaveLength(1);
+      expect(card.mails[0].to).toBe("customer@example.com");
+      expect(card.mails[0].subject).toBe("Acknowledgement of your withdrawal – order #1234");
+      expect(card.mails[0].textBody).toContain("We received your withdrawal for order #1234 on 01.12.2026 at 09:00 (Swiss time, UTC+1).");
+      expect(card.mails[0].textBody).toMatch(/Items covered by the withdrawal: Nike Dunk/);
+
+      // Store credit is money back too: same acknowledgement.
+      expect((await run("WRONG_SIZE", "FR", "store_credit")).result.withdrawal).toBeTruthy();
+
+      // The mail does not leave: the portal is told, the request stands.
+      mockSendReturnMail.mockResolvedValue({ sent: false, reason: "mailer not configured" });
+      setupHappyPathGraphqlMocks({ countryCode: "AT" });
+      const unsent = await createAndOpenReturnFromFormData(
+        { orderNumber: "#1234", reason: "WRONG_SIZE", details: "", refundChoice: "original_payment" },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", requestOnly: true, autoAcceptVoluntary: true, labelMode: "return_license" }
+      );
+      expect(unsent).toMatchObject({ requestPending: true, withdrawal: { mailSent: false } });
+
+      // A defect is a claim, not a withdrawal; Switzerland keeps its own flow and its own mail.
+      const defect = await run("DEFECTIVE", "DE");
+      expect(defect.result.withdrawal).toBeUndefined();
+      expect(defect.mails).toHaveLength(0);
+      const swiss = await run("WRONG_SIZE", "CH");
+      expect(swiss.result.withdrawal).toBeUndefined();
+      expect(swiss.result.requestPending).toBeUndefined();
+      expect(swiss.mails.map((m) => m.subject)).toEqual(["Your return is approved – order #1234"]);
+    } finally {
+      mockSendReturnMail.mockResolvedValue({ sent: false, reason: "test" });
+    }
+  });
+
+  it("an EU withdrawal: the acknowledgement mail gives the return instructions itself, nothing follows later", async () => {
+    setupHappyPathGraphqlMocks({ countryCode: "FR" });
+    mockSendReturnMail.mockClear();
+    mockSendReturnMail.mockResolvedValue({ sent: true });
+    try {
+      await createAndOpenReturnFromFormData(
+        { orderNumber: "#1234", reason: "WRONG_SIZE", details: "", refundChoice: "original_payment" },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", requestOnly: true, autoAcceptVoluntary: true, labelMode: "return_license" }
+      );
+      const text: string = mockSendReturnMail.mock.calls[0][1].textBody;
+      expect(text).toContain("within 14 days of this withdrawal to: Resell Lausanne – Solutions Manzinali, Chemin de Bas-de-Plan 6, 1030 Bussigny, Switzerland.");
+      expect(text).toContain("Put the order number #1234 inside the parcel.");
+      expect(text).toContain('mark the parcel as "returned goods"');
+      expect(text).toContain("The cost of sending the items back is yours.");
+      expect(text).not.toMatch(/working days|label|post office/i);
+      // No Post label, no approval, no file of ours: the request waits on Shopify.
+      expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+      expect(prismaMock.marketplaceReturn.upsert).not.toHaveBeenCalled();
+    } finally {
+      mockSendReturnMail.mockResolvedValue({ sent: false, reason: "test" });
+    }
+  });
+
+  it("the 14 days of an EU order run from the real delivery: without a delivery date from Shopify the estimate never refuses it", async () => {
+    const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+    const lookup = (countryCode: string, parcel: { createdAt: string; deliveredAt?: string | null }) => {
+      setupHappyPathGraphqlMocks({ countryCode, parcel });
+      return getReturnableItemsForOrder({ orderNumber: "#1234", email: "customer@example.com" });
+    };
+    // Shipped 40 days ago, Shopify has no delivery date: the estimate (shipped + 3 working days) is long past.
+    await expect(lookup("DE", { createdAt: daysAgo(40) })).resolves.toMatchObject({ success: true, countryCode: "DE", items: [expect.objectContaining({ fulfillmentLineItemId: "gid://shopify/FulfillmentLineItem/77" })] });
+    // Switzerland and Liechtenstein, and an order without a country: as before, refused on the estimate.
+    for (const country of ["CH", "LI"]) await expect(lookup(country, { createdAt: daysAgo(40) })).rejects.toMatchObject({ code: "RETURN_WINDOW_EXPIRED" });
+    setupHappyPathGraphqlMocks({ parcel: { createdAt: daysAgo(40) } });
+    await expect(getReturnableItemsForOrder({ orderNumber: "#1234", email: "customer@example.com" })).rejects.toMatchObject({ code: "RETURN_WINDOW_EXPIRED" });
+    // A real delivery date: 14 days from it, in the EU too.
+    await expect(lookup("DE", { createdAt: daysAgo(40), deliveredAt: daysAgo(20) })).rejects.toMatchObject({ code: "RETURN_WINDOW_EXPIRED" });
+    await expect(lookup("DE", { createdAt: daysAgo(40), deliveredAt: daysAgo(10) })).resolves.toMatchObject({ success: true });
+
+    // The submit applies the same rule: the withdrawal goes through, the Swiss request is refused.
+    const submit = (countryCode: string) => {
+      setupHappyPathGraphqlMocks({ countryCode, parcel: { createdAt: daysAgo(40) } });
+      return createAndOpenReturnFromFormData(
+        { orderNumber: "#1234", email: "customer@example.com", reason: "WRONG_SIZE", details: "", refundChoice: "original_payment" },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", requestOnly: true, autoAcceptVoluntary: true, labelMode: "return_license" }
+      );
+    };
+    await expect(submit("DE")).resolves.toMatchObject({ requestPending: true, withdrawal: { receivedAt: "2026-12-01T08:00:00.000Z" } });
+    await expect(submit("CH")).rejects.toMatchObject({ code: "RETURN_WINDOW_EXPIRED" });
+  });
+
+  it("an EU withdrawal is never refused for a sale item or a price over CHF 650 (no exclusion left since 23.12, here locked for the EU)", async () => {
+    // Every mark the old exclusions looked at: over CHF 650, struck price, sale tag and collection, 48 h pair, locked price.
+    const lineItem = {
+      originalUnitPriceSet: { shopMoney: { amount: "900.00", currencyCode: "CHF" } },
+      variant: { id: "gid://shopify/ProductVariant/5", compareAtPrice: "1200.00", delivery48h: { value: "true" }, priceLocked: { value: "true" }, product: { tags: ["soldes"], collections: { nodes: [{ handle: "soldes" }] } } },
+    };
+    setupHappyPathGraphqlMocks({ countryCode: "DE", lineItem });
+    const listed = await getReturnableItemsForOrder({ orderNumber: "#1234", email: "customer@example.com" });
+    expect(listed.items).toEqual([expect.objectContaining({ fulfillmentLineItemId: "gid://shopify/FulfillmentLineItem/77", unitAmount: 900 })]);
+    expect(listed.excludedItems).toEqual([]);
+
+    setupHappyPathGraphqlMocks({ countryCode: "DE", lineItem });
+    const result = await createAndOpenReturnFromFormData(
+      { orderNumber: "#1234", email: "customer@example.com", reason: "WRONG_SIZE", details: "", refundChoice: "original_payment" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", requestOnly: true, autoAcceptVoluntary: true, labelMode: "return_license" }
+    );
+    expect(result).toMatchObject({ requestPending: true, withdrawal: { items: [expect.stringContaining("Nike Dunk")] } });
+  });
+
   it("requestOnly (public return): only a return request, no approval, no file, fee by the customer's choice", async () => {
     const run = async (refundChoice: string, mocks: { restockingFee?: unknown; countryCode?: string | null }) => {
       setupHappyPathGraphqlMocks(mocks);
@@ -744,6 +884,172 @@ describe("createAndOpenReturnFromFormData", () => {
     const upsertArgs = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
     expect(upsertArgs.create.returnLabelNumber).toBeNull();
     expect(upsertArgs.create.auditLogJson[1].step).toBe("shopify_return_opened_without_label");
+  });
+
+  it("an order delivered in the EU never gets a Post label, whatever the SAV picked: our mail gives the return address", async () => {
+    setupHappyPathGraphqlMocks({ countryCode: "DE" });
+    mockGenerateShopifyReturnLabel.mockClear();
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+    mockSendReturnMail.mockResolvedValueOnce({ sent: true });
+    // Our mailer can send: Shopify stays silent at the approval, the customer gets one mail, ours.
+    vi.stubEnv("POSTMARK_SERVER_TOKEN", "test-token");
+    vi.stubEnv("POSTMARK_FROM_EMAIL", "shop@example.com");
+
+    const result = await createAndOpenReturnFromFormData(
+      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "standard_license" }
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.returnLabelUrl).toBeNull();
+    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+    expect(mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("mutation CreateReverseDeliveryWithExternalLabel"))).toBe(false);
+    const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
+    expect(approveCall?.[1].input.notifyCustomer).toBe(false);
+    const [to, mail] = mockSendReturnMail.mock.calls.at(-1) ?? [];
+    expect(to).toBe("customer@example.com");
+    expect(mail.textBody).toContain("1030 Bussigny");
+    expect(mail.textBody).not.toMatch(/étiquette|Etikett|label/i);
+  });
+
+  it("an order delivered in the EU: when our mailer cannot send, Shopify tells the customer at the approval", async () => {
+    setupHappyPathGraphqlMocks({ countryCode: "FR" });
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+    vi.stubEnv("POSTMARK_SERVER_TOKEN", "");
+
+    await createAndOpenReturnFromFormData(
+      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true }
+    );
+
+    const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
+    expect(approveCall?.[1].input.notifyCustomer).toBe(true);
+    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+  });
+
+  it("no exchange for an order delivered in the EU: refused before anything is written on Shopify", async () => {
+    setupHappyPathGraphqlMocks({ countryCode: "AT" });
+
+    await expect(
+      createAndOpenReturnFromFormData(
+        {
+          orderNumber: "#1234",
+          email: "customer@example.com",
+          reason: "SIZE_TOO_SMALL",
+          details: "",
+          intent: "exchange",
+          items: [{ fulfillmentLineItemId: "gid://shopify/FulfillmentLineItem/77", quantity: 1, replacementVariantId: "gid://shopify/ProductVariant/9" }],
+        },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", requestOnly: true, autoAcceptVoluntary: true, labelMode: "standard_license" }
+      )
+    ).rejects.toMatchObject({ code: "EU_EXCHANGE_UNAVAILABLE", status: 409 });
+
+    expect(mockShopifyGraphQL.mock.calls.some(([q]) => /^\s*mutation /m.test(String(q)))).toBe(false);
+    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+
+    // The SAV opening a return "for an exchange" on an EU order: refused the same way.
+    setupHappyPathGraphqlMocks({ countryCode: "AT" });
+    await expect(
+      createAndOpenReturnFromFormData(
+        { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "standard_license", mailCase: "exchange" }
+      )
+    ).rejects.toMatchObject({ code: "EU_EXCHANGE_UNAVAILABLE" });
+    expect(mockShopifyGraphQL.mock.calls.some(([q]) => /^\s*mutation /m.test(String(q)))).toBe(false);
+  });
+
+  describe("the SAV opens an exchange (2026-12-26)", () => {
+    const FLI = "gid://shopify/FulfillmentLineItem/77";
+    const VARIANT = "gid://shopify/ProductVariant/43";
+    const withExchange = (productTitle: string, price: string) => {
+      setupHappyPathGraphqlMocks({ countryCode: "CH" });
+      const usual = mockShopifyGraphQL.getMockImplementation()!;
+      mockShopifyGraphQL.mockImplementation(async (query: string, variables: any) => {
+        if (query.includes("query ExchangeVariantSnapshot")) return { data: { productVariant: { id: VARIANT, sku: "SKU-43", displayName: `${productTitle} - 43`, title: "43", price, product: { id: "gid://shopify/Product/9", title: productTitle } } } };
+        if (query.includes("ReturnReasonDefinitions")) return { data: { returnReasonDefinitions: { nodes: variables.handles.map((handle: string) => ({ id: `gid://shopify/ReturnReasonDefinition/${handle}`, handle, deleted: false })) } } };
+        if (query.includes("mutation CustomerExchangeReturnCreate"))
+          return { data: { returnCreate: { return: { id: "gid://shopify/Return/50", name: "#1234-R1", status: "OPEN", order: { id: "gid://shopify/Order/1", name: "#1234" }, returnLineItems: { nodes: [{ id: "r1", quantity: 1, processableQuantity: 1 }] }, exchangeLineItems: { nodes: [{ id: "e1", quantity: 1, processableQuantity: 1, variantId: VARIANT }] }, reverseFulfillmentOrders: { nodes: [{ id: "gid://shopify/ReverseFulfillmentOrder/88" }] } }, userErrors: [] } } };
+        return usual(query, variables);
+      });
+      prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+      process.env.SWISS_POST_FRANKING_LICENSE = "60000000";
+    };
+    const open = (over: Record<string, unknown> = {}) =>
+      createAndOpenReturnFromFormData(
+        { orderNumber: "1234", reason: "SIZE_CHANGE", details: "", intent: "exchange", items: [{ fulfillmentLineItemId: FLI, quantity: 1, reason: "SIZE_CHANGE", replacementVariantId: VARIANT }], ...over },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "standard_license", mailCase: "exchange" }
+      );
+    const createCall = () => mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation CustomerExchangeReturnCreate"));
+
+    it("with the size chosen: a real Shopify exchange, bought once the return is checked, prepaid label, one mail that names the new article", async () => {
+      withExchange("Nike Dunk", "115.00");
+      await open();
+      expect(createCall()?.[1].returnInput.exchangeLineItems).toEqual([expect.objectContaining({ variantId: VARIANT, quantity: 1 })]);
+      const row = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)![0].create;
+      expect(row).toMatchObject({ returnReasonCode: "EXCHANGE", returnReasonLabel: "Échange de taille", localStatus: "pending_receipt" });
+      expect(row.rawJson.customerExchange).toMatchObject({ intent: "exchange", state: "waiting_return", openedBy: "staff", lines: [expect.objectContaining({ replacementVariantId: VARIANT })] });
+      const mail = mockSendReturnMail.mock.calls.at(-1)![1];
+      expect(mail.textBody).toContain("Nike Dunk - 43");
+      expect(mockGenerateShopifyReturnLabel.mock.calls.at(-1)?.[0].frankingLicenseOverride).toBe("60000000");
+    });
+
+    const openWithTerms = (options: Record<string, unknown>, orderNumber = "1234") =>
+      createAndOpenReturnFromFormData(
+        { orderNumber, reason: "SIZE_CHANGE", details: "", intent: "exchange", items: [{ fulfillmentLineItemId: FLI, quantity: 1, reason: "SIZE_CHANGE", replacementVariantId: VARIANT }] },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", labelMode: "standard_license", mailCase: "exchange", ...options }
+      );
+    const saved = () => prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)![0].create.rawJson.customerExchange;
+
+    it("the SAV asks a part of the difference and buys it elsewhere: discount for the rest, kept on the file", async () => {
+      withExchange("Nike Dunk", "415.00");
+      await openWithTerms({ staffMode: true, exchangeTerms: { customerPays: { [FLI]: 40 }, buyByHand: true, role: "sav" } });
+      expect(saved()).toMatchObject({ priceDifferenceDue: 40, priceOffered: 275, offerChosen: true, buyByHand: true, by: "SAV", paymentRequired: true });
+      // 275 offered, on top of the paid-price adjustment every exchange of this order carries (100).
+      expect(createCall()?.[1].returnInput.exchangeLineItems[0].appliedDiscount.value.amount.amount).toBe("375.00");
+      expect(mockSendReturnMail.mock.calls.at(-1)![1].textBody).toMatch(/40\.00/);
+    });
+
+    it("above 1000 offered: refused before Shopify is touched", async () => {
+      withExchange("Nike Dunk", "1500.00");
+      await expect(openWithTerms({ staffMode: true, exchangeTerms: { customerPays: { [FLI]: 0 }, role: "sav" } })).rejects.toThrow(/Théo/);
+      expect(createCall()).toBeUndefined();
+    });
+
+    it("the customer portal can never offer itself the difference", async () => {
+      withExchange("Nike Dunk", "415.00");
+      await openWithTerms({ staffMode: false, enforceReturnWindow: false, exchangeTerms: { customerPays: { [FLI]: 0 }, buyByHand: true, role: "admin" } }, "#1234");
+      expect(saved().priceDifferenceDue).toBeGreaterThan(100);
+      expect(saved().priceOffered).toBe(0);
+      expect(saved().buyByHand).toBeUndefined();
+    });
+
+    it("another model: said on the file and in the mail", async () => {
+      withExchange("Nike Shox TL", "115.00");
+      await open({ reason: "STYLE" });
+      expect(prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)![0].create.returnReasonLabel).toBe("Échange contre un autre modèle");
+      expect(mockSendReturnMail.mock.calls.at(-1)![1].textBody).not.toMatch(/nouvelle taille|neue Grösse|new size/);
+    });
+
+    it("size not known yet: opened as a return with the exchange mail, turned into an exchange later on its file", async () => {
+      withExchange("Nike Dunk", "115.00");
+      await open({ items: [{ fulfillmentLineItemId: FLI, quantity: 1, reason: "SIZE_CHANGE" }] });
+      expect(createCall()).toBeUndefined();
+      expect(mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("mutation ReturnRequestCreate"))).toBe(true);
+    });
+  });
+
+  it("store credit without the CHF 10 (size or model changed by the customer himself): kept on the file, not promised in the mail", async () => {
+    process.env.SWISS_POST_FRANKING_LICENSE = "60000000";
+    setupHappyPathGraphqlMocks({ countryCode: "CH", expectedReason: "STYLE" });
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+    const go = (storeCreditBonus: boolean) =>
+      createAndOpenReturnFromFormData({ orderNumber: "1234", reason: "STYLE", details: "", refundChoice: "store_credit" }, { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "standard_license", storeCreditBonus });
+    await go(false);
+    expect(prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)![0].create.rawJson.form).toMatchObject({ storeCreditBonus: false, refundChoice: "store_credit" });
+    expect(mockSendReturnMail.mock.calls.at(-1)![1].textBody).not.toMatch(/10\.00/);
+    await go(true);
+    expect(prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)![0].create.rawJson.form).not.toHaveProperty("storeCreditBonus");
+    expect(mockSendReturnMail.mock.calls.at(-1)![1].textBody).toMatch(/10\.00/);
   });
 
   it("labelMode standard_license uses the shipping franking license", async () => {
@@ -834,6 +1140,33 @@ describe("createAndOpenReturnFromFormData", () => {
     setupHappyPathGraphqlMocks();
     const unknown = await getReturnableItemsForOrderAdmin({ orderNumber: "1234" });
     expect(unknown).toMatchObject({ countryCode: null, defaultRestockingFeePercent: 0 });
+  });
+
+  it("the portal gets the unit price in the currency the customer paid in (an EU order paid in EUR); a CHF order asks nothing more", async () => {
+    const lookup = { orderNumber: "#1234", email: "customer@example.com" };
+    const asked = () => mockShopifyGraphQL.mock.calls.filter(([q]) => String(q).includes("query PresentmentUnitPricesForReturn")).length;
+
+    setupHappyPathGraphqlMocks({ countryCode: "DE", presentment: { amount: "106.50", currencyCode: "EUR" } });
+    mockShopifyGraphQL.mockClear();
+    const eur = await getReturnableItemsForOrder(lookup);
+    expect(eur.items[0]).toMatchObject({ unitAmount: 100, currencyCode: "CHF", presentmentUnitAmount: 106.5, presentmentCurrencyCode: "EUR" });
+    expect(asked()).toBe(1);
+
+    // Paid in CHF (with or without the currencies in the answer): the same calls and the same item as before.
+    for (const presentment of [{ amount: "100.00", currencyCode: "CHF" }, undefined]) {
+      setupHappyPathGraphqlMocks({ countryCode: "CH", presentment });
+      mockShopifyGraphQL.mockClear();
+      const chf = await getReturnableItemsForOrder(lookup);
+      expect(chf.items[0]).toMatchObject({ unitAmount: 100, currencyCode: "CHF" });
+      expect(chf.items[0]).not.toHaveProperty("presentmentUnitAmount");
+      expect(asked()).toBe(0);
+    }
+
+    // The extra read fails: the portal still opens, on the shop's amounts.
+    setupHappyPathGraphqlMocks({ countryCode: "DE", presentment: "fails" });
+    const fallback = await getReturnableItemsForOrder(lookup);
+    expect(fallback.items[0]).toMatchObject({ unitAmount: 100, currencyCode: "CHF" });
+    expect(fallback.items[0]).not.toHaveProperty("presentmentUnitAmount");
   });
 
   it("restockingFeePercent 0 sends no restocking fee", async () => {

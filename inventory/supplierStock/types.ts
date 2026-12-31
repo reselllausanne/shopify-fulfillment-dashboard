@@ -193,6 +193,8 @@ export const HEAVY_PLATFORMS = new Set([
 ]);
 
 export const SCRAPER_SUPPLIER_KEYS = new Set([
+  "cpy", // Companys, app/lib/companysOffers.ts
+  "tly", // Tally Weijl, app/lib/tally.ts
   "wel",
   "rei",
   "bae",

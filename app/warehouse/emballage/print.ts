@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import { blobToBase64, openLabelPrintDialog, toBlobFromBase64, type BrowserPrintConfig } from "@/app/lib/labelPresent";
-import { listQzPrinters, loadPrintStationConfig, qzPrintPdfOnPrinter, tryStationAutoPrint } from "@/app/lib/printStationClient";
+import { findA4Printer, listQzPrinters, loadPrintStationConfig, qzPrintPdfOnPrinter, tryStationAutoPrint } from "@/app/lib/printStationClient";
 import { autoPrints, queuePdf } from "../_lib/autoPrint";
 import { whFetch } from "./origin";
 
@@ -210,13 +210,18 @@ export async function printDoc(d: {
       notes.push(`Étiquette : ${(err as Error)?.message || "QZ Tray en erreur"}`);
     }
   } else {
-    const printer = loadA4Printer();
-    if (!printer) notes.push("A4 : aucune imprimante A4 choisie (bouton « Imprimantes »)");
-    else {
-      const r = await qzPrintPdfOnPrinter(printer, d.base64);
-      if (r.ok) return { printed: true, how: "qz", note: null };
-      notes.push(`A4 : ${why(r.error)}`);
+    // Nobody chose an A4 printer here, or the chosen one is gone: this computer's Canon is taken, and remembered.
+    const chosen = loadA4Printer();
+    let r = chosen ? await qzPrintPdfOnPrinter(chosen, d.base64) : { ok: false, error: "no_printer" };
+    if (!r.ok && (r.error === "no_printer" || r.error === "printer_not_found")) {
+      const found = await findA4Printer();
+      if (found && found !== chosen) {
+        r = await qzPrintPdfOnPrinter(found, d.base64);
+        if (r.ok) saveA4Printer(found);
+      }
     }
+    if (r.ok) return { printed: true, how: "qz", note: null };
+    notes.push(`A4 : ${why(r.error)}`);
   }
   if (d.park === false) return { printed: false, how: "tray", note: notes.join(" · ") };
   if (openDoc({ kind: d.kind, base64: d.base64, mimeType, config: d.config })) return { printed: true, how: "popup", note: notes.join(" · ") || null };

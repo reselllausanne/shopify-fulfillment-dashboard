@@ -315,18 +315,33 @@ describe("the SAV decides alone (decision of 2026-12-17)", () => {
   it("switched off, the SAV is back to asking Théo", () => {
     expect(alone({ savDecidesAlone: false }).ok).toBe(false);
   });
-  it("while she decides alone, the 1000 CHF ceiling, a defect, a worn pair and an unknown price are hers too", () => {
-    expect(alone({ amount: 1200, decisions: [decision({})] })).toEqual({ ok: true, requestId: null });
-    expect(alone({ amount: 200, totalRefunded: 900, decisions: [decision({})] })).toEqual({ ok: true, requestId: null });
+  it("the 1000 CHF limit holds in every case while she decides alone (2026-12-26); Théo's agreement opens it, and he has none", () => {
+    const over = { ok: false, reason: expect.stringMatching(/^Au-delà de 1000 CHF/), ask: "AGREEMENT" };
+    const gesture = [decision({ action: "GESTURE", verdict: "OK", amount: 20 })];
+    expect(alone({ amount: 1000 })).toEqual({ ok: true, requestId: null });
+    expect(alone({ amount: 1200 })).toEqual(over);
+    expect(alone({ amount: 1200, decisions: [decision({})] })).toEqual(over);
+    expect(alone({ amount: 200, totalRefunded: 900, decisions: [decision({})] })).toEqual(over);
+    expect(alone({ kind: "GESTURE", lineId: null, amount: 1200, decisions: [{ ...gesture[0], lineId: null }] })).toEqual(over);
+    expect(alone({ amount: 1200, agreements: [{ id: "R1", action: "CANCEL", lineId: "L1", amount: null }] })).toEqual({ ok: true, requestId: "R1" });
+    expect(alone({ amount: 1200, role: "admin" }).ok).toBe(true);
+  });
+  it("a defect, a worn pair and an unknown price are hers too, within the limit", () => {
     const paid = { title: "Nike Dunk Low Panda", size: "42", sku: "DD1391-100-42", quantity: 1, unitPrice: 150, lineId: "111", priceFromOrder: true };
     const file = (over: Partial<SavReturnFile> = {}): Parameters<typeof authorizeReturnRefund>[0]["file"] => ({ id: "r1", localStatus: "inspected", reasonCode: "SIZE_CHANGE", reasonLabel: null, lineIds: ["111"], inspection: { condition: "ok", restocked: true, note: null }, items: [paid], requestedAt: "2026-12-08T10:00:00Z", ...over });
     const hers = (over: Partial<Parameters<typeof authorizeReturnRefund>[0]> = {}) => authorizeReturnRefund({ role: "sav", file: file(), quote: { withinWindow: true, days: 4, windowDays: 14, gross: 150 }, agreements: [], method: "CARD", ...over });
-    expect(hers({ quote: { withinWindow: true, days: 4, windowDays: 14, gross: 1200 } })).toEqual({ ok: true, requestId: null });
-    expect(hers({ totalRefunded: 900 })).toEqual({ ok: true, requestId: null });
+    const over = { ok: false, reason: expect.stringMatching(/^Au-delà de 1000 CHF/), ask: "AGREEMENT" };
+    expect(hers({ quote: { withinWindow: true, days: 4, windowDays: 14, gross: 1200 } })).toEqual(over);
+    expect(hers({ totalRefunded: 900 })).toEqual(over);
+    // The amount she types counts, not the rule's: 100 on top of 900 is within the limit.
+    expect(hers({ totalRefunded: 900, typedAmount: 100 })).toEqual({ ok: true, requestId: null });
+    expect(hers({ quote: { withinWindow: true, days: 4, windowDays: 14, gross: 0 }, typedAmount: 1100 })).toEqual(over);
+    expect(hers({ role: "admin", totalRefunded: 900 }).ok).toBe(true);
     expect(hers({ file: file({ reasonCode: "DEFECTIVE_ITEM" }) })).toEqual({ ok: true, requestId: null });
     expect(hers({ file: file({ inspection: { condition: "worn", restocked: false, note: null } }) })).toEqual({ ok: true, requestId: null });
     expect(hers({ quote: { withinWindow: true, days: 4, windowDays: 14, gross: 0 } })).toEqual({ ok: true, requestId: null });
-    expect(hers({ file: file({ undeliverable: true }), totalRefunded: 900 })).toEqual({ ok: true, requestId: null });
+    expect(hers({ file: file({ undeliverable: true }) })).toEqual({ ok: true, requestId: null });
+    expect(hers({ file: file({ undeliverable: true }), totalRefunded: 900 })).toEqual(over);
     // Still closed: a parcel not yet checked, the other role, the store credit of an undelivered parcel.
     expect(hers({ file: file({ localStatus: "pending_receipt" }) }).ok).toBe(false);
     expect(hers({ file: file({ undeliverable: true }), method: "STORE_CREDIT" }).ok).toBe(false);

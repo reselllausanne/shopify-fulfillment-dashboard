@@ -2,7 +2,8 @@ import { isGalaxusLineExpress } from "@/galaxus/orders/expressDelivery";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { computeShipmentCoverageForOrders, loadDelrShipmentIdsForOrders, loadShipmentItemsForOrders, type WarehouseLineShipmentCoverage } from "@/galaxus/warehouse/shipmentLineCoverage";
-import { listUnsettledUnits, type BookDb } from "../book";
+import { listSeenLeaving, listUnsettledUnits, type BookDb, type SeenLeaving } from "../book";
+import { leavingOrder } from "../rules";
 import { NO_SUPPLY, type Supply, type UnitObservation } from "../types";
 import { gtinOf, otherSupplier, repeat, supplyFromLink, supplyFromOutside, text, windowStart, type FeederResult } from "./common";
 
@@ -59,7 +60,7 @@ export type GalaxusOrderNode = {
     closedAt?: Date | null;
     closedReason?: string | null;
     stockxMatches: GalaxusMatch[];
-    externalBuys: Array<{ unitIndex: number; supplierOrderNumber: string; trackingNumber: string | null; etaMax: Date | null; createdAt?: Date | null }>;
+    externalBuys: Array<{ unitIndex: number; supplierKey?: string | null; supplierOrderNumber: string; trackingNumber: string | null; etaMax: Date | null; createdAt?: Date | null }>;
   }>;
 };
 
@@ -69,8 +70,8 @@ export type SparePurchase = { galaxusOrderId: string; gtin: string | null; stock
 const bare = (g: unknown) => String(g ?? "").replace(/^0+/, "");
 
 /**
- * Pure: one order → one observation per unit of each line. What left is taken to be the first units of the
- * line, then what is in a shipment being prepared, then what still waits.
+ * Pure: one order → one observation per unit of each line. What left is the units the desk sent (without that, the
+ * first units of the line), then what is in a shipment being prepared, then what still waits.
  */
 export function galaxusUnits(
   order: GalaxusOrderNode,
@@ -78,7 +79,8 @@ export function galaxusUnits(
   spare: SparePurchase[],
   outTracking: string | null,
   /** Product photo by provider key (our Galaxus master data), when known. */
-  images: Map<string, string> = new Map()
+  images: Map<string, string> = new Map(),
+  seen: SeenLeaving = new Map()
 ): UnitObservation[] {
   const direct = order.deliveryType !== "warehouse_delivery";
   const known = new Set(order.lines.flatMap((l) => l.stockxMatches.map((m) => m.stockxOrderNumber)));
@@ -91,6 +93,9 @@ export function galaxusUnits(
     const shipped = Math.min(quantity, Math.max(0, Number(c?.shipped ?? 0)));
     const reserved = Math.min(quantity - shipped, Math.max(0, Number(c?.reserved ?? 0)));
     const marked = Boolean(line.warehouseMarkedShippedAt) && reserved === 0;
+    const leaving = leavingOrder(quantity, seen.get(line.id));
+    const isShipped = new Set(leaving.slice(0, shipped));
+    const isReserved = new Set(leaving.slice(shipped, shipped + reserved));
     const matches = new Map(line.stockxMatches.map((m) => [m.unitIndex, m]));
     const outside = new Map(line.externalBuys.map((b) => [b.unitIndex, b]));
     const supplier = otherSupplier(line);
@@ -124,7 +129,7 @@ export function galaxusUnits(
         });
       }
       const b = outside.get(i);
-      if (b) return supplyFromOutside({ supplierName: supplier, supplierOrderNumber: b.supplierOrderNumber, trackingNumber: b.trackingNumber, etaMax: b.etaMax, createdAt: b.createdAt ?? null });
+      if (b) return supplyFromOutside({ supplierName: supplier ?? b.supplierKey ?? null, supplierOrderNumber: b.supplierOrderNumber, trackingNumber: b.trackingNumber, etaMax: b.etaMax, createdAt: b.createdAt ?? null });
       const at = pool.findIndex((p) => bare(p.gtin) === bare(line.gtin));
       if (at >= 0) {
         const [p] = pool.splice(at, 1);
@@ -135,12 +140,12 @@ export function galaxusUnits(
     };
     out.push(
       ...repeat(quantity, (i): UnitObservation => {
-        if (i < shipped) return { ...head, unitIndex: i, channelState: "CONFIRMED", channelNote: null, outTracking, supply: NO_SUPPLY };
+        if (isShipped.has(i)) return { ...head, unitIndex: i, channelState: "CONFIRMED", channelNote: null, outTracking, supply: NO_SUPPLY };
         if (marked) return { ...head, unitIndex: i, channelState: "CONFIRMED", channelNote: "Ligne marquée expédiée.", outTracking, supply: NO_SUPPLY };
         if (order.cancelledAt) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: "Commande annulée.", outTracking: null, supply: NO_SUPPLY };
         if (line.closedAt) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: `Position fermée côté Galaxus.${line.closedReason ? ` ${line.closedReason}` : ""}`, outTracking: null, supply: NO_SUPPLY };
         if (order.cancelConfirmedAt) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: "Annulation confirmée à Galaxus (CANR).", outTracking: null, supply: NO_SUPPLY };
-        if (i < shipped + reserved) return { ...head, unitIndex: i, channelState: "LABELLED", channelNote: null, outTracking: null, supply: supplyOf(i) };
+        if (isReserved.has(i)) return { ...head, unitIndex: i, channelState: "LABELLED", channelNote: null, outTracking: null, supply: supplyOf(i) };
         if (order.archivedAt) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: "Commande archivée sans expédition.", outTracking: null, supply: NO_SUPPLY };
         const supply = supplyOf(i);
         // A pair already bought for it is a person's decision (refuse the cancellation, or keep the pair for the stock).
@@ -184,12 +189,13 @@ const ORDER_SELECT = {
       stockxMatches: {
         select: { unitIndex: true, stockxOrderNumber: true, stockxStatus: true, matchType: true, stockxAwb: true, stockxEstimatedDelivery: true, stockxLatestEstimatedDelivery: true, stockxPurchaseDate: true, createdAt: true },
       },
-      externalBuys: { where: { cancelledAt: null }, select: { unitIndex: true, supplierOrderNumber: true, trackingNumber: true, etaMax: true, createdAt: true } },
+      externalBuys: { where: { cancelledAt: null }, select: { unitIndex: true, supplierKey: true, supplierOrderNumber: true, trackingNumber: true, etaMax: true, createdAt: true } },
     },
   },
 } as const;
 
 export async function feedGalaxus(db: BookDb, now: number = Date.now()): Promise<FeederResult> {
+  const seen = await listSeenLeaving(db, ["GALAXUS_DIRECT", "GALAXUS_WAREHOUSE"]);
   const unsettled = await Promise.all([listUnsettledUnits(db, "GALAXUS_DIRECT"), listUnsettledUnits(db, "GALAXUS_WAREHOUSE")]);
   const stillOpen = [...new Set(unsettled.flat().map((u) => u.orderKey))];
   const orders: GalaxusOrderNode[] = await prisma.galaxusOrder.findMany({
@@ -224,7 +230,7 @@ export async function feedGalaxus(db: BookDb, now: number = Date.now()): Promise
     if (p.orderId && p.shipment.delrSentAt && !outTracking.has(p.orderId)) outTracking.set(p.orderId, String(p.shipment.trackingNumber));
   }
   const images = await productImages(orders.flatMap((o) => o.lines.map((l) => String(l.supplierSku ?? ""))).filter(Boolean));
-  const observations = orders.flatMap((o) => galaxusUnits(o, coverage, purchases, outTracking.get(o.id) ?? null, images));
+  const observations = orders.flatMap((o) => galaxusUnits(o, coverage, purchases, outTracking.get(o.id) ?? null, images, seen));
   return { observations, warnings: [] };
 }
 

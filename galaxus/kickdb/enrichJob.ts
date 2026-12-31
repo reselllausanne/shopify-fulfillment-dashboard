@@ -1,3 +1,4 @@
+import { officialGtin } from "@/galaxus/gtin/officialGtins";
 import { prisma } from "@/app/lib/prisma";
 import { createGoldenSupplierClient } from "@/galaxus/supplier/client";
 import { bulkUpsertVariantMappings } from "@/galaxus/jobs/bulkSql";
@@ -819,7 +820,16 @@ export async function runKickdbEnrich(options: KickdbEnrichOptions = {}) {
     const supplierGtinValid = supplierGtin && validateGtin(supplierGtin) ? supplierGtin : null;
     const resolvedGtin = supplierGtinValid ?? gtin ?? existingGtin ?? null;
     const isAmbiguous = !supplierGtinValid && !existingGtin && gtinCandidates.length > 1;
-    const finalGtin = isAmbiguous ? null : resolvedGtin;
+    // StockX attaches some Nike codes to the wrong size or edition: the official code wins. A partner's
+    // own barcode on a partner row is the pair in hand and stays as given.
+    const partnerOwnGtin = Boolean(supplierGtinValid) && !String(variant.supplierVariantId ?? "").startsWith("stx_");
+    const finalGtin = partnerOwnGtin
+      ? resolvedGtin
+      : officialGtin({
+          urlKey: pickString(productRecord?.slug, productRecord?.url_key, productRecord?.urlKey),
+          sizeEu: pickString(variant.sizeRaw, matchedVariant?.size_eu),
+          gtin: isAmbiguous ? null : resolvedGtin,
+        });
     const providerKey = buildProviderKey(finalGtin ?? null, providerKeySourceId);
 
     const skuMatch = hasExactSkuMatch(productRecord, variantSku ?? null);

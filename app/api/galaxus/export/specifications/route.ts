@@ -16,7 +16,8 @@ import {
   trmFeedExclusionsHeaderValue,
 } from "@/galaxus/exports/trmExport";
 import { PARTNER_KEY_SELECT, partnerKeysLowerSet } from "@/galaxus/exports/partnerPricing";
-import { buildGalaxusSizeSpecRow } from "@/galaxus/exports/sizeSpecifications";
+import { buildGalaxusSizeSpecRow, GALAXUS_CLOTHING_SIZE_KEY, isOwnGarmentSizeKey } from "@/galaxus/exports/sizeSpecifications";
+import { parseSupplierKeyFromVariantId } from "@/galaxus/exports/supplierKey";
 import { extractKickdbClassificationSignals } from "@/galaxus/kickdb/classificationSignals";
 
 export const runtime = "nodejs";
@@ -197,6 +198,7 @@ export async function GET(request: Request) {
 
     let rowsAdded = 0;
     const signals = extractKickdbClassificationSignals((product as any)?.rawJson ?? null);
+    const specSupplierKey = parseSupplierKeyFromVariantId(String(variant?.supplierVariantId ?? ""));
     const sizeSpecRow = buildGalaxusSizeSpecRow({
       providerKey,
       sizeRaw: variant?.sizeRaw ?? null,
@@ -208,11 +210,17 @@ export async function GET(request: Request) {
       breadcrumbAliases: signals.breadcrumbAliases,
       productType: signals.productType,
       brand: variant?.supplierBrand ?? product?.brand ?? null,
+      supplierKey: specSupplierKey,
+      supplierProductType: variant?.supplierProductType ?? null,
     });
     if (sizeSpecRow) {
       rowsAdded += 1;
       if (!report) {
         rows.push(sizeSpecRow);
+        // Both keys, as in the daily file (masterSpecsFeed.ts).
+        if (specSupplierKey !== "ner" && isOwnGarmentSizeKey(sizeSpecRow.SpecificationKey)) {
+          rows.push({ ...sizeSpecRow, SpecificationKey: GALAXUS_CLOTHING_SIZE_KEY });
+        }
       }
     } else {
       specStats.missingTraits.size += 1;

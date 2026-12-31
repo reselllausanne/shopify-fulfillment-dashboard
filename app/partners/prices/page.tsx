@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "../_components/Button";
 import { Card, CardHeader } from "../_components/Card";
-import { DisabledSwitch } from "../_components/DisabledAction";
 import { EmptyState } from "../_components/EmptyState";
 import { SearchIcon, StoreIcon, TagIcon } from "../_components/icons";
 import { KpiTile } from "../_components/KpiTile";
@@ -348,9 +347,6 @@ function ChannelsPanel({ channels, reason }: { channels: ChannelView[] | undefin
                   {channel.note}
                 </p>
               </div>
-              <div className="shrink-0 pt-1">
-                <DisabledSwitch label={`Publication sur ${channel.name}`} reasonId={reasonId} on={channel.active} />
-              </div>
             </li>
           );
         })}
@@ -499,7 +495,7 @@ function PricesScreen() {
       <PageHeader title="Mes prix" description="Vous fixez le prix de vos paires ; ce qui vous revient est recalculé tout de suite." />
 
       <Notice tone="info" title="Comment ça marche">
-        Pour chaque modèle, choisissez : <strong className="font-semibold">Je reçois</strong> (le montant net voulu), <strong className="font-semibold">Prix de vente</strong> (votre net estimé s'affiche : prix moins la commission de Resell) ou{" "}
+        Pour chaque modèle, choisissez : <strong className="font-semibold">Je reçois</strong> (le montant net voulu) ou{" "}
         <strong className="font-semibold">Auto</strong> (sous le prix le plus bas, jamais de plus de 30 %). Cochez plusieurs modèles pour leur donner la même règle.
       </Notice>
       {flash ? (

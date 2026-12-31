@@ -1,4 +1,5 @@
 import { pickOpenOrderMatch } from "@/app/lib/pickOpenOrderMatch";
+import { fixSwappedUpsCode } from "@/app/scan/swappedKeyboard";
 import { withCatalogImages } from "@/lib/orderbook/images";
 import { equivalentGtins } from "@/lib/barcodeAlias";
 import { NextRequest, NextResponse } from "next/server";
@@ -291,7 +292,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const rawCode = body?.code;
     const scanSessionKey = String(body?.scanSessionKey ?? "").trim() || null;
     scanSessionKeyForLog = scanSessionKey;
-    const rawClean = String(rawCode ?? "").trim();
+    const rawClean = fixSwappedUpsCode(String(rawCode ?? "").trim());
     rawCleanForLog = rawClean;
     // Include DHL JJD→10-digit AWB variants; StockX stores the short AWB, scanners often send JJD…
     const awbCandidates = awbLookupCandidates(rawClean);
@@ -358,7 +359,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       galaxusMatch,
       galaxusWarehouseShipment,
       decathlonWarehouseShipment,
-      stxInboundBuyUnit,
+      stxPurchaseUnit,
+      outsideBuy,
     ] = await Promise.all([
       // One parcel may carry several pairs for several orders (shared AWB): read them all, pick the one that waits.
       prisma.orderMatch.findMany({
@@ -541,7 +543,35 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           etaMax: true,
         },
       }),
+      // A pair bought outside StockX (GOAT, another shop) for a Galaxus order: its parcel is known here only.
+      prisma.galaxusExternalBuy.findFirst({
+        where: { cancelledAt: null, trackingNumber: { in: awbCandidates } },
+        select: {
+          id: true,
+          supplierKey: true,
+          supplierOrderNumber: true,
+          trackingNumber: true,
+          etaMin: true,
+          etaMax: true,
+          order: { select: { galaxusOrderId: true } },
+          orderLine: { select: { gtin: true, supplierVariantId: true } },
+        },
+      }),
     ]);
+    const stxInboundBuyUnit =
+      stxPurchaseUnit ??
+      (outsideBuy
+        ? {
+            id: outsideBuy.id,
+            galaxusOrderId: outsideBuy.order.galaxusOrderId,
+            gtin: outsideBuy.orderLine.gtin,
+            supplierVariantId: outsideBuy.orderLine.supplierVariantId,
+            stockxOrderNumber: `${outsideBuy.supplierKey}-${outsideBuy.supplierOrderNumber}`,
+            awb: outsideBuy.trackingNumber,
+            etaMin: outsideBuy.etaMin,
+            etaMax: outsideBuy.etaMax,
+          }
+        : null);
 
     const match = await (async () => {
       if (shopifyMatchRows.length <= 1) return shopifyMatchRows[0] ?? null;

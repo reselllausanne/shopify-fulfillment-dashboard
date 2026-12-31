@@ -13,6 +13,8 @@ const DAY_MS = 86_400_000;
 export const CHECK_CAP_DAYS = 5;
 const DEADLINE_MARGIN_DAYS = 10;
 const KEEP_DAYS = 30;
+/** A person gets at least this long to answer, counted from the message, not from the order. */
+export const ANSWER_DAYS = 2;
 
 export const CHECK_FILE = path.join(BUYER_DIR, "aubonne-checks.json");
 
@@ -25,8 +27,14 @@ export type ShelfCheck = {
   priceChf: number | null;
   orderedAt: string;
   deadline: string | null;
-  /** When the record was created (the notification went out then). */
+  /** When the record was created. */
   at: string;
+  /** GALAXUS (waits for the answer) or SHOPIFY (told once a day; the buyer waits its fixed 3 days). Absent = GALAXUS. */
+  channel?: "GALAXUS" | "SHOPIFY";
+  /** The first time the phone (or the mail) really got it. Absent = nobody was told yet. */
+  notifiedAt?: string | null;
+  /** The last reminder that left. */
+  remindedAt?: string | null;
   /** Set when the person answered. */
   answeredAt: string | null;
 };
@@ -34,11 +42,13 @@ export type ShelfCheck = {
 export type ShelfChecks = Record<string, ShelfCheck>;
 
 /** Pure: until when the buyer waits on a pending check. Null = it may buy now. */
-export function pendingWaitUntil(c: Pick<ShelfCheck, "status" | "orderedAt" | "deadline">, now = Date.now()): Date | null {
+export function pendingWaitUntil(c: Pick<ShelfCheck, "status" | "orderedAt" | "deadline" | "notifiedAt">, now = Date.now()): Date | null {
   if (c.status !== "pending") return null;
-  const cap = new Date(c.orderedAt).getTime() + CHECK_CAP_DAYS * DAY_MS;
+  // Nobody told yet (phone quota used up): the pair waits two days more, so that the message can still leave.
+  const cap = new Date(c.orderedAt).getTime() + (CHECK_CAP_DAYS + (c.notifiedAt ? 0 : ANSWER_DAYS)) * DAY_MS;
+  const answerBy = c.notifiedAt ? new Date(c.notifiedAt).getTime() + ANSWER_DAYS * DAY_MS : 0;
   const deadline = c.deadline ? new Date(c.deadline).getTime() - DEADLINE_MARGIN_DAYS * DAY_MS : Number.POSITIVE_INFINITY;
-  const until = Math.min(cap, deadline);
+  const until = Math.min(Math.max(cap, answerBy), deadline);
   return until > now ? new Date(until) : null;
 }
 

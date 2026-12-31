@@ -57,11 +57,12 @@ Single entry point for StockX market data. Every `PCKT_POLL_SEC` (120 s):
    and is taken on the next ticks (before 2026-12-10 it was dropped);
 2. every hour: product changes → full refetch of known products (cap 500);
 3. continuous sweep (a new pass `PCKT_SWEEP_EVERY_HOURS`, 0.25 h, after the last one): every
-   product we sell whose last fetch is older than `PCKT_SWEEP_MAX_AGE_HOURS` (6 h), oldest
+   product we sell whose last fetch is older than `PCKT_SWEEP_MAX_AGE_HOURS` (24 h), oldest
    first, `PCKT_SWEEP_PER_TICK` (2 000) per tick. **This is also the existence check**: the
    change feed only carries NEW/UPDATE, never a delisting; absent from `/prices` → full
    fetch → 404 → `notFound`, stock 0 on Shopify and Galaxus. A full pass over ~215k
-   products costs ≈ 4 300 credits.
+   products costs ≈ 4 300 credits (it was 6 h until 2026-12-28: up to 4 passes a day, about
+   half of all credits, for 1 changed product out of 6 000 measured).
 
 A product whose asks (per size: summary ask, ask count, each lane's ask and count) did not
 move is only stamped (`lastFetchedAt`, one bulk UPDATE per 20) instead of rewritten
@@ -84,6 +85,9 @@ DB; `pckt-worker` when it is silent) or credits fall under `PCKT_CREDITS_ALERT_B
 `watchdog-<check>` problem, the others still report. Shopify follows through
 `scripts/shopify-price-publish-cron.sh`, Galaxus through the feed push scheduled by
 the ingest. When `STX_DATA_SOURCE=pckt`, `worker-shopify-stx-price-sync` idles.
+
+The worker itself pushes to the phone (ntfy, once a day at most) when the balance is under
+`PCKT_CREDITS_ALERT_BELOW` (60 000 in the worker); the watchdog cron is paused since 2026-12-07.
 
 Budget: ≈ 6 000 credits/day (feed polls ≈ 800, price batches ≈ 1 600, sweep ≈ 1 200
 to 2 800, product refetches ≈ 400) ≈ 180 000/month on the 600 000 Scale allowance.
@@ -108,6 +112,31 @@ re-fetching a product between waves returns identical data. Rules:
 - Every process logs `[pckt] metrics` (requests, credits) every 10 min of activity.
 
 Shopify and Galaxus both read the DB; neither triggers a pckt call.
+
+## GOAT next to StockX (2026-12-28)
+
+GOAT is one more `standard` offer on a StockX size: same page, same barcode, same Galaxus record. It is used when it
+costs at least 12 % less than every StockX lane, all costs in, or when StockX has nobody selling the size.
+
+- **Row** (`pckt/goatLane.ts`): in `KickDBProduct.rawJson` the size's `standard` row becomes the GOAT offer, marked
+  `source: "goat"`; its `price` is the StockX ask that would cost us the same, so Galaxus, Shopify and the page creator
+  price it with no change. The StockX row is kept inside (`stockx`) and comes back when GOAT leaves.
+  Cost: `goatAllInChf`, (ask + 50 USD) in CHF + 8.1 % + 20 CHF.
+- **Link** (`pckt/goatLink.ts`): same style id only (1,046 of 1,046 right on 2026-12-28), women's sizes only on a women's
+  GOAT product. Refused: sets, packs, special boxes, widths one name says and not the other, shoes of brands GOAT lists in
+  British or Italian sizes (Prada, Gucci, Dr. Martens…), a size listed twice, a price under 35 % or over 250 % of the model's middle price.
+- **Asks** (`pckt/goatPrices.ts`, table `GoatProductLink`): GOAT's daily Hong Kong and American lists give the Swiss price
+  (2 % too high in the middle, 1 % of sizes more than 3 % too low), GOAT itself for the models we really sell. An ask older
+  than 36 h is no offer: a stopped worker brings StockX prices back with the daily sweep. `inUse` = the sizes on sale from GOAT and what
+  StockX alone would give.
+- **Worker** `worker-goat-prices` (`scripts/workers/goatPricesWorker.ts`): links `GOAT_LINK_PER_HOUR` (10 000) products an
+  hour, reads the sizes on sale once a day after 06:00 UTC and the rest every third day, and reprices a few minutes later the
+  products whose GOAT asks moved (1 % or more). StockX moves go through `worker-pckt-changes`, which applies the GOAT offers too. Waits under `GOAT_MIN_CREDITS` (40 000). About 5 000 credits a day.
+- **A sale at a GOAT price** is bought on GOAT by a person: « À acheter » shows « À acheter sur GOAT ≈ 188 CHF · US 12 » with the page, and the phone rings once
+  per pair, 08:00–22:00 (`lib/orderbook/goatSale.ts`, `goatOrderAlert.ts`; `GOAT_ORDER_ALERT=0` stops the phone). Both work with the buyer off.
+- **StockX alone**: code that pays StockX or prices our own pairs must not see GOAT: `fetchStockxProductByIdOrSlugRaw`,
+  `stockxRowAlone`, `atStockxPrice`. Code that writes prices or stock uses `fetchListedProductRaw`.
+- `GOAT_OFFERS=0` takes GOAT out everywhere (prices go back at the next read), `GOAT_OFFER_MIN_SAVING_PCT` moves the 12 %.
 
 ## Lanes and buying
 

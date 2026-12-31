@@ -15,7 +15,6 @@ import { ensurePutawayTaskTx } from "./units";
  *   ALREADY_SHELVED  the pair is already on a level / storage zone
  *   WRONG_SITE       the task belongs to another site than the pair's
  *   TARGET_UNUSABLE  the reserved place is on a blocked / retired / non-storage position
- *   FORMAT_MISMATCH  the reserved level no longer takes the box format (level or box format changed)
  *   BAD_RESERVATION  RESERVED without a place, or PENDING still holding one
  *   EXPIRED          reservation past its time
  *   MISSING_TASK     a box waits on a cart / receiving zone with no putaway task at all (nobody would ever see it)
@@ -31,7 +30,6 @@ export type PutawayIssueType =
   | "ALREADY_SHELVED"
   | "WRONG_SITE"
   | "TARGET_UNUSABLE"
-  | "FORMAT_MISMATCH"
   | "BAD_RESERVATION"
   | "EXPIRED"
   | "MISSING_TASK";
@@ -79,7 +77,6 @@ export async function findPutawayIssues(conn: WarehouseConn, siteId: string): Pr
     else if (t.status === "RESERVED" && !t.proposedLocationId) add("BAD_RESERVATION", "place réservée sans niveau");
     else if (t.status === "PENDING" && t.proposedLocationId) add("BAD_RESERVATION", "niveau proposé alors que la tâche est en attente");
     else if (t.status === "RESERVED" && (t.targetStatus !== "ACTIVE" || (t.targetKind !== "LEVEL" && t.targetKind !== "STORAGE"))) add("TARGET_UNUSABLE", "niveau bloqué, retiré ou plus un rayon");
-    else if (t.status === "RESERVED" && t.targetKind === "LEVEL" && t.targetProfile !== "ANY" && t.targetProfile !== t.boxProfile) add("FORMAT_MISMATCH", `boîte ${t.boxProfile}, niveau ${t.targetProfile}`);
     else if (t.expired) add("EXPIRED", "réservation périmée");
   }
   const lost = await conn.$queryRaw<{ unitId: string }[]>(Prisma.sql`
@@ -87,6 +84,13 @@ export async function findPutawayIssues(conn: WarehouseConn, siteId: string): Pr
     JOIN "WarehouseLocation" l ON l."id" = u."currentLocationId"
     WHERE u."currentSiteId" = ${siteId} AND u."presence" = 'PRESENT' AND u."qcState" <> 'QUARANTINE' AND l."kind" IN ('RECEIVING', 'CART')
       AND NOT EXISTS (SELECT 1 FROM "WarehousePutawayTask" t WHERE t."unitId" = u."id" AND t."status" IN ('PENDING', 'RESERVED'))
+      -- A box waits as ONE: its task is carried by one piece. The other pieces are not lost, and a task (then a
+      -- reserved place) for each of them would fill the levels with places nothing will take.
+      AND NOT EXISTS (
+        SELECT 1 FROM "WarehouseCase" c
+        JOIN "WarehouseUnit" o ON o."caseId" = c."id" AND o."presence" = 'PRESENT' AND o."currentLocationId" = c."locationId"
+        JOIN "WarehousePutawayTask" t ON t."unitId" = o."id" AND t."status" IN ('PENDING', 'RESERVED')
+        WHERE c."id" = u."caseId" AND c."status" = 'ACTIVE' AND c."locationId" = u."currentLocationId")
     ORDER BY u."receivedAt" LIMIT 1000`);
   for (const l of lost) issues.push({ type: "MISSING_TASK", taskId: null, unitId: l.unitId, detail: "boîte en zone temporaire sans rangement" });
   return issues;
@@ -122,7 +126,7 @@ export async function healSite(db: WarehouseDb, input: { siteId: string; fix?: b
           UPDATE "WarehousePutawayTask" SET "status" = 'CANCELLED', "cancelReason" = 'HEAL', "updatedAt" = now()
           WHERE "id" IN (${Prisma.join(cancel)}) AND "status" IN ('PENDING', 'RESERVED')`);
       }
-      const back = ofType(["TARGET_UNUSABLE", "FORMAT_MISMATCH", "BAD_RESERVATION", "EXPIRED"]);
+      const back = ofType(["TARGET_UNUSABLE", "BAD_RESERVATION", "EXPIRED"]);
       if (back.length) {
         await tx.$executeRaw(Prisma.sql`
           UPDATE "WarehousePutawayTask" SET "status" = 'PENDING', "proposedLocationId" = NULL, "reservedAt" = NULL, "reservationExpiresAt" = NULL,

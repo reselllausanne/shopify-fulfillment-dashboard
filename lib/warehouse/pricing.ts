@@ -300,7 +300,7 @@ export function scopedUnits(scope: string, a = "u"): Prisma.Sql {
     : Prisma.sql`${col("ownerPartnerId")} = ${scope} AND ${col("ownerKind")} = 'PARTNER'`;
 }
 
-async function agreementTermsTx(tx: WarehouseTx, partnerId: string | null) {
+async function agreementTermsTx(tx: WarehouseConn, partnerId: string | null) {
   if (!partnerId || partnerId === OWN_PRICING_SCOPE) return null;
   const rows = await tx.$queryRaw<{ id: string; commissionRate: string | null; fixedFee: string | null; currency: string; pricingBasisIs: any; pricingFactor: string | null }[]>(
     Prisma.sql`SELECT "id", "commissionRate"::text AS "commissionRate", "fixedFee"::text AS "fixedFee", "currency", "pricingBasisIs", "pricingFactor"::text AS "pricingFactor"
@@ -316,6 +316,26 @@ async function agreementTermsTx(tx: WarehouseTx, partnerId: string | null) {
     commissionRate: a.commissionRate === null ? null : Number(a.commissionRate),
     fixedFee: a.fixedFee === null ? null : Number(a.fixedFee),
   };
+}
+
+/**
+ * Terms used when a depositor sets his own prices. He needs no signed or accepted agreement for that (Théo,
+ * 2026-12-28): without an ACTIVE one, the defaults apply (10 % commission, no fixed fee). Our own stock has no terms.
+ */
+async function depositorTermsTx(tx: WarehouseConn, partnerId: string) {
+  const terms = await agreementTermsTx(tx, partnerId);
+  if (terms || partnerId === OWN_PRICING_SCOPE) return terms;
+  return { id: null, currency: "CHF", pricingBasisIs: "PUBLIC_PRICE" as const, pricingFactor: null, commissionRate: null, fixedFee: null };
+}
+
+/** Version 1, ACTIVE, only for a depositor who never had an agreement (same terms as lib/partnerAccounts/defaultAgreement.ts). */
+async function openDefaultAgreementTx(tx: WarehouseTx, partnerId: string): Promise<void> {
+  await tx.$executeRaw(Prisma.sql`
+    INSERT INTO "WarehouseDepositAgreement" ("id", "partnerId", "version", "status", "saleAllowed", "pricingMode", "pricingBasisIs", "currency", "validFrom", "notes")
+    SELECT ${randomUUID()}, p."id", 1, 'ACTIVE', true, 'MANUAL', 'PUBLIC_PRICE', 'CHF', now(), 'Accord créé automatiquement au premier prix saisi, avec les conditions par défaut : à vérifier et ajuster.'
+    FROM "Partner" p
+    WHERE p."id" = ${partnerId} AND NOT EXISTS (SELECT 1 FROM "WarehouseDepositAgreement" a WHERE a."partnerId" = p."id")
+    ON CONFLICT ("partnerId", "version") DO NOTHING`);
 }
 
 async function insertPriceTx(
@@ -596,6 +616,7 @@ export type MarketOffer = {
   supplierSku?: string | null;
   sizeRaw?: string | null;
   sizeNormalized?: string | null;
+  supplierVariantId?: string | null;
 };
 export type MarketOffersReader = (gtins: string[], styleCodes: string[]) => Promise<MarketOffer[]>;
 let marketOffersReader: MarketOffersReader | null = null;
@@ -621,6 +642,23 @@ export function offerFeedPrefix(providerKey: string | null | undefined): string 
   return m ? m[1].toUpperCase() : "";
 }
 
+/** Who offers it: the prefix of the provider key, else of the variant id (« stx_… », « ner:… ») for a row without key. */
+export function offerSeller(offer: { providerKey: string | null; supplierVariantId?: string | null }): string {
+  return offerFeedPrefix(offer.providerKey) || (/^([a-z0-9]+)[_:]/i.exec(String(offer.supplierVariantId ?? "").trim())?.[1] ?? "").toUpperCase();
+}
+
+/**
+ * The feeds a customer can really buy from, for a depositor: StockX and the partners. Left out: the wholesalers
+ * (GLD_, WEL_… are purchase prices, frozen since 07.12: « autre vendeur 49.50 » on the ASICS White Old Rose, 28.12) and
+ * our own WHS_ rows, which carry the price of the depositor's own pair: an automatic price followed itself down.
+ */
+async function customerSellers(conn: WarehouseConn): Promise<Set<string>> {
+  const rows = await conn.$queryRaw<{ key: string | null }[]>(Prisma.sql`SELECT "key" FROM "Partner"`).catch(() => []);
+  const sellers = new Set(["STX", ...rows.map((r) => String(r.key ?? "").trim().toUpperCase()).filter(Boolean)]);
+  sellers.delete("WHS");
+  return sellers;
+}
+
 /**
  * The spellings a style code may be stored under (as typed, upper, lower): matched with = on the indexed column.
  * upper("supplierSku") = … cannot use the index and scanned the whole table (12 s per screen, 2026-12-18).
@@ -637,8 +675,23 @@ async function ownFeedPrefix(conn: WarehouseConn, partnerId: string): Promise<st
   return key || null;
 }
 
+/** The StockX offers at StockX's own price: a size priced from GOAT gets StockX's back, or leaves when nobody sells it there. */
+export async function atStockxPrice(conn: WarehouseConn, offers: MarketOffer[]): Promise<MarketOffer[]> {
+  const variants = [...new Set(offers.map((o) => String(o.supplierVariantId ?? "")).filter((id) => id.startsWith("stx_")))].map((id) => id.slice(4));
+  if (!variants.length) return offers;
+  const table = await conn.$queryRaw<{ ok: boolean }[]>(Prisma.sql`SELECT to_regclass('public."GoatProductLink"') IS NOT NULL AS ok`);
+  if (!table[0]?.ok) return offers;
+  const rows = await conn.$queryRaw<{ variantId: string; price: string | null }[]>(Prisma.sql`
+    SELECT kv."kickdbVariantId" AS "variantId", l."inUse" -> kv."kickdbVariantId" ->> 'price' AS "price"
+    FROM "KickDBVariant" kv JOIN "KickDBProduct" p ON p."id" = kv."productId" JOIN "GoatProductLink" l ON l."kickdbProductId" = p."kickdbProductId"
+    WHERE kv."kickdbVariantId" IN (${Prisma.join(variants)}) AND jsonb_exists(l."inUse", kv."kickdbVariantId")`);
+  const own = new Map(rows.map((r) => [`stx_${r.variantId}`, r.price]));
+  return offers.flatMap((o) => (o.supplierVariantId && own.has(o.supplierVariantId) ? (Number(own.get(o.supplierVariantId)) > 0 ? [{ ...o, price: own.get(o.supplierVariantId)! }] : []) : [o]));
+}
+
 /**
- * Lowest price at which the same shoe is on offer in our supplier tables (StockX and every supplier feed, in stock).
+ * Lowest price at which the same shoe is on offer in our supplier tables, in stock. For a depositor: what a customer
+ * can buy elsewhere, StockX and the other partners (customerSellers).
  * Read-only. An item is matched by any of its barcodes, by the sister code KickDB knows for the same variant (adidas
  * prints the EAN on the box while StockX lists the UPC), and failing that by style code + size.
  */
@@ -655,6 +708,7 @@ export async function marketForItems(
   // Our own stock is priced against StockX only (owner 2026-12-22, « 30 % sous StockX »): the other supplier rows are
   // purchase prices (wel_/tus_…), not a market a customer sees.
   const stockxOnly = opts.partnerId === OWN_PRICING_SCOPE;
+  const sellers = opts.partnerId && !stockxOnly ? await customerSellers(conn) : null;
   const [aliases, items] = await Promise.all([
     conn.$queryRaw<{ itemId: string; value: string }[]>(Prisma.sql`
       SELECT "itemId", "value" FROM "WarehouseItemAlias" WHERE "namespace" = 'GTIN' AND "itemId" IN (${Prisma.join(ids)})`),
@@ -693,14 +747,22 @@ export async function marketForItems(
     offers = marketOffersReader
       ? await marketOffersReader(gtins, styleCodes)
       : await conn.$queryRaw<MarketOffer[]>(Prisma.sql`
-          SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized" FROM "SupplierVariant"
+          SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized", "supplierVariantId" FROM "SupplierVariant"
           WHERE "gtin" IN (${Prisma.join(gtins.length ? gtins : ["-"])}) AND "stock" > 0 AND "price" > 0
           UNION
-          SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized" FROM "SupplierVariant"
+          SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized", "supplierVariantId" FROM "SupplierVariant"
           WHERE "supplierSku" IN (${Prisma.join(styleSpellings(styleCodes))}) AND "stock" > 0 AND "price" > 0`);
   } catch {
     // A reference, not a gesture: when the offers cannot be read, "no market price" is shown, nothing fails.
     return {};
+  }
+  // A StockX size may be on sale at a GOAT price (pckt/goatLane.ts). Our own pairs follow StockX, never GOAT.
+  if (stockxOnly) {
+    try {
+      offers = await atStockxPrice(conn, offers);
+    } catch {
+      return {};
+    }
   }
   const out: Record<string, MarketRef> = {};
   const take = (itemId: string, o: MarketOffer, matchedBy: MarketRef["matchedBy"]) => {
@@ -708,6 +770,7 @@ export async function marketForItems(
     if (!(price > 0)) return;
     if (ownFeed && offerFeedPrefix(o.providerKey) === ownFeed) return;
     if (stockxOnly && offerFeedPrefix(o.providerKey) !== "STX") return;
+    if (sellers && !sellers.has(offerSeller(o))) return;
     const cur = out[itemId];
     if (!cur) out[itemId] = { itemId, lowest: price, currency: "CHF", offers: 1, providerKey: o.providerKey, observedAt: iso(o.lastSyncAt), matchedBy };
     else {
@@ -748,7 +811,7 @@ export type PartnerPricingLine = {
   skipped: string | null;
 };
 
-type Terms = Awaited<ReturnType<typeof agreementTermsTx>>;
+type Terms = Awaited<ReturnType<typeof depositorTermsTx>>;
 
 /** Pure: the new public price for one variant, or why there is none. */
 export function priceForMode(
@@ -762,7 +825,7 @@ export function priceForMode(
   else if (mode === "NET") {
     // An agreement without a stated commission applies the 10 % default (same rule as the settlement).
     const rate = effectiveCommissionRate(ctx.terms);
-    if (!ctx.terms || rate === null) return { price: null, skipped: "pas d'accord de dépôt, donc pas de calcul du net : l'entrepôt doit le saisir, ou choisissez « Prix public affiché »" };
+    if (!ctx.terms || rate === null) return { price: null, skipped: "Pas de commission sur notre propre stock" };
     if (rate >= 1) return { price: null, skipped: "Commission de 100 % ou plus" };
     price = round2((value + (ctx.terms.fixedFee ?? 0)) / (1 - rate));
   } else if (mode === "PERCENT") {
@@ -821,12 +884,7 @@ async function planPartnerPricing(conn: WarehouseConn, input: PartnerPricingInpu
 
 /** What the new prices would be, without writing anything. */
 export async function previewPartnerPricing(conn: WarehouseConn, input: PartnerPricingInput): Promise<{ lines: PartnerPricingLine[] }> {
-  const rows = await conn.$queryRaw<any[]>(Prisma.sql`
-    SELECT "id", "commissionRate"::text AS "commissionRate", "fixedFee"::text AS "fixedFee", "currency", "pricingBasisIs", "pricingFactor"::text AS "pricingFactor"
-    FROM "WarehouseDepositAgreement" WHERE "partnerId" = ${input.partnerId} AND "status" = 'ACTIVE' LIMIT 1`);
-  const a = rows[0];
-  const terms = a ? { id: a.id, currency: a.currency, pricingBasisIs: a.pricingBasisIs, pricingFactor: a.pricingFactor === null ? null : Number(a.pricingFactor), commissionRate: a.commissionRate === null ? null : Number(a.commissionRate), fixedFee: a.fixedFee === null ? null : Number(a.fixedFee) } : null;
-  return { lines: (await planPartnerPricing(conn, input, terms)).lines };
+  return { lines: (await planPartnerPricing(conn, input, await depositorTermsTx(conn, input.partnerId))).lines };
 }
 
 const isAuto = (mode: string) => mode === "UNDERCUT_CHF" || mode === "UNDERCUT_PCT";
@@ -878,7 +936,9 @@ export async function applyPartnerPricing(
   ctx: ActorContext
 ): Promise<OperationResult<{ updated: number; units: number; lines: PartnerPricingLine[] }>> {
   return runOperation(db, { opKey: input.opKey, kind: "PRICE_PARTNER_SET", request: input, ctx }, async (tx) => {
-    const terms = await agreementTermsTx(tx, input.partnerId);
+    // A depositor left without any agreement gets the default one here: otherwise his priced pairs would never go on sale.
+    if (input.partnerId !== OWN_PRICING_SCOPE) await openDefaultAgreementTx(tx, input.partnerId);
+    const terms = await depositorTermsTx(tx, input.partnerId);
     const plan = await planPartnerPricing(tx, input, terms);
     const ownedIds = plan.lines.map((l) => l.itemId);
     if (ownedIds.length) {
@@ -915,6 +975,37 @@ export async function listPricingRules(conn: WarehouseConn, partnerId: string, i
 
 const lastRefresh = new Map<string, number>();
 
+type PricingRule = { itemId: string; mode: PartnerPricingMode; amount: string; floor: string };
+
+/** Pure. Rules with the same method and value are computed together, 300 models at most (the limit of one computation). */
+export function groupRules<T extends { mode: string; amount: string }>(rules: T[], size = 300): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const r of rules) {
+    const key = `${r.mode}|${r.amount}`;
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  return [...groups.values()].flatMap((g) => Array.from({ length: Math.ceil(g.length / size) }, (_, i) => g.slice(i * size, (i + 1) * size)));
+}
+
+/**
+ * The rules whose price really moves. Read by group: one transaction per rule took 60 s for our 112 rules (28.12), and
+ * the price page waited for it. A group that cannot be read keeps all its rules: each one is then tried alone.
+ */
+async function rulesToRewrite(db: WarehouseDb, partnerId: string, rules: PricingRule[]): Promise<PricingRule[]> {
+  if (rules.length === 0) return [];
+  const terms = await depositorTermsTx(db, partnerId);
+  const out: PricingRule[] = [];
+  for (const group of groupRules(rules)) {
+    const plan = await planPartnerPricing(db, { partnerId, itemIds: group.map((r) => r.itemId), mode: group[0]!.mode, value: group[0]!.amount }, terms).catch(() => null);
+    const moving = plan && new Set(plan.lines.filter(movesPrice).map((l) => l.itemId));
+    out.push(...group.filter((r) => !moving || moving.has(r.itemId)));
+  }
+  return out;
+}
+
+const movesPrice = (l: PartnerPricingLine) =>
+  l.newPublicPrice !== null && (l.currentPublicPrice === null || Number(l.currentPublicPrice) !== Number(l.newPublicPrice));
+
 /**
  * Keeps the automatic prices of a depositor in line with the market: each rule is recomputed from the current
  * lowest price, and a price is only rewritten when it actually changes (no history noise). Called when the
@@ -924,16 +1015,16 @@ export async function refreshAutoPrices(db: WarehouseDb, partnerId: string, opts
   const now = Date.now();
   if (!opts.force && now - (lastRefresh.get(partnerId) ?? 0) < 120_000) return { changed: 0 };
   lastRefresh.set(partnerId, now);
-  const rules = await db.$queryRaw<{ itemId: string; mode: PartnerPricingMode; amount: string; floor: string }[]>(Prisma.sql`
+  const rules = await db.$queryRaw<PricingRule[]>(Prisma.sql`
     SELECT "itemId", "mode", "amount"::text AS "amount", "floor"::text AS "floor" FROM "WarehousePricingRule" WHERE "partnerId" = ${partnerId}`);
   let changed = 0;
-  for (const rule of rules) {
+  for (const rule of await rulesToRewrite(db, partnerId, rules)) {
     const input: PartnerPricingInput = { partnerId, itemIds: [rule.itemId], mode: rule.mode, value: rule.amount, floor: rule.floor };
     await withTx(db, async (tx) => {
-      const terms = await agreementTermsTx(tx, partnerId);
+      const terms = await depositorTermsTx(tx, partnerId);
       const plan = await planPartnerPricing(tx, input, terms);
       const line = plan.lines[0];
-      if (!line || line.newPublicPrice === null || (line.currentPublicPrice !== null && Number(line.currentPublicPrice) === Number(line.newPublicPrice))) return;
+      if (!line || !movesPrice(line)) return;
       await writePricesTx(tx, input, terms, plan, { role: "system", operatorId: null, stationId: null });
       await tx.$executeRaw(Prisma.sql`UPDATE "WarehousePricingRule" SET "lastAppliedAt" = now() WHERE "partnerId" = ${partnerId} AND "itemId" = ${rule.itemId}`);
       changed += 1;

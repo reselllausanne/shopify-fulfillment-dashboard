@@ -29,6 +29,8 @@ export type NormalizedGoatOrder = {
   productVariantId: string | null;
   thumbUrl: string | null;
   supplierCost: number | null;
+  /** What the card paid, shipping included, in the account's dollars. */
+  finalPriceCents: number | null;
   trackingUrl: string | null;
   awb: string | null;
 };
@@ -291,6 +293,7 @@ export const normalizeGoatOrder = (raw: GoatRawOrder): NormalizedGoatOrder | nul
     productVariantId: null,
     thumbUrl,
     supplierCost: amount,
+    finalPriceCents: toNumberOrNull(raw.finalPriceCents),
     trackingUrl,
     awb,
   };

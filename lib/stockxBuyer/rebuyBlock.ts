@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { galaxusUnitNetRevenueChf } from "@/galaxus/orders/margin";
 import { isNeverBuyStockx } from "@/lib/stockxAutoCheckout/neverBuyStockx";
 import { isStockxAutoBuyExcluded } from "@/lib/stockxAutoCheckout/precheckAvailability";
 import type { RefundLink } from "@/lib/stockxBuyer/refundMail";
@@ -31,7 +32,7 @@ export async function rebuyBlockReason(link: RefundLink): Promise<string | null>
     if (isNeverBuyStockx({ title, gtin: row.orderLine.gtin, sku: row.orderLine.supplierSku }).blocked) return "exclu";
     if (isStockxAutoBuyExcluded({ title, sku: row.orderLine.supplierSku }).excluded) return "exclu";
     if (owned && ownedStockBlocks(owned, { gtin: row.galaxusGtin })) return "stock_local";
-    const sale = Number(row.orderLine.lineNetAmount ?? row.orderLine.unitNetPrice);
+    const sale = galaxusUnitNetRevenueChf(row.orderLine) ?? 0;
     const gtin = normStockGtin(row.orderLine.gtin);
     if (gtin && sale > 0) {
       const variant = await prisma.supplierVariant.findFirst({

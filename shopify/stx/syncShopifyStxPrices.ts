@@ -280,41 +280,62 @@ export function isPlaceholderKickdbOneSize(
   return !us || us === "US" || isOneSizeLabel(us);
 }
 
-function sizeTokens(raw: string | null | undefined): string[] {
-  const value = String(raw ?? "").trim();
-  if (!value) return [];
-  const cleaned = value.toUpperCase().replace(/^EU\s*/, "").replace(/^US\s*/, "").replace(",", ".");
-  const tokens = new Set<string>();
-  tokens.add(cleaned);
-  const numeric = cleaned.match(/(\d+(\.\d+)?)/)?.[1];
-  if (numeric) tokens.add(numeric);
-  const frac = cleaned.match(/(\d+)\s*(1\/3|2\/3)/);
-  if (frac) {
-    const base = Number(frac[1]);
-    const decimal = frac[2] === "1/3" ? base + 1 / 3 : base + 2 / 3;
-    tokens.add(decimal.toFixed(1));
-    tokens.add(decimal.toFixed(2));
-  }
-  return Array.from(tokens);
-}
-
-/** Exported for fast reprice: barcodes are optional on Shopify, size EU is the fallback. */
-export function sharesSizeToken(a: string | null | undefined, b: string | null | undefined): boolean {
-  const aSet = new Set(sizeTokens(a));
-  if (aSet.size === 0) return false;
-  return sizeTokens(b).some((t) => aSet.has(t));
-}
-
-function exactSizeLabel(value: string | null | undefined): string {
-  return String(value ?? "")
-    .toLowerCase()
-    .replace(/^(eu|size)\s*/, "")
-    .replace(/\s+/g, " ")
-    .trim();
+/** Thirds are written .3, .33, .6, .66, .67 or .7; "42.0" is 42. */
+function decimals(d: string): string {
+  if (/^0+$/.test(d)) return "";
+  if (/^3[34]?3*$/.test(d)) return ".33";
+  if (/^(?:7|6+7?)$/.test(d)) return ".67";
+  return `.${d.replace(/0+$/, "")}`;
 }
 
 /**
- * Pick the single Shopify variant that matches size EU (title) or US (metafield).
+ * A size name without its writing: two names are the same size when their keys are equal, and only then.
+ *
+ *   "EU 42 2/3", "42,67", "42.7" → "42.67"     "US M 9.0" → "9"     "US 2XLT" → "XXLT", "3XT2" → "XXXLT2", "ASIA S" → "S"
+ *
+ * Until 2026-12-30 one shared number was enough: on a page without the 42 2/3, its price went to the 42 (18 of 1,000
+ * sizes carried two StockX sizes), and a PSA 9 could take the price of a BGS 9.
+ * Our own page title "/L" is "M/L": the maker of the pages took the M for « men's ».
+ */
+export function sizeLabelKey(value: string | null | undefined): string {
+  return String(value ?? "")
+    .toUpperCase()
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^(?:US|EU|UK|ASIA|JP|KR|CN|SIZE)\b ?/, "")
+    .replace(/^[MW] (?=\d)/, "")
+    .replace(/(\d),(\d)/g, "$1.$2")
+    .replace(/(\d) ?(?:1\/3|⅓)/g, "$1.33")
+    .replace(/(\d) ?(?:2\/3|⅔)/g, "$1.67")
+    .replace(/(\d) ?(?:1\/2|½)/g, "$1.5")
+    .replace(/(\d)\.(\d+)/g, (_, n, d) => `${n}${decimals(d)}`)
+    .replace(/^\/(?=[SLX])/, "M/")
+    .replace(/(^|\/)([2-6])X(?:L|(?=T))/g, (_, lead, n) => `${lead}${"X".repeat(Number(n))}L`);
+}
+
+/** The name StockX gives a size: its EU size where it has one, else its own. */
+export function stockxSizeName(s: { sizeEu?: string | null; sizeUs?: string | null; sizeRaw?: string | null }): string | null {
+  const eu = sizeLabelKey(s.sizeEu);
+  return eu && eu !== sizeLabelKey(s.sizeUs) ? `EU ${eu}` : (s.sizeUs ?? s.sizeRaw ?? null);
+}
+
+const LETTER_SIZE = /^(?:X*S|M|X*L)$/;
+const NUMBER_SIZE = /^\d+(?:\.\d+)?$/;
+
+/**
+ * Do the two names say two different sizes? Then a shared barcode proves nothing: StockX moves barcodes to the next size
+ * (47 1/3 and 48 on 2026-12-30), and the customer who orders a 38 must not receive the 38.5.
+ */
+export function sizesContradict(stockxName: string | null | undefined, title: string | null | undefined): boolean {
+  const a = sizeLabelKey(stockxName);
+  const b = sizeLabelKey(title);
+  if (!a || !b || a === b) return false;
+  if (LETTER_SIZE.test(a) && LETTER_SIZE.test(b)) return true;
+  return /^\s*EU\b/i.test(String(stockxName)) && NUMBER_SIZE.test(a) && NUMBER_SIZE.test(b);
+}
+
+/**
+ * Pick the single Shopify variant that is this StockX size: its EU size is the title, else its own name is.
  * Returns null when 0 or >1 candidates — never guess under ambiguity.
  */
 export function pickShopifyVariantBySize<
@@ -324,20 +345,23 @@ export function pickShopifyVariantBySize<
     usSize?: { value: string | null } | null;
   },
 >(variants: T[], sizeEu?: string | null, sizeUs?: string | null): T | null {
-  // The size label itself first: "38" and "38 2/3" share the token 38, which made every whole size of a
-  // product that also has its two-thirds size impossible to pair (2026-12-18: 6 of 14 sizes unmatched).
-  const wanted = exactSizeLabel(sizeEu);
-  if (wanted) {
-    const exact = variants.filter((v) => exactSizeLabel(v.title) === wanted);
-    if (exact.length === 1) return exact[0]!;
+  const only = (list: T[]): T | null => (list.length === 1 ? list[0]! : null);
+  const placeholder = isPlaceholderKickdbOneSize(sizeEu, sizeUs);
+  const eu = sizeLabelKey(sizeEu);
+  // The EU size is the title of the page: found there, or not on the page. Its US number says nothing more: our women's
+  // pages carry the men's number, so an EU 40 (US W 8) missing from the page gave its price to the 41 1/3.
+  // (A few brands have no EU size at StockX and repeat the US one there: read as a US name.)
+  const us = sizeLabelKey(sizeUs);
+  if (eu && eu !== us && !placeholder) return only(variants.filter((v) => sizeLabelKey(v.title) === eu));
+  if (us && !placeholder) {
+    // No EU size at StockX (clothing, cards, wide fits): the page carries StockX's own name. Its US size is empty for
+    // every M (read as « men's »), so the price and stock of an M were never followed without a barcode (2026-12-30).
+    const byName = variants.filter((v) => sizeLabelKey(v.title) === us);
+    if (byName.length > 0) return only(byName);
+    return /^US W \d/i.test(String(sizeUs).trim()) ? null : only(variants.filter((v) => sizeLabelKey(v.usSize?.value) === us));
   }
-  const byEu = variants.filter((v) => sharesSizeToken(v.title, sizeEu));
-  if (byEu.length === 1) return byEu[0]!;
-  if (byEu.length > 1) return null;
-  const byUs = variants.filter((v) => sharesSizeToken(v.usSize?.value, sizeUs));
-  if (byUs.length === 1) return byUs[0]!;
 
-  if (isPlaceholderKickdbOneSize(sizeEu, sizeUs)) {
+  if (placeholder) {
     const oneSize = variants.filter(
       (v) => isOneSizeLabel(v.title) || isOneSizeShopifySku(v.sku)
     );

@@ -82,6 +82,11 @@ type AccumulateOptions = {
    * price line for a product it does not know yet. Absent (product and specs files): every WHS_ row competes.
    */
   publishableWarehouseKeys?: ReadonlySet<string>;
+  /**
+   * StockX keys carrying our warehouse pairs (galaxus/exports/stxFeedGate `loadWarehouseCarriedStxKeys`): Galaxus gets
+   * our price on them, so the StockX "mainstream brand over 500 CHF" rule does not drop them. Absent: the rule applies.
+   */
+  warehouseCarriedStxKeys?: ReadonlySet<string>;
 };
 
 function extractSupplierKey(supplierVariantId?: string | null): string | null {
@@ -104,6 +109,11 @@ export type SlimGtinWinner = {
   stock: number;
   updatedAtMs: number;
   warehouse?: boolean;
+  /** Set by the heap-order scan: what the second reading of SupplierVariant needs to rebuild the mapping. */
+  supplierVariantId?: string;
+  productId?: string | null;
+  mappingSupplierKey?: string | null;
+  mappingProviderKey?: string | null;
 };
 
 type RankableCandidate = {
@@ -208,6 +218,7 @@ function tryBuildVariantCandidate(
       supplierVariantId: variant?.supplierVariantId ?? mapping?.supplierVariantId,
       supplierBrand: variant?.supplierBrand,
       price: variant?.price ?? null,
+      warehouseCarriedKeys: options?.warehouseCarriedStxKeys,
     });
     if (stxGate.omit) {
       options?.onExclude?.({
@@ -422,6 +433,59 @@ export function accumulateSlimGtinWinners(
   }
 
   return bestByGtin;
+}
+
+/**
+ * accumulateSlimGtinWinners for pages that come in any order (heap scan). Ties keep the first candidate of an
+ * `id DESC` scan there, so a contested barcode keeps all its candidates and is decided in that order at the end.
+ */
+export function createSlimGtinElection(options?: AccumulateOptions) {
+  const isMerchant = GALAXUS_PRICE_MODEL === "merchant";
+  const requireProductName = options?.requireProductName !== false;
+  const requireImage = options?.requireImage !== false;
+  const preferInStock = options?.preferInStock === true;
+  const partnerKeysLower = options?.galaxusPartnerKeysLower ?? new Set<string>();
+  const byGtin = new Map<string, SlimGtinWinner | SlimGtinWinner[]>();
+  return {
+    get size() {
+      return byGtin.size;
+    },
+    add(mappings: any[]) {
+      for (const mapping of mappings) {
+        const mappingId = String(mapping?.id ?? "").trim();
+        if (!mappingId) continue;
+        const candidate = tryBuildVariantCandidate(mapping, options, isMerchant, partnerKeysLower, requireProductName, requireImage);
+        if (!candidate) continue;
+        const slim: SlimGtinWinner = {
+          mappingId,
+          providerKey: candidate.providerKey,
+          gtin: candidate.gtin,
+          sellPriceExVat: candidate.sellPriceExVat,
+          stock: candidate.stock,
+          updatedAtMs: candidate.updatedAt.getTime(),
+          ...(candidate.warehouse ? { warehouse: true } : {}),
+          supplierVariantId: mapping.supplierVariantId,
+          productId: mapping.kickdbVariant?.product?.id ?? null,
+          mappingSupplierKey: mapping.supplierKey ?? null,
+          mappingProviderKey: mapping.providerKey ?? null,
+        };
+        const existing = byGtin.get(slim.gtin);
+        if (!existing) byGtin.set(slim.gtin, slim);
+        else if (Array.isArray(existing)) existing.push(slim);
+        else byGtin.set(slim.gtin, [existing, slim]);
+      }
+    },
+    finish(): Map<string, SlimGtinWinner> {
+      for (const [gtin, group] of byGtin) {
+        if (!Array.isArray(group)) continue;
+        group.sort((a, b) => compareMappingIdDesc(a.mappingId, b.mappingId));
+        let winner = group[0]!;
+        for (const candidate of group) if (isBetterRankable(candidate, winner, preferInStock)) winner = candidate;
+        byGtin.set(gtin, winner);
+      }
+      return byGtin as Map<string, SlimGtinWinner>;
+    },
+  };
 }
 
 export type GtinElection = {

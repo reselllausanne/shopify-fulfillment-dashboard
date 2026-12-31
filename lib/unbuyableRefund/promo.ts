@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { NOT_LUXE_COLLECTION } from "@/luxe/promos";
 
 /**
  * The 10 % apology code of an automatic refund: one per pair, the same code whatever the number of tries (made
- * from the pair's id), single use, valid 6 months, on the whole shop.
+ * from the pair's id), single use, valid 6 months, on the whole shop but the Luxe pieces (luxe/promos.ts).
  */
 
 export const APOLOGY_PERCENT = 10;
@@ -40,7 +41,7 @@ export function apologyDiscountInput(code: string, orderName: string, now: Date)
     usageLimit: 1,
     appliesOncePerCustomer: true,
     context: { all: "ALL" },
-    customerGets: { value: { percentage: APOLOGY_PERCENT / 100 }, items: { all: true } },
+    customerGets: { value: { percentage: APOLOGY_PERCENT / 100 }, items: { collections: { add: [NOT_LUXE_COLLECTION] } } },
     combinesWith: { orderDiscounts: false, productDiscounts: false, shippingDiscounts: true },
   };
 }

@@ -1,5 +1,6 @@
 import { prisma } from "@/app/lib/prisma";
 import { validateGtin } from "@/app/lib/normalize";
+import { PROVEN_GTIN_BY_SIZE, PROVEN_SIZE_BY_GTIN } from "@/galaxus/gtin/officialGtins";
 import { buildProviderKey } from "@/galaxus/supplier/providerKey";
 import { lookupBarcodesByStyle, normalizeEuSize, type BarcodesGgStyleAnswer } from "@/lib/barcodesGg";
 
@@ -205,6 +206,8 @@ export async function fillMissingGtinsForProduct(
   const out: GtinFillResult = { kvFilled: 0, svFilled: 0, fromBarcodesGg: 0, lookedUp: false, notFound: 0 };
   const rows = await io.loadRows(productRowId);
   if (rows.length === 0) return out;
+  // Models whose StockX codes sit on the wrong sizes: Barcodes.gg copies StockX, it would bring the error back.
+  if (rows.some((r) => r.svId && PROVEN_GTIN_BY_SIZE.has(r.svId.replace(/^stx_/, "")))) return out;
 
   let styleSizes: Array<{ eu: string; gtin: string; verified: boolean }> | null = null;
   const needing = rowsNeedingLookup(rows);
@@ -215,7 +218,7 @@ export async function fillMissingGtinsForProduct(
     const answer = await (options.lookup ?? lookupBarcodesByStyle)(style);
     out.lookedUp = true;
     if (answer.ok) {
-      styleSizes = answer.sizes;
+      styleSizes = answer.sizes.filter((x) => !PROVEN_SIZE_BY_GTIN.has(x.gtin.replace(/\D/g, "").replace(/^0+/, "")));
     } else if (answer.reason === "quota") {
       budget.pausedUntil = Date.now() + 30 * 60_000;
     } else if (answer.reason === "not_found") {

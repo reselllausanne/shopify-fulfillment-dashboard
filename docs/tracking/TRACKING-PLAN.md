@@ -190,6 +190,7 @@ Réconciliation 100 % hors ligne, lecture seule :
 | **G2** | sGTM up sur VPS (#117), conteneur serveur vide (aucun tag) | Non (aucune destination) | DNS + config string fournis | user |
 | **G3** | GA4 **propriété TEST** via web GTM → sGTM | Oui, TEST uniquement | IDs TEST fournis, garde-fous verts, PR qui lève `ga4_test` | user |
 | **G4** | Google Ads actions **Secondary** test (revenu) via upload | Oui, Secondary | `validateSecondaryAction` vert, `TRACKING_GOOGLE_ADS_SECONDARY_APPROVED_AT` | user |
+| **G4b** | Remboursements et annulations → action d'achat de **production** (retrait ou baisse de valeur uniquement, `tracking/adapters/googleAdsRefundAdjustments.ts`) | Oui, prod | id de commande vérifié, répétition `--validate-only` | user, 2026-12-26 |
 | **G5** | `TEST purchase_profit` Secondary, observation 4–8 sem. | Oui, Secondary | coûts complets ≥ 90 % | user |
 | **G6** | Meta pixel + CAPI, TikTok pixel + Events API | Oui | IDs + tokens fournis, bannière/politique à jour | user |
 | **G7** | Klaviyo onsite + événements taille/prix, Customer Match | Oui | décision §12, consentement email | user |

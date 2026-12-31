@@ -2,7 +2,32 @@ import { describe, expect, it } from "vitest";
 import {
   awbAlreadyInPackingSession,
   filterGalaxusLinesForAwbPin,
+  unitForScan,
 } from "@/app/api/scan-awb/packing-session/awbGalaxusPin";
+
+describe("unitForScan", () => {
+  const none = new Set<number>();
+  const line = { ordered: 3, shipped: 1, reserved: 0, inSession: none };
+  it("the first units left unless the desk saw others leaving", () => {
+    expect(unitForScan(line)).toBe(1);
+    expect(unitForScan({ ...line, seen: [1] })).toBe(0);
+    expect(unitForScan({ ...line, seen: [1], inSession: new Set([0]) })).toBe(2);
+    expect(unitForScan({ ...line, seen: [1], inSession: new Set([0, 2]) })).toBeNull();
+  });
+  it("a pair reserved for the first unit is accepted when the second one left (219344654)", () => {
+    expect(unitForScan({ ...line, seen: [1], unitPin: 0 })).toBe(0);
+    expect(unitForScan({ ...line, seen: [1], unitPin: 1 })).toBeNull();
+    expect(unitForScan({ ...line, unitPin: 0 })).toBeNull();
+    expect(unitForScan({ ...line, seen: [1], unitPin: 2, awbUnit: 0 })).toBeNull();
+  });
+  it("a parcel goes to the unit it was bought for, one still in a shipment being prepared included", () => {
+    expect(unitForScan({ ...line, seen: [1], awbUnit: 0 })).toBe(0);
+    expect(unitForScan({ ...line, seen: [1], awbUnit: 1 })).toBeNull();
+    expect(unitForScan({ ...line, shipped: 0, reserved: 1, awbUnit: 0 })).toBe(0);
+    expect(unitForScan({ ...line, awbUnit: 2, inSession: new Set([2]) })).toBeNull();
+    expect(unitForScan({ ...line, awbUnit: 7 })).toBeNull();
+  });
+});
 
 describe("filterGalaxusLinesForAwbPin", () => {
   const lines = [

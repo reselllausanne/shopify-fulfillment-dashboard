@@ -351,6 +351,50 @@ export async function upsertLocalStockMatchAfterMarketplaceSale(params: {
   return { ok: true };
 }
 
+/** Our own shelf offers: a WHS_ key is only ever published for a pair in the warehouse. */
+const WAREHOUSE_ONLY_PREFIX = "WHS_";
+/** Old Galaxus records that carry warehouse pairs since their supplier was stopped: ours when the shelf has the article. */
+const WAREHOUSE_CARRIER_PREFIXES = ["WEL_", "REI_"];
+
+const lineKey = (line: { providerKey?: string | null; supplierPid?: string | null }) =>
+  String(line?.supplierPid ?? line?.providerKey ?? "").trim().toUpperCase();
+
+/**
+ * Lines served from the warehouse whatever Shopify knows. Goods with no shop page (games, electronics) have no
+ * Shopify stock row, so the sale was never tied to the shelf and never reached the packing board (order 218976533).
+ */
+export function warehouseServedLineIds(
+  lines: Array<{ id?: string | null; gtin?: string | null; providerKey?: string | null; supplierPid?: string | null }>,
+  shelfGtinKeys: Set<string>
+): Set<string> {
+  const out = new Set<string>();
+  for (const line of lines) {
+    const id = String(line?.id ?? "").trim();
+    const key = lineKey(line);
+    if (!id) continue;
+    if (key.startsWith(WAREHOUSE_ONLY_PREFIX)) out.add(id);
+    else if (
+      WAREHOUSE_CARRIER_PREFIXES.some((p) => key.startsWith(p)) &&
+      shelfGtinKeys.has(String(line?.gtin ?? "").trim().replace(/^0+/, ""))
+    )
+      out.add(id);
+  }
+  return out;
+}
+
+async function loadShelfGtinKeys(lines: Array<{ gtin?: string | null; providerKey?: string | null; supplierPid?: string | null }>): Promise<Set<string>> {
+  const keys = lines
+    .filter((l) => WAREHOUSE_CARRIER_PREFIXES.some((p) => lineKey(l).startsWith(p)))
+    .map((l) => String(l?.gtin ?? "").trim().replace(/^0+/, ""))
+    .filter(Boolean);
+  if (keys.length === 0) return new Set();
+  const rows = await prisma.warehouseChannelStock.findMany({
+    where: { gtinKey: { in: keys }, onHand: { gt: 0 } },
+    select: { gtinKey: true },
+  });
+  return new Set(rows.map((r) => r.gtinKey));
+}
+
 async function loadShopifySkuByGtin(gtins: string[]): Promise<Map<string, string>> {
   const cleaned = Array.from(
     new Set(gtins.map((g) => String(g ?? "").trim()).filter((g) => g.length > 0))
@@ -425,12 +469,15 @@ export async function ensureLocalStockMatchesForOrder(params: {
     withPhysical.map((l: any) => String(l?.gtin ?? "").trim()).filter(Boolean)
   );
 
+  const fromShelf = warehouseServedLineIds(lines, await loadShelfGtinKeys(lines));
+
   let created = 0;
   let updated = 0;
   for (const line of withPhysical) {
-    if (!isGalaxusStxSupplierLine(line)) continue;
     const lineId = String(line?.id ?? "").trim();
     if (!lineId) continue;
+    const shelfLine = fromShelf.has(lineId);
+    if (!shelfLine && !isGalaxusStxSupplierLine(line)) continue;
 
     const gtin = String(line?.gtin ?? "").trim();
     const shopifySku = (gtin && skuByGtin.get(gtin)) || null;
@@ -439,7 +486,7 @@ export async function ensureLocalStockMatchesForOrder(params: {
       shopifySku,
       orderDate: params.order.orderDate ?? null,
     });
-    if (!decision.ok) continue;
+    if (!decision.ok && !shelfLine) continue;
 
     // Shipped + no live stock + not fixed-price lane: skip if a real STX unit already linked.
     if (decision.reason === "LOCAL_PHYSICAL_STOCK_AFTER_SHIP") {
@@ -479,7 +526,7 @@ export async function ensureLocalStockMatchesForOrder(params: {
           order: params.order,
           line: { ...line, shopifySku },
           stockxAmount: decision.costChf,
-          reason: params.reason ?? decision.reason,
+          reason: params.reason ?? (decision.ok ? decision.reason : "WAREHOUSE_SHELF_OFFER"),
           locationName: line?.physicalStock?.locationName ?? null,
           locationId: line?.physicalStock?.locationId ?? null,
         });
@@ -492,7 +539,7 @@ export async function ensureLocalStockMatchesForOrder(params: {
       order: params.order,
       line: { ...line, shopifySku },
       stockxAmount: decision.costChf,
-      reason: params.reason ?? decision.reason,
+      reason: params.reason ?? (decision.ok ? decision.reason : "WAREHOUSE_SHELF_OFFER"),
       locationName: line?.physicalStock?.locationName ?? null,
       locationId: line?.physicalStock?.locationId ?? null,
     });

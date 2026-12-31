@@ -1,0 +1,10 @@
+[Unit]
+Description=French Google prices, whole shop, once a night
+
+[Timer]
+OnCalendar=*-*-* 03:10:00
+Persistent=true
+Unit=resell-google-feed-prices-full.service
+
+[Install]
+WantedBy=timers.target

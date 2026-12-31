@@ -3,8 +3,10 @@
  * Autos (fulfill / Swiss Post / packing) must only run for scanner-like input.
  */
 
+import { fixSwappedUpsCode } from "./swappedKeyboard";
+
 export function looksLikeManualQuery(value: string): boolean {
-  const v = String(value ?? "").trim();
+  const v = fixSwappedUpsCode(value).trim();
   if (v.length < 2) return false;
   const upper = v.toUpperCase();
   if (upper.startsWith("1Z") && upper.length >= 10) return false;
@@ -19,7 +21,7 @@ export function looksLikeManualQuery(value: string): boolean {
 
 /** GTIN / AWB / tracking-like — safe to auto-act after a real scan. */
 export function isBarcodeOrAwbLike(value: string): boolean {
-  const v = String(value ?? "").trim();
+  const v = fixSwappedUpsCode(value).trim();
   if (!v) return false;
   if (/^\d{8,14}$/.test(v)) return true;
   const upper = v.toUpperCase();

@@ -6,6 +6,7 @@ const { prismaMock, cacheFile, orderByName, verdicts, ntfy, graphql } = vi.hoist
     orderMatch: { findMany: vi.fn(), findFirst: vi.fn() },
     marketplaceReturn: { findMany: vi.fn() },
     shopifySyncState: { findMany: vi.fn() },
+    savAction: { findMany: vi.fn() },
   },
   cacheFile: { value: {} as Record<string, any> },
   orderByName: vi.fn(),
@@ -34,6 +35,7 @@ beforeEach(() => {
   prismaMock.orderMatch.findMany.mockResolvedValue([]);
   prismaMock.orderMatch.findFirst.mockResolvedValue(null);
   prismaMock.marketplaceReturn.findMany.mockResolvedValue([]);
+  prismaMock.savAction.findMany.mockResolvedValue([]);
   prismaMock.shopifySyncState.findMany.mockResolvedValue([{ product: { urlKey: "nike-zoom-vomero-roam" } }]);
   prismaMock.shopifyOrder.findMany.mockResolvedValue([
     { shopifyOrderId: "gid://shopify/Order/9", orderName: "#9001", createdAt: new Date("2026-12-20T10:00:00Z"), netSalesChf: 150, financialStatus: "PAID", refundedAmountChf: 0, totalSalesChf: 150 },
@@ -88,5 +90,50 @@ describe("buildShopifyJobs and orders delivered abroad", () => {
   it("a run started on that order by hand buys it", async () => {
     expect(await build(new Set(["#9001"]))).toHaveLength(1);
     expect(graphql).not.toHaveBeenCalled();
+  });
+});
+
+describe("a line the SAV cancelled and refunded", () => {
+  it("is never bought, even while the cached order still lists it", async () => {
+    graphql.mockResolvedValue(address("CH"));
+    expect(await build()).toHaveLength(1);
+    prismaMock.savAction.findMany.mockResolvedValue([{ lineId: "1" }]);
+    expect(await build()).toEqual([]);
+    expect(prismaMock.savAction.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { action: "CANCEL", status: "DONE", orderName: { in: ["#9001"] } } }));
+  });
+  it("leaves the other lines of the order to be bought", async () => {
+    graphql.mockResolvedValue(address("CH"));
+    prismaMock.savAction.findMany.mockResolvedValue([{ lineId: "2" }]);
+    expect(await build()).toHaveLength(1);
+  });
+});
+
+describe("buildShopifyJobs and an exchange bought by hand", () => {
+  const file = (customerExchange: Record<string, unknown>) => ({ externalOrderId: "#9001", rawJson: { customerExchange: { intent: "exchange", state: "released", releasedAt: "2026-12-26T09:00:00Z", lines: [{ replacementVariantId: "v39", replacementSku: "FV2295-002-39" }], ...customerExchange } } });
+
+  it("never bought at the StockX price: problem list and one alert; a plain exchange is bought", async () => {
+    graphql.mockResolvedValue(address("CH"));
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([file({ buyByHand: true, lines: [{ replacementVariantId: "v39", replacementSku: "FV2295-002-39", purchase: { source: "GOAT", chf: 205.93, url: "https://goat.com/x" } }] })]);
+    expect(await build()).toEqual([]);
+    expect(ntfy.mock.calls[0][0]).toMatchObject({ click: "https://goat.com/x", message: expect.stringContaining("≈ 206 CHF sur GOAT") });
+    expect(verdicts).toHaveBeenCalledWith(expect.objectContaining({ orderRef: "#9001", status: "needs_review", reason: "exchange_by_hand" }));
+    expect(ntfy).toHaveBeenCalledTimes(1);
+    expect(ntfy.mock.calls[0][0].title).toBe("Échange #9001 : à acheter à la main");
+
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([file({})]);
+    expect((await build()).map((j) => j.orderName)).toEqual(["#9001"]);
+  });
+
+  it("once the purchase is linked, nothing is said any more", async () => {
+    graphql.mockResolvedValue(address("CH"));
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([file({ buyByHand: true })]);
+    prismaMock.orderMatch.findFirst.mockResolvedValue({ stockxOrderNumber: "GOAT-1", stockxStatus: "PENDING" });
+    expect(await build()).toEqual([]);
+    expect(ntfy).not.toHaveBeenCalled();
+  });
+
+  it("exchanges unreadable: the pass stops, nothing is bought by mistake", async () => {
+    prismaMock.marketplaceReturn.findMany.mockRejectedValue(new Error("db"));
+    await expect(build()).rejects.toThrow("db");
   });
 });

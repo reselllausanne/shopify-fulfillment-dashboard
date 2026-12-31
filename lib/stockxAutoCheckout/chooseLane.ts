@@ -302,9 +302,22 @@ export function isCheckoutShellWithoutLanes(body: string | null | undefined): bo
 export function isNoSellersPage(body: string | null | undefined): boolean {
   const t = String(body || "");
   if (/Review Order|Place Order|Vérifier la commande|Passer la commande/i.test(t)) return false;
-  return /no sellers to buy from|there are no sellers|aucun vendeur|pas de vendeur|review offer|good offer|better offer|not available to be bought in your region|pas disponible [^.\n]{0,30}dans votre r[ée]gion/i.test(
-    t
-  );
+  return isRegionRefusedPage(t) || /no sellers to buy from|there are no sellers|aucun vendeur|pas de vendeur|review offer|good offer|better offer/i.test(t);
+}
+
+/**
+ * StockX has sellers but does not sell this item in our country (LEGO 43222, 2026-12-30: 6 sellers in the price
+ * feed, refused at every try). The feed gives no sign of it: only this page does. Same verdict as "no sellers",
+ * its own words, because waiting for a seller changes nothing.
+ */
+export function isRegionRefusedPage(body: string | null | undefined): boolean {
+  return /not available to be bought in your region|pas disponible [^.\n]{0,30}dans votre r[ée]gion/i.test(String(body || ""));
+}
+
+/** Kept in the verdict's detail; `isRegionRefusedDetail` reads it back. */
+export const REGION_REFUSED_DETAIL = "region refused: StockX does not sell this item in Switzerland";
+export function isRegionRefusedDetail(detail: string | null | undefined): boolean {
+  return /\bregion refused\b/i.test(String(detail || ""));
 }
 
 /**

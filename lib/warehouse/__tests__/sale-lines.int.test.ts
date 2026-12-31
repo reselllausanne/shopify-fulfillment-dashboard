@@ -4,7 +4,7 @@ import * as putaway from "../putaway";
 import * as saleLines from "../saleLines";
 import * as sales from "../sales";
 import * as units from "../units";
-import { HAS_DB, closeTestDb, expectCode, makeItem, makeReceivingBatch, makeWorld, op, randomGtin, receiveOne, type World } from "./harness";
+import { HAS_DB, closeTestDb, count, expectCode, makeItem, makeReceivingBatch, makeWorld, op, randomGtin, receiveOne, type World } from "./harness";
 
 const d = describe.skipIf(!HAS_DB);
 
@@ -19,13 +19,15 @@ async function shelved(w: World, itemId: string, level = 0) {
 
 /** A source the test drives by hand: what is open, and what became of the rest. */
 function fakeSource() {
-  const state = { open: [] as saleLines.SaleLineInput[], fates: [] as saleLines.LineFate[], asked: [] as string[] };
+  const state = { open: [] as saleLines.SaleLineInput[], fates: [] as saleLines.LineFate[], asked: [] as string[], gone: null as Record<string, number> | null };
   saleLines.setSaleLineSource({
     listOpen: async () => state.open,
     resolveFates: async (lines) => {
       state.asked = lines.map((l) => l.id);
       return state.fates;
     },
+    // Units of a line that really left (lineRef → count); a line not named is unknown to the source.
+    goneUnits: async (lines) => lines.filter((l) => state.gone && l.lineRef in state.gone).map((l) => ({ ...l, gone: state.gone![l.lineRef] })),
   });
   return state;
 }
@@ -126,6 +128,25 @@ d("sale lines — the order lines the stock must serve", () => {
     const before = (await units.getUnitDetail(w.db, unit.id)).movements.length;
     await saleLines.syncSaleLines(w.db);
     expect((await units.getUnitDetail(w.db, unit.id)).movements.length).toBe(before);
+  });
+
+  it("a line sent in two parcels: each pair leaves with its own, never more pairs than what left", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const [a, b] = [await shelved(w, item.id), await shelved(w, item.id)];
+    const ch = newChannel();
+    const src = fakeSource();
+    src.open = [{ ...line(ch, "2101", item.gtin as string), openQuantity: 2 }];
+    await saleLines.syncSaleLines(w.db);
+    const reserve = async (id: string) => (await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: id, channel: ch, orderRef: "#2101", lineRef: "line-2101", allowStorageOnly: true }, w.ctx)).allocationId;
+    const [ra, rb] = [await reserve(a.id), await reserve(b.id)];
+    const both = [ra, rb].map((allocationId) => ({ allocationId, channel: ch, lineRef: "line-2101", gone: 1 }));
+    expect((await saleLines.settleLeftPairs(w.db, both)).shipped).toBe(1);
+    expect((await unitState(w, a.id)).presence).toBe("OUT");
+    expect((await unitState(w, b.id)).presence).toBe("PRESENT");
+    expect((await saleLines.settleLeftPairs(w.db, both)).shipped).toBe(0);
+    expect((await saleLines.settleLeftPairs(w.db, both.map((p) => ({ ...p, gone: 2 })))).shipped).toBe(1);
+    expect((await unitState(w, b.id)).presence).toBe("OUT");
   });
 
   it("asks which pair left when a parcel went without one, and lets a wrong answer be undone", async () => {
@@ -238,7 +259,60 @@ d("sale lines — the order lines the stock must serve", () => {
     expect(board.toPrepare[0].shipped.map((a) => a.unitId)).toEqual([first.id]);
   });
 
-  it("reports a reserved pair that cannot leave instead of forcing it", async () => {
+  it("a line of two with one unit cancelled sends ONE pair out: the one a person took; the other goes back on sale", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const first = await shelved(w, item.id, 0);
+    const second = await shelved(w, item.id, 1);
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "7201", item.gtin as string, { openQuantity: 2 })];
+    await saleLines.syncSaleLines(w.db);
+    // Both reserved by the automatic pass; a person then takes the SECOND one for the parcel.
+    const auto = { channel: ch, orderRef: "#7201", lineRef: "line-7201", allowStorageOnly: true, terms: { auto: true } };
+    await sales.reserveUnitForLine(w.db, { opKey: `${sales.AUTO_RESERVE_PREFIX}${randomUUID()}`, unitId: first.id, ...auto }, w.ctx);
+    await sales.reserveUnitForLine(w.db, { opKey: `${sales.AUTO_RESERVE_PREFIX}${randomUUID()}`, unitId: second.id, ...auto }, w.ctx);
+    await sales.reserveUnitForLine(w.db, { opKey: op("pk"), unitId: second.id, channel: ch, orderRef: "#7201", lineRef: "line-7201", allowStorageOnly: true }, w.ctx);
+    // The customer cancels one unit; the parcel leaves with the other.
+    src.open = [];
+    src.fates = [{ channel: ch, lineRef: "line-7201", fate: "SHIPPED", note: "Expédition confirmée au canal" }];
+    src.gone = { "line-7201": 1 };
+    const r = await saleLines.syncSaleLines(w.db);
+    expect(r.problems.filter((p) => p.channel === ch)).toEqual([]);
+    expect((await unitState(w, second.id)).presence).toBe("OUT");
+    expect(await unitState(w, first.id)).toMatchObject({ presence: "PRESENT", currentLocationId: w.levels[0].id });
+    expect(await count(w.db, `"WarehouseSaleAllocation" WHERE "unitId" = $1 AND "status" = 'ACTIVE'`, first.id)).toBe(0);
+    // A second pass changes nothing.
+    await saleLines.syncSaleLines(w.db);
+    expect((await unitState(w, first.id)).presence).toBe("PRESENT");
+  });
+
+  it("past the units that left, a pair reserved by a person stays reserved for a person to decide; unknown counts change nothing", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const a = await shelved(w, item.id, 0);
+    const b = await shelved(w, item.id, 1);
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "7301", item.gtin as string, { openQuantity: 2 }), line(ch, "7302", item.gtin as string)];
+    await saleLines.syncSaleLines(w.db);
+    const mineLine = { channel: ch, orderRef: "#7301", lineRef: "line-7301", allowStorageOnly: true };
+    await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: a.id, ...mineLine }, w.ctx);
+    await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: b.id, ...mineLine }, w.ctx);
+    src.open = [line(ch, "7302", item.gtin as string)];
+    src.fates = [{ channel: ch, lineRef: "line-7301", fate: "SHIPPED", note: "Expédition confirmée au canal" }];
+    src.gone = { "line-7301": 1 };
+    const r = await saleLines.syncSaleLines(w.db);
+    expect(r.problems.filter((p) => p.channel === ch).map((p) => p.code)).toEqual(["SURPLUS_RESERVATION"]);
+    expect([(await unitState(w, a.id)).presence, (await unitState(w, b.id)).presence].sort()).toEqual(["OUT", "PRESENT"]);
+    expect(await count(w.db, `"WarehouseSaleAllocation" WHERE "lineRef" = 'line-7301' AND "channel" = $1 AND "status" = 'ACTIVE'`, ch)).toBe(1);
+    // The source cannot count the line any more: as before, the reserved pair of a shipped line leaves.
+    src.gone = null;
+    await saleLines.syncSaleLines(w.db);
+    expect([(await unitState(w, a.id)).presence, (await unitState(w, b.id)).presence]).toEqual(["OUT", "OUT"]);
+  });
+
+  it("a reserved pair declared missing no longer holds its line: nothing is forced out when the parcel leaves", async () => {
     const w = await makeWorld();
     const item = await makeItem(w.db);
     const unit = await shelved(w, item.id);
@@ -251,10 +325,11 @@ d("sale lines — the order lines the stock must serve", () => {
     src.open = [];
     src.fates = [{ channel: ch, lineRef: "line-7001", fate: "SHIPPED" }];
     const r = await saleLines.syncSaleLines(w.db);
-    expect(r.problems.filter((p) => p.channel === ch).map((p) => p.code)).toEqual(["UNIT_NOT_PRESENT"]);
+    // The reservation was given back with the declaration: the parcel left with another pair, nothing to settle here.
+    expect(r.problems.filter((p) => p.channel === ch)).toEqual([]);
     expect((await unitState(w, unit.id)).presence).toBe("MISSING");
-    const board = mine(await saleLines.getSaleBoard(w.db), ch);
-    expect(board.toName.map((l) => l.orderRef)).toEqual(["#7001"]);
-    expect(board.toName[0].reserved.map((a) => a.unitId)).toEqual([unit.id]);
+    expect(await count(w.db, `"WarehouseSaleAllocation" WHERE "unitId" = $1 AND "status" = 'ACTIVE'`, unit.id)).toBe(0);
+    // No pair of the model is left in the stock: nothing to name either.
+    expect(mine(await saleLines.getSaleBoard(w.db), ch).toName).toEqual([]);
   });
 });

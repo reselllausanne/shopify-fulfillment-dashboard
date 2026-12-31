@@ -17,10 +17,15 @@
  *   SHOPIFY_BULK_FEED_VERIFY_HOUR_UTC     default 22   hour of the nightly verify pass (-1 = never)
  *   SHOPIFY_BULK_FEED_APPLY               default 1    0 = dry runs only
  *   SHOPIFY_BULK_FEED_INITIAL_DELAY_MS    default 60000
+ *
+ * A failed pass is never written down as done, and the phone rings when nothing has worked for two hours
+ * (shopify/bulk/feedSchedule.ts).
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { notifyNtfy } from "@/lib/notify/ntfy";
+import { LINKS_VERSION, afterPass, nextPass, silentHours, type FeedState } from "@/shopify/bulk/feedSchedule";
 
 const INTERVAL_MS = Math.max(2, Number(process.env.SHOPIFY_BULK_FEED_INTERVAL_MIN ?? 10)) * 60_000;
 const DRIFT_WINDOW_HOURS = Math.max(1, Number(process.env.SHOPIFY_BULK_FEED_DRIFT_WINDOW_HOURS ?? 2));
@@ -32,17 +37,15 @@ const INITIAL_DELAY_MS = Math.max(0, Number(process.env.SHOPIFY_BULK_FEED_INITIA
 const STATE_PATH = process.env.SHOPIFY_BULK_FEED_STATE_PATH ?? ".data/shopify-bulk-feed.json";
 const HALT_PATH = process.env.SHOPIFY_BULK_FEED_HALT_PATH ?? ".data/shopify-bulk-feed.halt";
 
-type State = { lastDriftAt?: string; lastVerifyDate?: string; lastResult?: string };
-
-function readState(): State {
+function readState(): FeedState {
   try {
-    return JSON.parse(fs.readFileSync(STATE_PATH, "utf8")) as State;
+    return JSON.parse(fs.readFileSync(STATE_PATH, "utf8")) as FeedState;
   } catch {
     return {};
   }
 }
 
-function writeState(state: State): void {
+function writeState(state: FeedState): void {
   try {
     fs.mkdirSync(path.dirname(STATE_PATH), { recursive: true });
     fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2));
@@ -85,35 +88,43 @@ async function main() {
       continue;
     }
     const state = readState();
-    const now = new Date();
-    const today = now.toISOString().slice(0, 10);
-    const verifyDue = VERIFY_HOUR_UTC >= 0 && now.getUTCHours() === VERIFY_HOUR_UTC && state.lastVerifyDate !== today;
     const t0 = Date.now();
+    const pass = nextPass(state, t0, { verifyHourUtc: VERIFY_HOUR_UTC, minWindowHours: DRIFT_WINDOW_HOURS });
     const common = [...(APPLY ? ["--apply"] : []), "--bulk-push", "--progress-every=2000"];
-    if (verifyDue) {
-      console.log(`[shopify-bulk-feed] nightly verify pass (${today})`);
-      const r = await runPass([...common, "--verify-bulk", "--limit=5000000", "--max-products=1000000"], "verify");
-      writeState({ ...state, lastVerifyDate: today, lastResult: r.resume || `exit ${r.code}` });
-    } else {
-      // Cover everything changed since the last drift pass started (a nightly verify blocks
-      // drift passes for hours; a fixed 2 h window dropped the changes made meanwhile).
-      const sinceLastH = state.lastDriftAt ? (now.getTime() - Date.parse(state.lastDriftAt)) / 3_600_000 : 0;
-      const windowH = Math.min(48, Math.max(DRIFT_WINDOW_HOURS, Math.ceil(sinceLastH + 1)));
-      const r = await runPass(
-        [
-          ...common,
-          "--only-drifted",
-          `--drift-window-hours=${windowH}`,
-          "--include-sold-out",
-          "--no-read",
-          `--max-reads=${MAX_READS}`,
-          `--limit=${LIMIT}`,
-          "--max-products=1000000",
-          "--skip-fresh-hours=0",
-        ],
-        "drift"
-      );
-      writeState({ ...state, lastDriftAt: now.toISOString(), lastResult: r.resume || `exit ${r.code}` });
+    if (pass.kind === "verify") {
+      console.log(`[shopify-bulk-feed] full check (${pass.night})`);
+      writeState({ ...state, verifyStartedAt: new Date(t0).toISOString() });
+    }
+    const r =
+      pass.kind === "verify"
+        ? await runPass([...common, "--verify-bulk", "--limit=5000000", "--max-products=1000000", ...(state.links === LINKS_VERSION ? [] : ["--all-links"])], "verify")
+        : await runPass(
+            [
+              ...common,
+              "--only-drifted",
+              `--drift-window-hours=${pass.windowHours}`,
+              "--include-sold-out",
+              "--no-read",
+              `--max-reads=${MAX_READS}`,
+              `--limit=${LIMIT}`,
+              "--max-products=1000000",
+              "--skip-fresh-hours=0",
+            ],
+            "drift"
+          );
+    const next = afterPass(state, pass, { ok: r.code === 0, result: r.resume || `exit ${r.code}`, startedAt: t0, endedAt: Date.now() });
+    writeState(next);
+    const silent = silentHours(next, Date.now());
+    if (silent != null) {
+      console.error(`[shopify-bulk-feed] no update of the shop for ${silent} h (${next.lastResult})`);
+      await notifyNtfy({
+        title: "Le site n'est plus mis à jour",
+        message: `Aucun prix ni stock StockX envoyé au site depuis ${silent} h.\nLe programme réessaie tout seul ; si ce message revient, le dire à Claude.`,
+        priority: "high",
+        tags: ["warning"],
+        dedupeKey: "shopify-bulk-feed-silent",
+        dedupeTtlMs: 6 * 3_600_000,
+      }).catch(() => undefined);
     }
     const elapsed = Date.now() - t0;
     const rest = Math.max(30_000, INTERVAL_MS - elapsed);

@@ -79,7 +79,7 @@ export default function BoxRulesPage() {
     <div className="space-y-4">
       <PageHeader
         title="Règles de format de boîte"
-        subtitle="Proposent le format à la réception (grande, petite, autre). L'opérateur peut toujours le changer. La première règle qui correspond gagne (priorité la plus petite d'abord)."
+        subtitle="Proposent le format écrit à la réception (grande, petite, autre). C'est une indication : il ne choisit pas la place de rangement. La première règle qui correspond gagne (priorité la plus petite d'abord)."
         actions={
           <>
             <Link

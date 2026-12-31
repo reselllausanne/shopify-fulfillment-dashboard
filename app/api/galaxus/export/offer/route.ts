@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { loadPublishableWarehouseKeys } from "@/lib/warehouseCatalog/publishable";
+import { loadWarehouseCarriedStxKeys } from "@/galaxus/exports/stxFeedGate";
 import { resolveManualLockStock } from "@/inventory/manualLockStock";
 import { prisma } from "@/app/lib/prisma";
 import { GALAXUS_PRICE_CURRENCY, GALAXUS_PRICE_MODEL } from "@/galaxus/edi/config";
@@ -32,6 +33,7 @@ import {
 import { attachAvailableStock } from "@/inventory/availableStock";
 import {
   calcSuggestedRetailFromStoredStxBuyPrice,
+  suggestedRetailNearOurPrice,
 } from "@/galaxus/pricing/suggestedSellPrice";
 import { publishStxStockFromAsks } from "@/galaxus/stx/stockPublish";
 import {
@@ -53,6 +55,7 @@ import {
   buildStxSizePriceMedianIndex,
   createGalaxusAssortmentStats,
   galaxusAssortmentBlockReasonForCandidate,
+  warehousePairLiftsAssortmentBlock,
   galaxusAssortmentStatsHeaderValue,
 } from "@/galaxus/exports/assortmentPolicy";
 import {
@@ -70,7 +73,7 @@ import {
   type PhysicalStockRow,
 } from "@/shopify/inventory/physicalAvailability";
 import { loadGalaxusPhysicalStockByGtin } from "@/lib/warehouseChannelStock/feedOverlay";
-import { offerStockWithWarehouse, physicalAfterElection, warehouseOfferTerms, assortmentBlockWithWarehouse } from "@/lib/warehouseChannelStock/feedRules";
+import { offerStockWithWarehouse, physicalAfterElection, warehouseOfferTerms, assortmentBlockWithWarehouse, ownOfferBlockedForWarehouse } from "@/lib/warehouseChannelStock/feedRules";
 import { parseNumber, resolveGalaxusRowPriceExVat } from "@/galaxus/exports/offerRowPrice";
 
 export const runtime = "nodejs";
@@ -147,10 +150,13 @@ export async function GET(request: Request) {
   };
   // Our warehouse rows (WHS_) go out only once Galaxus has their product (lib/warehouseCatalog/publishable.ts).
   const publishableWarehouseKeys = await loadPublishableWarehouseKeys();
+  // StockX keys carrying our pairs go out at our price: the StockX over-500 rule does not drop them.
+  const warehouseCarriedStxKeys = await loadWarehouseCarriedStxKeys();
   const electionOptions: Parameters<typeof accumulateBestCandidates>[2] = {
     keyBy: "gtin",
     normalizeGtinKey: true,
     publishableWarehouseKeys,
+    warehouseCarriedStxKeys,
     requireProductName: false,
     // Same gate as stock/master: no-image winners get dropped later → empty GTIN.
     requireImage: true,
@@ -301,10 +307,14 @@ export async function GET(request: Request) {
     if (deadBlocked && !baeWarehouseOk) {
       continue;
     }
+    const rawAssortmentBlock = galaxusAssortmentBlockReasonForCandidate(candidate, stxSizeMedianIndex);
     const assortmentBlock = assortmentBlockWithWarehouse(
-      galaxusAssortmentBlockReasonForCandidate(candidate, stxSizeMedianIndex),
-      physicalByGtin.get(String(candidate?.mapping?.gtin ?? "").trim())
+      rawAssortmentBlock,
+      physicalByGtin.get(String(candidate?.mapping?.gtin ?? "").trim()),
+      warehousePairLiftsAssortmentBlock
     );
+    // Our pair lifted a block on the row's own offer (supplier switched off…): only our pair may be published.
+    const ownOfferBlocked = ownOfferBlockedForWarehouse(rawAssortmentBlock, assortmentBlock);
     if (assortmentBlock) {
       assortmentStats[assortmentBlock] += 1;
       continue;
@@ -380,7 +390,7 @@ export async function GET(request: Request) {
     // cheaper than our pair; otherwise the warehouse price, quantity and 2-day route apply.
     const physical = physicalAfterElection(gtinKey ? physicalByGtin.get(gtinKey) : undefined, {
       priceChf: () => electedPriceValue,
-      inStock: (shopRow) => stockFor(shopRow) > 0,
+      inStock: (shopRow) => !ownOfferBlocked && stockFor(shopRow) > 0,
     });
     // Price a person validated for the pair (published as it is, like a shelf price).
     const warehousePrice = warehouseOfferTerms(physical).priceChf;
@@ -432,6 +442,16 @@ export async function GET(request: Request) {
       } else if (shelf.srpInclVat != null) {
         suggestedRetailPriceInclVat = shelf.srpInclVat.toFixed(2);
       }
+    }
+    // Our own pair, or a price typed by hand: the StockX suggested price has nothing to do with it.
+    const pairsInHouse = Number((gtinKey ? physicalByGtin.get(gtinKey)?.qty : 0) ?? 0);
+    if (suggestedRetailPriceInclVat && (manualLock || pairsInHouse > 0)) {
+      const near = suggestedRetailNearOurPrice({
+        suggestedInclVat: parseNumber(suggestedRetailPriceInclVat),
+        priceExVat: priceValue,
+        vatRate,
+      });
+      if (near !== null) suggestedRetailPriceInclVat = near.toFixed(2);
     }
     if (!Number.isFinite(effectiveStock) || effectiveStock <= 0) {
       continue;

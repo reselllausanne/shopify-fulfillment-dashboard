@@ -209,6 +209,7 @@ export default function PartnerApplicationsPage() {
           <Field label="Note interne (facultatif)">
             <textarea className={inputCls + " py-2"} rows={3} value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
           </Field>
+          <p className="text-sm text-slate-500">Aucun e-mail ne part : la personne n&apos;est pas prévenue par l&apos;application.</p>
           <ErrorNote error={error ? new Error(error) : null} />
         </div>
       </Modal>

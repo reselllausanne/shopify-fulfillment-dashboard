@@ -5,7 +5,7 @@ import { upsertLocationStockRow } from "@/shopify/inventory/locationMirror";
 import { syncPhysicalInStockMetafieldForProduct } from "@/shopify/inventory/physicalInStockMetafield";
 import { DELIVERY_48H_METAFIELD, ensureDelivery48hMetafieldDefinition } from "@/shopify/restock/bussignyDeliveryMetafield";
 import { applyVariantSalePrice, findShopifyVariantByGtin, getInventoryAvailableAtLocation } from "@/shopify/restock/shopifyRestockInventory";
-import type { ResolvedVariant, ShopifyChange, ShopifyWriter } from "./shopify";
+import type { ResolvedVariant, ShopifyChange, ShopifyWriter, ShownVariant } from "./shopify";
 
 /**
  * The Shopify side of the warehouse mirror: the same helpers as the restock scan and the convergence job, so a
@@ -29,6 +29,43 @@ mutation WarehouseMirrorClearOwner($metafields: [MetafieldIdentifierInput!]!) {
   }
 }
 `;
+
+const READ_SHOWN = /* GraphQL */ `
+query WarehouseMirrorShown($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on ProductVariant {
+      id
+      price
+      locked: metafield(namespace: "custom", key: "price_locked") { value }
+      delivery48h: metafield(namespace: "custom", key: "delivery_48h") { value }
+      owner: metafield(namespace: "custom", key: "stock_owner") { value }
+      inventoryItem { inventoryLevels(first: 12) { nodes { location { id } quantities(names: ["available"]) { quantity } } } }
+    }
+  }
+}
+`;
+type ShownNode = {
+  id?: string;
+  price: string | null;
+  locked: { value: string | null } | null;
+  delivery48h: { value: string | null } | null;
+  owner: { value: string | null } | null;
+  inventoryItem: { inventoryLevels: { nodes: { location: { id: string }; quantities: { quantity: number }[] }[] } } | null;
+};
+
+/** One variant as the shop shows it. */
+export function shownOf(n: ShownNode, places: { bussigny: string; online: string | null }): ShownVariant {
+  const yes = (m: { value: string | null } | null) => String(m?.value ?? "").toLowerCase() === "true";
+  const levels = (n.inventoryItem?.inventoryLevels.nodes ?? []).map((l) => ({ id: l.location.id, n: Number(l.quantities[0]?.quantity ?? 0) }));
+  return {
+    price: n.price == null ? null : Number(n.price),
+    priceLocked: yes(n.locked),
+    delivery48h: yes(n.delivery48h),
+    owner: n.owner?.value?.trim() || null,
+    dropship: Math.max(0, levels.find((l) => l.id === places.online)?.n ?? 0),
+    negativeAt: levels.filter((l) => l.id !== places.bussigny && l.n < 0).map((l) => l.id),
+  };
+}
 
 export function bussignyLocation() {
   const loc = LOCATIONS.find((l) => l.name === "Warehouse Bussigny") ?? LOCATIONS[0];
@@ -93,6 +130,20 @@ export function realShopifyWriter(): ShopifyWriter {
 
     async syncProducts(productIds: string[]): Promise<void> {
       for (const id of productIds) await syncPhysicalInStockMetafieldForProduct(id);
+    },
+
+    async readVariants(variantIds) {
+      const out = new Map<string, ShownVariant>();
+      for (let i = 0; i < variantIds.length; i += 50) {
+        const r = await shopifyGraphQL<{ nodes: (ShownNode | null)[] }>(READ_SHOWN, { ids: variantIds.slice(i, i + 50) });
+        gqlErrors(r);
+        for (const n of r.data?.nodes ?? []) if (n?.id) out.set(n.id, shownOf(n, { bussigny: bussigny.id, online: ONLINE_LOCATION?.id ?? null }));
+      }
+      return out;
+    },
+
+    async clearNegative(inventoryItemId, locationIds) {
+      for (const locationId of locationIds) await setInventoryQuantity({ inventoryItemId, locationId, quantity: 0 });
     },
 
     async zeroBussigny(v): Promise<void> {

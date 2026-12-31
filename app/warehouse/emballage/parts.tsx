@@ -5,27 +5,38 @@ import type { ScanResult } from "@/app/lib/scanEngine/types";
 import type { ShippingRow } from "@/lib/warehouse/shipping";
 import PrintStationWizard from "@/app/scan/PrintStationWizard";
 import { shortRefOf } from "../_lib/format";
-import { Btn, Card, Chip, Modal, Thumb, cx } from "../_components/ui";
+import { Btn, Card, Chip, Modal, Notice, Thumb, cx } from "../_components/ui";
 import { isPicked, locationLabel } from "../prelevement/pick";
-import { siblingAdvice, type Sibling } from "./desk";
+import { siblingAdvice, tickable, tickedAtOnce, type Sibling } from "./desk";
 import { orderRef, orderState, type Explanation } from "./explain";
 import { LABEL_ROLLS, dismissPending, labelPrinterName, loadA4Printer, loadLabelRoll, printDoc, printPending, saveA4Printer, saveLabelRoll, usePendingDocs, type PendingDoc } from "./print";
 import { QZ_TRAY_DOWNLOAD_URL, STATION_TEST_LABEL_PDF_BASE64 } from "@/lib/printStation";
 import { checkQz, guessPrinters, setLabelPrinter, type QzCheck } from "@/app/lib/printStationClient";
-import type { PackEntry, Parcel } from "./pack";
+import { isBoxPiece, isShelfPair, type PackEntry, type Parcel } from "./pack";
 import type { Reprint } from "./ship";
+import type { ScanFeedback } from "../_components/scan";
 
 /** Pieces of the packing desk screen. No buyer words here (no late alerts, no purchase actions, no customer mails). */
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", timeZone: "Europe/Zurich" });
 
-export function Article({ r, size = 56 }: { r: Pick<ShippingRow, "imageUrl" | "productName" | "sizeLabel" | "gtin" | "sku">; size?: number }) {
+/** The SKU when it says more than the style code and the barcode (a Galaxus SKU is only « STX_ » + the barcode; an internal id says nothing). */
+const extraSku = (r: { sku: string | null; gtin: string | null; styleCode?: string | null }): string | null => {
+  const sku = String(r.sku ?? "").trim();
+  const flat = (v: string | null | undefined) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!sku || /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(sku)) return null;
+  if (r.gtin && flat(r.gtin).length >= 8 && flat(sku).endsWith(flat(r.gtin).replace(/^0+/, ""))) return null;
+  if (r.styleCode && flat(sku).startsWith(flat(r.styleCode))) return null;
+  return sku;
+};
+
+export function Article({ r, size = 56 }: { r: Pick<ShippingRow, "imageUrl" | "productName" | "sizeLabel" | "gtin" | "sku"> & { styleCode?: string | null }; size?: number }) {
   return (
     <div className="flex min-w-0 items-center gap-3">
       <Thumb src={r.imageUrl} size={size} alt={r.productName} />
       <div className="min-w-0">
         <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{r.productName}</div>
-        <div className="text-xs text-slate-500 dark:text-slate-400">{[r.sizeLabel, r.sku, r.gtin].filter(Boolean).join(" · ")}</div>
+        <div className="text-xs text-slate-500 dark:text-slate-400">{[r.sizeLabel, r.styleCode, extraSku(r), r.gtin].filter(Boolean).join(" · ")}</div>
       </div>
     </div>
   );
@@ -95,9 +106,18 @@ export function Siblings({ siblings }: { siblings: Sibling[] }) {
         {siblings.map((s) => (
           <li key={s.row.key} className="flex items-center justify-between gap-2">
             <Article r={s.row} size={36} />
-            <Chip tone={SIBLING_TONE[s.state]} title={s.words}>
-              <span className="max-w-[16rem] truncate">{s.words}</span>
-            </Chip>
+            {s.state === "ON_THE_WAY" ? (
+              // The expected delivery is what the table needs: it comes first, whole; the parcel number goes under it
+              // (one line with both was cut after the number, so the date never showed).
+              <div className="flex shrink-0 flex-col items-end gap-0.5" title={s.words}>
+                <Chip tone={SIBLING_TONE[s.state]}>En route{s.row.eta ? ` · livraison prévue ${day(s.row.eta)}` : ""}</Chip>
+                {s.row.tracking ? <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">{s.row.tracking}</span> : null}
+              </div>
+            ) : (
+              <Chip tone={SIBLING_TONE[s.state]} title={s.words}>
+                <span className="max-w-[16rem] truncate">{s.words}</span>
+              </Chip>
+            )}
           </li>
         ))}
       </ul>
@@ -170,6 +190,8 @@ export function ParcelCard({
             <Article r={e.row} size={44} />
             <div className="flex shrink-0 items-center gap-2">
               {parcel.kind === "BOX" ? <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400">{e.row.orderRef}</span> : null}
+              {/* Identical pairs look the same here: the big code of our label says which one to take out. */}
+              {e.unitId ? <span className="font-mono text-sm font-semibold text-slate-700 dark:text-slate-200">{shortRefOf(e.unitId)}</span> : null}
               {e.scanCode && e.via !== "LABEL" ? <span className="hidden font-mono text-[11px] text-slate-400 sm:inline">{e.scanCode}</span> : null}
               <button type="button" disabled={busy} onClick={() => onRemove(e)} className="min-h-[36px] rounded-md px-2 text-xs text-slate-400 hover:text-red-700 disabled:opacity-50 dark:text-slate-500 dark:hover:text-red-400">
                 Retirer
@@ -203,6 +225,38 @@ export function carrierOf(r: Pick<ShippingRow, "channel" | "countryCode">): stri
 }
 
 /** The parcels closed at this desk (kept in this browser), with a reprint button. */
+/** The parcels already said OK whose label is on its way to the printer. */
+export function SendingList({ rows }: { rows: ShippingRow[] }) {
+  if (!rows.length) return null;
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+      <span className="font-semibold">{rows.length > 1 ? `${rows.length} étiquettes en cours :` : "Étiquette en cours :"}</span>
+      {rows.map((r) => (
+        <Chip key={r.key}>{r.orderRef}</Chip>
+      ))}
+    </div>
+  );
+}
+
+/** Refusals the next scan pushed off the banner before they could be read. */
+export function MissedList({ items, onSeen }: { items: ScanFeedback[]; onSeen: () => void }) {
+  if (!items.length) return null;
+  return (
+    <Notice tone="red" className="flex items-start justify-between gap-3">
+      <ul className="space-y-1">
+        {items.map((m) => (
+          <li key={`${m.at}-${m.message}`}>
+            <span className="font-semibold">{m.message}</span> {m.detail}
+          </li>
+        ))}
+      </ul>
+      <Btn size="sm" onClick={onSeen}>
+        Vu
+      </Btn>
+    </Notice>
+  );
+}
+
 export function ShippedList({ items, busy, onReprint }: { items: ShippedItem[]; busy: boolean; onReprint: (i: ShippedItem) => void }) {
   if (!items.length) return null;
   return (
@@ -505,10 +559,12 @@ export function ExplainCard({ explanation, scan, onClose }: { explanation: Expla
 }
 
 /** The pairs of one order at the table: the ones already in the parcel and the other open ones, with where each is. */
-export type OrderPairsRequest = { orderLabel: string; inParcel: PackEntry[]; siblings: Sibling[] };
-
-/** A pair of the order the person may tick: in the building and not a shelf pair (those leave on their own label). */
-export const tickable = (s: Sibling): boolean => s.state === "ARRIVED" || s.state === "SAME_PARCEL";
+export type OrderPairsRequest = {
+  orderLabel: string;
+  parcelKey: string;
+  inParcel: PackEntry[];
+  siblings: Sibling[];
+};
 
 /**
  * An order with several open pairs: one checkbox per pair, each says where it is (here, on its way with its date, not
@@ -518,6 +574,8 @@ export function OrderPairsDialog({
   request,
   onDone,
   onScan,
+  said,
+  busy,
   express,
   onExpress,
 }: {
@@ -526,32 +584,42 @@ export function OrderPairsDialog({
   /** Swiss Post A-Post for this parcel (Shopify, Switzerland): null when the order cannot take it. */
   express?: boolean | null;
   onExpress?: (on: boolean) => void;
-  /** A code scanned while the window is open: the pair it names joins the parcel (green) or the reason it does not. */
-  onScan?: (code: string) => Promise<{ ok: boolean; text: string }>;
+  /** A code scanned while the window is open. Never refused: codes scanned in a row are treated one after the other. */
+  onScan?: (code: string) => void;
+  /** The pair of the last scan joined the parcel (green), or the reason it did not. */
+  said: { ok: boolean; text: string } | null;
+  /** A scan is being looked up. */
+  busy: boolean;
 }) {
   const [on, setOn] = useState<Set<string>>(new Set());
   const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const input = useRef<HTMLInputElement | null>(null);
   const openFor = useRef<string | null>(null);
-  // Opened for an order: every pair already here is ticked. Updated by a scan: the ticks stay, minus the pairs scanned in.
+  // Opened for an order: every pair that came for it is ticked (a piece of a stock box is not: it may still be in its
+  // box). Updated by a scan: the ticks stay, minus the pairs scanned in.
   useEffect(() => {
     if (!request) {
       openFor.current = null;
-      setSaid(null);
       setCode("");
       return;
     }
     if (openFor.current !== request.orderLabel) {
       openFor.current = request.orderLabel;
-      setOn(new Set(request.siblings.filter(tickable).map((s) => s.row.key)));
+      setOn(new Set(request.siblings.filter(tickedAtOnce).map((s) => s.row.key)));
     } else setOn((prev) => new Set([...prev].filter((k) => request.siblings.some((s) => s.row.key === k))));
   }, [request]);
   // The scanner types wherever the focus is: a key typed while a checkbox or a button has it goes to the scan field.
   useEffect(() => {
     if (!request || !onScan) return;
-    const t = window.setTimeout(() => input.current?.focus({ preventScroll: true }), 50);
+    // A code being typed on the page when the window opens is finished there (it comes here by itself).
+    let tries = 0;
+    let t = 0;
+    const take = () => {
+      const at = document.activeElement as HTMLInputElement | null;
+      if (at !== input.current && at?.tagName === "INPUT" && at.type === "text" && at.value && tries++ < 10) t = window.setTimeout(take, 50);
+      else input.current?.focus({ preventScroll: true });
+    };
+    t = window.setTimeout(take, 50);
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
       const el = e.target as HTMLElement | null;
@@ -566,19 +634,10 @@ export function OrderPairsDialog({
   }, [request, onScan]);
   if (!request) return null;
   const count = request.inParcel.length + on.size;
-  const submit = async () => {
+  const submit = () => {
     const c = code.trim();
-    if (!c || busy || !onScan) return;
-    setBusy(true);
     setCode("");
-    try {
-      setSaid(await onScan(c));
-    } catch (err) {
-      setSaid({ ok: false, text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setBusy(false);
-      input.current?.focus({ preventScroll: true });
-    }
+    if (c) onScan?.(c);
   };
   return (
     <Modal
@@ -595,7 +654,7 @@ export function OrderPairsDialog({
             </label>
           ) : null}
           <Btn onClick={() => onDone(null)}>Attendre les autres paires</Btn>
-          <Btn variant="primary" onClick={() => onDone([...on].filter((k) => request.siblings.some((s) => s.row.key === k)))}>
+          <Btn variant="primary" disabled={busy} onClick={() => onDone([...on].filter((k) => request.siblings.some((s) => s.row.key === k)))}>
             {count > 1 ? `Expédier ${count} paires ensemble` : "Expédier cette paire seule"}
           </Btn>
         </div>
@@ -606,7 +665,7 @@ export function OrderPairsDialog({
           className="mb-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void submit();
+            submit();
           }}
         >
           <input
@@ -614,13 +673,12 @@ export function OrderPairsDialog({
             type="text"
             value={code}
             onChange={(e) => setCode(e.target.value)}
-            disabled={busy}
             autoComplete="off"
             placeholder="Scanner les autres paires de la commande"
             aria-label="Scanner une autre paire de la commande"
             className="h-12 w-full rounded-lg border-2 border-slate-300 px-3 font-mono text-lg focus:border-[#02C73A] focus:outline-none dark:border-slate-600 dark:bg-slate-900"
           />
-          {said ? <p className={cx("mt-1 text-sm font-medium", said.ok ? "text-emerald-700 dark:text-emerald-400" : "text-red-700 dark:text-red-400")}>{said.text}</p> : null}
+          {busy ? <p className="mt-1 text-sm font-medium text-slate-500 dark:text-slate-400">Recherche…</p> : said ? <p className={cx("mt-1 text-sm font-medium", said.ok ? "text-emerald-700 dark:text-emerald-400" : "text-red-700 dark:text-red-400")}>{said.text}</p> : null}
         </form>
       ) : null}
       <ul className="space-y-2">
@@ -628,7 +686,8 @@ export function OrderPairsDialog({
           <li key={e.key} className="flex items-center gap-3 rounded-md border border-emerald-400 bg-emerald-50/60 px-3 py-2 text-sm dark:bg-emerald-950/40">
             <input type="checkbox" checked disabled />
             <Article r={e.row} size={40} />
-            <span className="ml-auto text-xs font-semibold uppercase text-emerald-800 dark:text-emerald-300">scannée</span>
+            {e.unitId ? <span className="ml-auto font-mono text-sm font-semibold">{shortRefOf(e.unitId)}</span> : null}
+            <span className={cx(!e.unitId && "ml-auto", "text-xs font-semibold uppercase text-emerald-800 dark:text-emerald-300")}>scannée</span>
           </li>
         ))}
         {request.siblings.map((s) => {
@@ -650,6 +709,8 @@ export function OrderPairsDialog({
                   }
                 />
                 <Article r={s.row} size={40} />
+                {/* Identical boxes look the same: the big code of our label says which one is still missing. */}
+                {isShelfPair(s.row) && !isBoxPiece(s.row) ? <span className="ml-auto font-mono text-sm font-semibold">{shortRefOf(s.row.pair!.unitId)}</span> : null}
               </label>
               <div className={cx("ml-7 mt-1 text-xs", s.here ? "font-medium text-amber-900 dark:text-amber-200" : "text-slate-600 dark:text-slate-400")}>{s.words}</div>
             </li>

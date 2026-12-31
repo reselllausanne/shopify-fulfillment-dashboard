@@ -9,10 +9,12 @@ import { assertWritesEnabled } from "./operations";
 import { recordOpenLines } from "./saleLines";
 import {
   bestSaleCandidate,
+  getUnitSaleContext,
   listActiveAllocations,
   listSaleCandidates,
   orderSaleCandidates,
   pairsInterchangeable,
+  releaseReservation,
   reserveUnitForLine,
   swapReservationForLine,
   type SaleAllocationView,
@@ -70,6 +72,8 @@ export type ShippingLineInput = {
   sizeLabel: string | null;
   gtin: string | null;
   sku: string | null;
+  /** The model's style code from the catalogue (« U1906980 »), so the line can be found by it; null when unknown. */
+  styleCode?: string | null;
   imageUrl: string | null;
   customerName: string | null;
   countryCode: string | null;
@@ -472,6 +476,11 @@ export type ScannedPair = {
   blockers: string[];
   /** Box label scanned: every piece of the box still in stock (any of them answers the scan). */
   boxUnitIds?: string[];
+  /**
+   * Still reserved for an order that was cancelled: the person holding it gives it back (the desk releases it at this
+   * scan and reads the pair again). Never set for an order that shipped: which pair left is a person's answer.
+   */
+  cancelledHold?: { allocationId: string; orderRef: string };
 };
 
 export type ShippingScan = {
@@ -504,6 +513,16 @@ export function matchRows(rows: ShippingRow[], code: string, trackingKeys: (c: s
   return { kind: "NOTHING", rows: [] };
 }
 
+const frWhen = (iso: string): string =>
+  new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(iso)).replace(",", " à");
+
+/** Pure: why a pair in hand is not free, with the order that has it (the person holds it and must know where to look). */
+export function awayReason(sale: { active: Pick<SaleAllocationView, "orderRef"> | null; lastSale: Pick<SaleAllocationView, "orderRef" | "shippedAt"> | null }, presence: string): string {
+  if (sale.active) return `réservée pour la commande ${sale.active.orderRef}, qui n'a plus rien à expédier`;
+  if (presence !== "PRESENT" && sale.lastSale) return `notée partie avec la commande ${sale.lastSale.orderRef}${sale.lastSale.shippedAt ? ` le ${frWhen(sale.lastSale.shippedAt)}` : ""}`;
+  return presence === "PRESENT" ? "pas libre à la vente" : "sortie du stock";
+}
+
 export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts: { shared?: boolean } = {}): Promise<ShippingScan> {
   const code = String(rawCode ?? "").trim();
   if (!code) return nothing("Rien à chercher.");
@@ -532,14 +551,22 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts
     const mine = candidates.find((c) => c.unitId === scan.unit.id) ?? null;
     const box = resolved.case ? new Set(resolved.case.presentUnitIds) : null;
     const held = board.rows.filter((r) => r.pair && (box ? box.has(r.pair.unitId) : r.pair.unitId === scan.unit.id) && r.pair.allocationId);
+    const sale = !held.length && !mine ? await getUnitSaleContext(conn, scan.unit.id) : null;
+    const cancelled = sale?.active?.lineRef
+      ? (
+          await conn.$queryRaw<{ state: string }[]>(Prisma.sql`
+            SELECT "state" FROM "WarehouseSaleLine" WHERE "channel" = ${sale.active.channel} AND "lineRef" = ${sale.active.lineRef}`)
+        )[0]?.state === "CANCELLED"
+      : false;
     const pair: ScannedPair = {
       unitId: scan.unit.id,
       shortRef: String(scan.unit.id).slice(0, 8),
       name: scan.unit.itemName ?? "Paire",
       sizeLabel: scan.unit.itemSizeLabel,
       locationCode: scan.unit.currentLocationCode,
-      blockers: held.length ? [] : !mine ? ["paire sortie du stock ou déjà réservée"] : [notFreeToSellReason(mine)].filter((x): x is string => x !== null),
+      blockers: held.length ? [] : !mine ? [awayReason(sale ?? { active: null, lastSale: null }, scan.unit.presence)] : [notFreeToSellReason(mine)].filter((x): x is string => x !== null),
       ...(resolved.case ? { boxUnitIds: resolved.case.presentUnitIds } : {}),
+      ...(cancelled && sale?.active ? { cancelledHold: { allocationId: sale.active.id, orderRef: sale.active.orderRef } } : {}),
     };
     if (held.length) {
       if (!box) return { kind: "PAIR", message: "Cette paire est réservée pour cette commande.", pair, rows: held };
@@ -579,7 +606,16 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts
       return nothing(`Rien à expédier pour ce code : ${h.orderRef} · ${h.stateLabel.toLowerCase()}${others ? ` (et ${others} autre${others > 1 ? "s" : ""} unité${others > 1 ? "s" : ""})` : ""}.`);
     }
   }
-  const found = matchRows(board.rows, code, (c) => src!.trackingKeys(c));
+  let found = matchRows(board.rows, code, (c) => src!.trackingKeys(c));
+  if (found.kind === "NOTHING" && /^\d{8,14}$/.test(code)) {
+    // Another barcode of an article of the stock (its second code, our internal one): the orders wait under the first.
+    const codes = await conn.$queryRaw<{ value: string }[]>(Prisma.sql`
+      SELECT DISTINCT b."value" FROM "WarehouseItemAlias" a JOIN "WarehouseItemAlias" b ON b."itemId" = a."itemId" AND b."namespace" = 'GTIN'
+      WHERE a."namespace" = 'GTIN' AND ltrim(a."value", '0') = ${gtinKey(code)}`);
+    const keys = new Set(codes.map((c) => gtinKey(c.value)));
+    const rows = keys.size ? board.rows.filter((r) => r.gtin && keys.has(gtinKey(r.gtin))) : [];
+    if (rows.length) found = { kind: "PRODUCT", rows };
+  }
   if (found.kind === "NOTHING") return nothing("Aucune commande à expédier ne correspond.");
   const message =
     found.kind === "PARCEL" ? "Colis reconnu." : found.kind === "PRODUCT" ? "Code-barres reconnu." : "Commande trouvée.";
@@ -594,6 +630,30 @@ const hitKind = (k: CodeHit["kind"]): ShippingScan["kind"] => (k === "TRACKING" 
  * "This pair leaves for this order." The line is recorded first so that, once the channel says it left, the
  * pair leaves the stock by itself (see saleLines). Undone by releasing the reservation.
  */
+/**
+ * The pair in hand is still reserved for an order that was cancelled: it is given back, by the person who holds it
+ * (it answered « ne peut pas partir » at every desk, with nothing to do, and stayed off sale on every channel).
+ * Decided here, never by the desk: only the reservation of a CANCELLED line is freed. An order that shipped keeps
+ * its pair until a person says which pair left.
+ */
+export async function releaseCancelledHold(
+  db: WarehouseDb,
+  input: { opKey: string; unitId: string },
+  ctx: ActorContext
+): Promise<{ released: boolean; orderRef: string | null }> {
+  if (!isSalesLinkEnabled()) throw conflict("MODULE_DISABLED", "La réservation pour les commandes n'est pas activée sur cette installation.");
+  const { active } = await getUnitSaleContext(db, input.unitId);
+  // Nothing held (a repeat of the same gesture): nothing to do.
+  if (!active?.lineRef) return { released: false, orderRef: null };
+  const line = await db.$queryRaw<{ state: string }[]>(Prisma.sql`
+    SELECT "state" FROM "WarehouseSaleLine" WHERE "channel" = ${active.channel} AND "lineRef" = ${active.lineRef}`);
+  if (line[0]?.state !== "CANCELLED") {
+    throw conflict("UNIT_STATE_CONFLICT", `La commande ${active.orderRef} n'est pas annulée : sa paire reste réservée.`);
+  }
+  await releaseReservation(db, { opKey: input.opKey, allocationId: active.id, reason: `Commande ${active.orderRef} annulée` }, ctx);
+  return { released: true, orderRef: active.orderRef };
+}
+
 export async function reserveForShipping(
   db: WarehouseDb,
   input: { opKey: string; unitId: string; channel: string; lineRef: string },

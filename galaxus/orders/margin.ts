@@ -29,6 +29,21 @@ export function galaxusLineNetRevenueChf(line: {
   return null;
 }
 
+/** What Galaxus pays for ONE piece of the line (CHF ex VAT): the unit price, else the line total / quantity. */
+export function galaxusUnitNetRevenueChf(line: {
+  unitNetPrice?: unknown;
+  lineNetAmount?: unknown;
+  priceLineAmount?: unknown;
+  quantity?: number | null;
+}): number | null {
+  const unit = toFiniteNumber(line?.unitNetPrice);
+  if (unit != null && unit > 0) return unit;
+  const total = galaxusLineNetRevenueChf(line);
+  if (total == null) return null;
+  const quantity = Number(line?.quantity);
+  return Number.isFinite(quantity) && quantity > 1 ? Math.round((total / quantity) * 100) / 100 : total;
+}
+
 export function galaxusProfitFromRevenueAndStockxCost(
   revenueChf: number,
   stockxCostChf: number

@@ -8,10 +8,10 @@ import { ReturnIntakePairs } from "./ReturnIntake";
 
 export type InspectTarget = { id: string; orderName: string; product: string; imageUrl?: string | null; platform?: string | null };
 
-/** Who takes it from here, per channel: the SAV sheet for the shop, the marketplace portal otherwise. */
+/** Who takes it from here, per channel: the SAV sheet for the shop, nobody for a Decathlon pair in good state (refunded by itself), the marketplace portal otherwise. */
 export function nextStepWords(platform: string | null | undefined, restocked: boolean): string {
   const p = String(platform ?? "shopify").toLowerCase();
-  const where = p === "shopify" ? "Le SAV décide du remboursement depuis la fiche commande." : p === "decathlon" ? "Le SAV a sa tâche : remboursement sur le portail Decathlon." : p.startsWith("galaxus") ? "Le SAV a sa tâche : à régler avec Galaxus." : "Le SAV a sa tâche.";
+  const where = p === "shopify" ? "Le SAV décide du remboursement depuis la fiche commande." : p === "decathlon" ? (restocked ? "Client remboursé automatiquement par Decathlon dans les minutes qui suivent." : "Le SAV a sa tâche : remboursement sur le portail Decathlon.") : p.startsWith("galaxus") ? "Le SAV a sa tâche : à régler avec Galaxus." : "Le SAV a sa tâche.";
   return restocked ? where : `Mettre la paire de côté. ${where}`;
 }
 

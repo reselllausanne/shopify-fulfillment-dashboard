@@ -1,12 +1,13 @@
+import { officialGtin } from "@/galaxus/gtin/officialGtins";
 import { prisma } from "@/app/lib/prisma";
 import { validateGtin } from "@/app/lib/normalize";
 import {
   extractVariantGtin,
   extractVariantEan,
   kickdbVariantMatchesGtin,
-  fetchStockxProductByIdOrSlugRaw,
   matchVariantsBySize,
 } from "@/galaxus/kickdb/client";
+import { fetchListedProductRaw } from "@/pckt/goatPrices";
 import {
   bulkInsertSupplierVariants,
   bulkUpdateSupplierVariants,
@@ -327,7 +328,7 @@ export async function importStxProductByInput(
 
   let product: any;
   try {
-    const response = await fetchStockxProductByIdOrSlugRaw(normalizedInput);
+    const response = await fetchListedProductRaw(normalizedInput);
     product = response.product as any;
     diagnostics.kickdbFetchOk = true;
   } catch (error: any) {
@@ -468,6 +469,8 @@ export async function importStxProductByInput(
 
     const gtinRaw = pickString(extractVariantGtin(variant));
     let gtin = gtinRaw && validateGtin(gtinRaw) ? gtinRaw : null;
+    // StockX attaches some Nike codes to the wrong size or edition: the official code wins.
+    gtin = officialGtin({ urlKey: slug, sizeEu: pickString(variant?.size_eu) ?? pickSizeRawEuFirst(variant), gtin });
 
     // KickDB catalog often lacks barcodes. When the operator scanned a real
     // GTIN, stamp it onto the size they physically hold so the DB mirror and

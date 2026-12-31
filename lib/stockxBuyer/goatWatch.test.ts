@@ -3,11 +3,15 @@ import {
   checkGoat,
   compareGoat,
   goatAllInChf,
+  goatCostModel,
   goatCostModelFromEnv,
   goatLinkTarget,
+  goatPlan,
+  GOAT_BY_HAND_MS,
   goatStyleId,
   goatUrl,
   lookupGoatAsk,
+  newPairAsks,
   pickGoatProduct,
   pickGoatVariant,
 } from "@/lib/stockxBuyer/goatWatch";
@@ -23,7 +27,7 @@ describe("goatWatch", () => {
 
   it("defaults follow Théo's rule: 50 USD port, 8.1 % TVA, 20 CHF import; env still overrides", () => {
     const d = goatCostModelFromEnv({} as unknown as NodeJS.ProcessEnv);
-    expect(d).toMatchObject({ shipUsd: 50, vat: 0.081, importFeeChf: 20, usdChf: 0.8 });
+    expect(d).toMatchObject({ shipUsd: 50, vat: 0.081, importFeeChf: 20, usdChf: 0.87 });
     const e = goatCostModelFromEnv({ GOAT_SHIP_USD: "30", GOAT_IMPORT_FEE_CHF: "0" } as unknown as NodeJS.ProcessEnv);
     expect(e.shipUsd).toBe(30);
     expect(e.importFeeChf).toBe(0);
@@ -90,11 +94,51 @@ describe("goatWatch", () => {
   });
 
   it("env model falls back to defaults on junk", () => {
-    expect(goatCostModelFromEnv({ GOAT_USD_CHF: "abc" } as unknown as NodeJS.ProcessEnv).usdChf).toBe(0.8);
+    expect(goatCostModelFromEnv({ GOAT_USD_CHF: "abc" } as unknown as NodeJS.ProcessEnv).usdChf).toBe(0.87);
   });
 
   it("marginal 8% / 30 CHF GOAT gaps do not delay a customer order", () => {
     // Nike Air Max 97 case seen live: StockX 377 vs GOAT ~347.
     expect(compareGoat({ stockxAllInChf: 377.4, askUsd: 376, model: goatCostModelFromEnv({} as unknown as NodeJS.ProcessEnv) }).kind).toBe("stockx_ok");
+  });
+});
+
+describe("the live GOAT price", () => {
+  it("only a new pair in a good box, the lowest of each size", () => {
+    const row = (size: string, cents: number, shoe = "new_no_defects", box = "good_condition") => ({ sizeOption: { presentation: size }, shoeCondition: shoe, boxCondition: box, lowestPriceCents: { amountUsdCents: cents } });
+    const m = newPairAsks([row("9.5", 15000), row("9.5", 9000, "used"), row("9.5", 8900, "new_no_defects", "no_original_box"), row("10", 0), row("8W", 12000), row("8W", 11000)]);
+    expect([...m]).toEqual([["9.5", 150], ["8", 110]]);
+  });
+  it("the dollar of the day; a silly rate or no answer changes nothing", async () => {
+    const env = {} as NodeJS.ProcessEnv;
+    const answer = (body: unknown) => (async () => ({ ok: true, json: async () => body })) as unknown as typeof fetch;
+    const down = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
+    const t = Date.UTC(2027, 5, 1), day = 86_400_000;
+    expect((await goatCostModel(env, t, down)).usdChf).toBe(0.87);
+    expect((await goatCostModel(env, t, answer({ rates: { CHF: 86.4 } }))).usdChf).toBe(0.87);
+    expect((await goatCostModel(env, t, answer({ rates: { CHF: 0.8648 } }))).usdChf).toBe(0.8648);
+    expect((await goatCostModel(env, t + 2 * day, down)).usdChf).toBe(0.8648);
+    expect((await goatCostModel({ GOAT_USD_CHF: "0.9" } as unknown as NodeJS.ProcessEnv, t + 4 * day, down)).usdChf).toBe(0.9);
+  });
+});
+
+describe("goatPlan: a pair sold at a GOAT price", () => {
+  const cheaper = { kind: "goat_cheaper", goatChf: 200, stockxChf: 250, savingChf: 50, savingPct: 0.2, askUsd: 150 } as const;
+  const base = { verdict: cheaper, stockxChf: 250, stockxMarginPct: -3, soldAtGoat: true, mayWait: true, firstSeenAt: null, now: 1_000 };
+  it("is left to a person when StockX leaves no margin, for two days", () => {
+    expect(goatPlan(base)).toBe("by_hand");
+    expect(goatPlan({ ...base, firstSeenAt: 0, now: GOAT_BY_HAND_MS - 1 })).toBe("by_hand");
+    expect(goatPlan({ ...base, firstSeenAt: 0, now: GOAT_BY_HAND_MS })).toBe("none");
+  });
+  it("keeps the 30 minute pause when StockX still pays, once", () => {
+    expect(goatPlan({ ...base, stockxMarginPct: 12 })).toBe("pause");
+    expect(goatPlan({ ...base, stockxMarginPct: 12, firstSeenAt: 0 })).toBe("none");
+  });
+  it("never for express, a rebuy or an old order, a size sold at a StockX price, a small saving", () => {
+    expect(goatPlan({ ...base, mayWait: false })).toBe("pause");
+    expect(goatPlan({ ...base, mayWait: false, firstSeenAt: 0 })).toBe("none");
+    expect(goatPlan({ ...base, soldAtGoat: false })).toBe("pause");
+    expect(goatPlan({ ...base, verdict: { kind: "stockx_ok", goatChf: 240, stockxChf: 250 } })).toBe("none");
+    expect(goatPlan({ ...base, verdict: { kind: "no_goat", reason: "no_ask" } })).toBe("none");
   });
 });

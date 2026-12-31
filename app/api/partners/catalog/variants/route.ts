@@ -227,7 +227,7 @@ export async function GET(req: NextRequest) {
     ),
   ];
 
-  const refByGtin = await loadGtinReferenceMinPrices(prisma, gtins, partnerKeyLower);
+  const refByGtin = await loadGtinReferenceMinPrices(prisma, gtins, partnerKeyLower, { customerOffersOnly: true });
 
   const mappedWithRef = mapped.map((item) => {
     const g = item.gtin ? String(item.gtin).trim() : "";

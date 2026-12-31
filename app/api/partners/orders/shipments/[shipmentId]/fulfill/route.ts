@@ -1,3 +1,4 @@
+import { galaxusLabelProduct, isExpressGalaxusParcel } from "@/galaxus/directDelivery/labelProduct";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { getPartnerSession, isPartnerRoleAllowed } from "@/app/lib/partnerAuth";
@@ -87,11 +88,7 @@ function buildSwissPostPayload(
     allowedNotifications.includes(notificationServiceCode) && notificationServiceCode > 0
       ? String(notificationServiceCode)
       : null;
-  const basePrzlValues = (process.env.SWISS_POST_PRZL || "ECO")
-    .split(",")
-    .map((value: string) => value.trim())
-    .filter(Boolean);
-  const przlValues = basePrzlValues.length ? basePrzlValues : ["ECO"];
+  const przlValues = galaxusLabelProduct(isExpressGalaxusParcel(order));
 
   const sender = {
     name1: process.env.SWISS_POST_CUSTOMER_NAME1 || "",
@@ -188,7 +185,7 @@ export async function POST(
 
     const shipment = await (prisma as any).shipment.findFirst({
       where: { id: shipmentId, providerKey },
-      include: { order: true },
+      include: { order: { include: { lines: { where: { closedAt: null } } } } },
     });
     if (!shipment || !shipment.order) {
       return NextResponse.json({ ok: false, error: "Shipment not found" }, { status: 404 });

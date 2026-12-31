@@ -94,7 +94,7 @@ describe("warehouse supplier (WHS_)", () => {
 
   it("the positive-stock allowlist never zeroes our shelf", () => {
     process.env.GALAXUS_STOCK_POSITIVE_ALLOWLIST = "stx,ner";
-    expect(shouldForceGalaxusStockZero({ supplierKey: "the", providerKey: `THE_${GTIN}`, supplierVariantId: `the_${GTIN}` })).toBe(true);
+    expect(shouldForceGalaxusStockZero({ supplierKey: "tus", providerKey: `TUS_${GTIN}`, supplierVariantId: `tus_${GTIN}` })).toBe(true);
     expect(shouldForceGalaxusStockZero({ supplierKey: "whs", providerKey: `WHS_${GTIN}`, supplierVariantId: `whs:${GTIN}` } as any)).toBe(false);
   });
 

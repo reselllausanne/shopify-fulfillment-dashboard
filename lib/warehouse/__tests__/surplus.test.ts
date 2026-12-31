@@ -14,6 +14,18 @@ describe("judgeSurplus", () => {
     expect(v).toEqual({ surplus: false, why: "OPEN_ORDER", orderRef: "#8046" });
   });
 
+  it("every ordered pair already in a carton: one more box is ours to put in stock, a parcel read twice is not", () => {
+    const inside = [hit({ open: true, cancelled: false, packed: true, orderRef: "216922566" }), hit({ left: true, cancelled: false })];
+    const v = judgeSurplus("4064037123456", { bookHits: inside, facts: NO_FACTS });
+    expect(v).toMatchObject({ surplus: true, reason: "ALL_PACKED", evidence: "BOOK", orderRef: "216922566", needsBarcode: false });
+    // The barcode names the model: the order's own purchase and parcel are not this pair's.
+    if (v.surplus) expect(v.identity).toMatchObject({ awb: null, stockxOrderNumber: null });
+    if (v.surplus) expect(surplusWords(v).title).toMatch(/déjà dans un carton/);
+    expect(judgeSurplus("1Z999", { bookHits: inside, facts: NO_FACTS })).toMatchObject({ surplus: false, why: "OPEN_ORDER" });
+    // One unit still waits: the pair is for it.
+    expect(judgeSurplus("4064037123456", { bookHits: [...inside, hit({ open: true, cancelled: false, orderRef: "#9" })], facts: NO_FACTS })).toEqual({ surplus: false, why: "OPEN_ORDER", orderRef: "#9" });
+  });
+
   it("names a cancelled order from the book", () => {
     const v = judgeSurplus("1Z999", { bookHits: [hit({})], facts: NO_FACTS });
     expect(v.surplus).toBe(true);

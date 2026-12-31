@@ -213,9 +213,7 @@ function StockInner() {
             <option value="QUARANTINE">Quarantaine</option>
           </select>
           <select value={saleState} onChange={(e) => setSaleState(e.target.value)} aria-label="Vente" className={inputCls}>
-            <option value="">Tout droit de vente</option>
-            <option value="STORAGE_ONLY">Stockage seul</option>
-            <option value="SALE_AUTHORIZED">Vente autorisée</option>
+            <option value="">Vente bloquée ou non</option>
             <option value="BLOCKED">Vente bloquée</option>
           </select>
         </div>
@@ -355,7 +353,7 @@ function StockInner() {
                     <Td className="text-right tabular-nums">{g.toPutAway || "—"}</Td>
                     <Td className="text-right tabular-nums">{g.qcPending || "—"}</Td>
                     <Td className="text-right tabular-nums">{g.quarantine ? <span className="text-red-600 dark:text-red-400">{g.quarantine}</span> : "—"}</Td>
-                    <Td className="text-right tabular-nums">{g.saleAuthorized ? <span className="text-[#0A7A2C] dark:text-emerald-400">{g.saleAuthorized}</span> : "—"}</Td>
+                    <Td className="text-right tabular-nums">{g.sellable ? <span className="text-[#0A7A2C] dark:text-emerald-400">{g.sellable}</span> : "—"}</Td>
                     <Td className="text-right tabular-nums">{g.missing ? <span className="text-red-600 dark:text-red-400">{g.missing}</span> : "—"}</Td>
                     <Td className="text-right">
                       <Btn

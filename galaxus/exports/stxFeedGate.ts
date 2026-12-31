@@ -16,6 +16,10 @@
  *                         Bucket LUXURY_KEEP / FOCUS are exempt.
  *  - ABERRANT_OVERRIDE  : providerKey listed in `stxAberrantOverrides.json`.
  *                         Semi-automated, hand-curated after running the detector.
+ *
+ * A StockX key that carries our own warehouse pairs (lib/warehouseCatalog: an old record Galaxus already knows) is
+ * published at OUR price while the pairs last, not at the StockX one: NONFOCUS_OVER_500 is lifted for it as long as
+ * our pairs are on the shelf at no more than 500 CHF (`loadWarehouseCarriedStxKeys`). HARD_CAP and overrides still apply.
  */
 
 import { feedGateKeysCacheMs, memoizeAsyncWithTtl } from "@/galaxus/exports/ttlMemo";
@@ -78,6 +82,8 @@ export function shouldOmitStxFromGalaxusFeed(input: {
   supplierVariantId?: string | null;
   supplierBrand?: string | null;
   price?: number | string | null;
+  /** StockX keys carrying our warehouse pairs (`loadWarehouseCarriedStxKeys`): the over-500 rule does not apply. */
+  warehouseCarriedKeys?: ReadonlySet<string> | null;
 }): { omit: boolean; reason?: StxFeedGateReason } {
   if (!isStxSupplierKey(input)) return { omit: false };
 
@@ -99,7 +105,8 @@ export function shouldOmitStxFromGalaxusFeed(input: {
     Number.isFinite(priceNum) &&
     priceNum > STX_NONFOCUS_MAX_CHF &&
     classifyStxBrand(input.supplierBrand) === "MAINSTREAM" &&
-    !(providerKey && STX_FEED_GATE_EXEMPT_KEYS.has(providerKey.toUpperCase()))
+    !(providerKey && STX_FEED_GATE_EXEMPT_KEYS.has(providerKey.toUpperCase())) &&
+    !(providerKey && input.warehouseCarriedKeys?.has(providerKey))
   ) {
     return { omit: true, reason: "NONFOCUS_OVER_500" };
   }
@@ -119,7 +126,46 @@ export function shouldOmitStxFromGalaxusFeed(input: {
  */
 export async function loadStxFeedGateProviderKeys(): Promise<Set<string>> {
   // Callers add to / iterate the set: hand out a copy, keep the memoized one intact.
-  return new Set(await stxFeedGateKeysMemo.get());
+  const keys = new Set(await stxFeedGateKeysMemo.get());
+  // Read fresh each time (small table): the lift ends with the last pair, not ten minutes later.
+  for (const key of await loadWarehouseCarriedStxKeys()) keys.delete(key);
+  return keys;
+}
+
+/**
+ * StockX keys that carry our own pairs on Galaxus, and whose StockX price is therefore not the one Galaxus gets:
+ * the barcode rides on this old StockX record (WarehouseGalaxusStatus LIVE, liveKey STX_), pairs are on the shelf
+ * (WarehouseChannelStock.qty > 0) and our price is at most STX_NONFOCUS_MAX_CHF. Hard cap (StockX price) and
+ * hand-curated overrides are left out, so only the over-500 rule is lifted. An unreadable table gives an empty set.
+ */
+export async function loadWarehouseCarriedStxKeys(): Promise<Set<string>> {
+  try {
+    const rows = await prisma.$queryRawUnsafe<Array<{ liveKey: string | null }>>(
+      `
+      SELECT s."liveKey"
+      FROM "WarehouseGalaxusStatus" s
+      JOIN "WarehouseChannelStock" w ON w."gtinKey" = s."gtinKey"
+      JOIN "SupplierVariant" sv ON sv."providerKey" = s."liveKey"
+      WHERE s."state" = 'LIVE'
+        AND s."liveKey" LIKE 'STX\\_%'
+        AND w."qty" > 0
+        AND w."priceChf" > 0
+        AND w."priceChf" <= $1
+        AND sv.price < $2
+      `,
+      STX_NONFOCUS_MAX_CHF,
+      STX_HARD_CAP_CHF
+    );
+    const keys = new Set<string>();
+    for (const row of rows) {
+      const key = String(row.liveKey ?? "").trim();
+      if (key && !ABERRANT_OVERRIDE_KEYS.has(key)) keys.add(key);
+    }
+    return keys;
+  } catch (err: any) {
+    console.warn("[stx-feed-gate] warehouse carried keys unreadable, over-500 rule applies to all", err?.message ?? err);
+    return new Set();
+  }
 }
 
 /** Test helper. */

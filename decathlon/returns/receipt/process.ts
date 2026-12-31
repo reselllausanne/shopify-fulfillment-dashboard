@@ -6,10 +6,17 @@ import {
   type MarketplaceReturnProcessStep,
   type ReturnAuditEntry,
 } from "./config";
-import { appendAuditLog, extractReturnsList, normalizeMiraklReturnStatus, pickString } from "./mapReturn";
+import { appendAuditLog, findOrderLineInOrder, pickString } from "./mapReturn";
 import { resolveRemoteReturnStatus } from "./remoteStatus";
 
 type OrdersClient = ReturnType<typeof buildDecathlonOrdersClient>;
+
+const PROCESSING_STALE_MS = 15 * 60_000;
+
+/** « The shop does not have a sufficient PAYABLE balance for the refund »: it goes through once sales are paid in. */
+export function isInsufficientBalanceError(message: string): boolean {
+  return /sufficient payable balance/i.test(String(message ?? ""));
+}
 
 function isUuidLike(id: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -24,9 +31,69 @@ async function patchReturn(id: string, data: Record<string, unknown>) {
 function isAlreadyRefundedLineError(message: string): boolean {
   const text = String(message ?? "");
   return (
-    /incorrect status of the order line\(s\)/i.test(text) &&
-    /state['"]?\s*:\s*['"]?refunded['"]?/i.test(text)
+    text.includes(ALREADY_REFUNDED) ||
+    (/incorrect status of the order line\(s\)/i.test(text) &&
+      /state['"]?\s*:\s*['"]?refunded['"]?/i.test(text))
   );
+}
+
+const ALREADY_REFUNDED = "already refunded on Mirakl";
+
+export type LineRefundFacts = { total: number; quantity: number; refundedAmount: number; refundedQuantity: number };
+
+/** What the order line really holds at Mirakl now; null when the order cannot be read. */
+export function lineRefundFacts(order: any, orderLineId: string): LineRefundFacts | null {
+  const line = findOrderLineInOrder(order?.orders?.[0] ?? order, orderLineId);
+  if (!line) return null;
+  const total = Number(line.total_price ?? line.price);
+  const quantity = Number(line.quantity ?? 1) || 1;
+  if (!Number.isFinite(total)) return null;
+  const refunds: any[] = Array.isArray(line.refunds) ? line.refunds : [];
+  return {
+    total,
+    quantity,
+    refundedAmount: refunds.reduce((n, r) => n + (Number(r?.amount) || 0), 0),
+    refundedQuantity: refunds.reduce((n, r) => n + (Number(r?.quantity) || 0), 0),
+  };
+}
+
+/**
+ * How much to give back for this return, from the line as it is now: the returned share of what the customer paid,
+ * never more than what is left on it. `done` when this return is already refunded: on the portal, or by an earlier
+ * try whose answer never came (`refundedBefore` = pairs already refunded on the line when that try started).
+ */
+export function refundAmountFor(facts: LineRefundFacts, returned: number, askedAmount: number, refundedBefore: number | null): { done: true } | { done: false; amount: number } {
+  const left = Math.round((facts.total - facts.refundedAmount) * 100) / 100;
+  const pairsLeft = facts.quantity - facts.refundedQuantity;
+  if (left <= 0.004) return { done: true };
+  if (refundedBefore !== null && facts.refundedQuantity >= refundedBefore + returned) return { done: true };
+  if (pairsLeft < returned) throw new Error(PARTLY_REFUNDED);
+  const share = Math.round((facts.total / facts.quantity) * returned * 100) / 100;
+  return { done: false, amount: Math.min(left, askedAmount > 0 ? Math.min(share, askedAmount) : share) };
+}
+
+/** The line was refunded in part already: how much is still owed is a person's decision. */
+export const PARTLY_REFUNDED = "line partly refunded already — decide the rest by hand";
+
+const REFUND_STARTED = "refund_started";
+
+/** Pairs already refunded on the line when an unanswered refund was sent; null when no refund is in doubt. */
+export function refundInDoubt(auditLog: unknown): number | null {
+  const e = Array.isArray(auditLog) ? auditLog.find((x: any) => x?.step === REFUND_STARTED) : null;
+  return e ? Number((e as any).request?.refundedBefore ?? 0) : null;
+}
+
+const withoutRefundMarker = (auditLog: unknown): ReturnAuditEntry[] => (Array.isArray(auditLog) ? (auditLog as ReturnAuditEntry[]).filter((e) => e?.step !== REFUND_STARTED) : []);
+
+/** Mirakl answered the refund and said no: nothing was refunded. A cut connection or a 5xx leaves the doubt. */
+class RefundRefused extends Error {}
+
+/** The same failure again (a retry every 30 minutes) updates its line instead of filling the log. */
+export function appendFailure(auditLog: unknown, entry: ReturnAuditEntry): ReturnAuditEntry[] {
+  const log = Array.isArray(auditLog) ? (auditLog as ReturnAuditEntry[]) : [];
+  const last = log.at(-1);
+  if (last && last.ok === false && last.step === entry.step && last.error === entry.error) return [...log.slice(0, -1), entry];
+  return appendAuditLog(log, entry);
 }
 
 function isInvalidStateError(message: string): boolean {
@@ -74,20 +141,35 @@ async function receiveRemote(
 async function refundRemote(
   client: OrdersClient,
   row: {
+    externalOrderId: string;
     externalOrderLineId: string | null;
+    /** An earlier refund whose answer never came: the pairs refunded on the line when it was sent. */
+    refundedBefore: number | null;
     returnAmount: any;
     currency: string;
     quantity: number;
   },
-  dryRun: boolean
+  dryRun: boolean,
+  /** Called just before the money moves. */
+  onStart: (refundedQuantity: number) => Promise<void>
 ): Promise<{ refundIds: string[]; endpoint: string; request: unknown; response: unknown }> {
   const orderLineId = pickString(row.externalOrderLineId);
   if (!orderLineId) {
     throw new Error("Missing external_order_line_id — cannot refund line safely");
   }
-  const amount = Number(row.returnAmount);
-  if (!Number.isFinite(amount) || amount <= 0) {
+  const asked = Number(row.returnAmount);
+  if (!Number.isFinite(asked) || asked <= 0) {
     throw new Error("Invalid return_amount — refusing refund");
+  }
+  let amount = asked;
+  if (!dryRun) {
+    // The order as Mirakl has it now decides: never twice, never more than what is left on the line.
+    const facts = lineRefundFacts(await client.getOrder(row.externalOrderId), orderLineId);
+    if (!facts) throw new Error(`Order line ${orderLineId} not readable on Mirakl — refusing refund`);
+    const due = refundAmountFor(facts, row.quantity ?? 1, asked, row.refundedBefore);
+    if (due.done) throw new Error(ALREADY_REFUNDED);
+    amount = due.amount;
+    await onStart(facts.refundedQuantity);
   }
   const reasonCode = getDecathlonRefundReasonCode();
   const request = {
@@ -114,7 +196,10 @@ async function refundRemote(
     };
   }
 
-  const response = await client.refundOrderLines(request);
+  const response = await client.refundOrderLines(request).catch((error: any) => {
+    const message = String(error?.message ?? error);
+    throw /\(4\d\d\)/.test(message) ? new RefundRefused(message) : error;
+  });
   const refundIds = (response?.refunds ?? [])
     .map((r) => pickString(r.refund_id, r.order_refund_id))
     .filter((id): id is string => Boolean(id));
@@ -229,7 +314,10 @@ async function claimForProcessing(id: string): Promise<
       };
     }
 
-    if (row.localStatus === "processing") {
+    // Left « processing » by a server that stopped in the middle: taken again after a while. Every step is safe to
+    // replay (see refundRemote).
+    const stuck = row.localStatus === "processing" && Date.now() - new Date(row.updatedAt).getTime() > PROCESSING_STALE_MS;
+    if (row.localStatus === "processing" && !stuck) {
       return {
         ok: false as const,
         result: {
@@ -249,7 +337,9 @@ async function claimForProcessing(id: string): Promise<
       data: { localStatus: "processing", failureMessage: null },
     });
 
-    return { ok: true as const, row: { ...row, localStatus: "processing" } };
+    // The desk control writes « awaiting_refund »: nothing was told to Mirakl yet.
+    const processStep = row.processStep === "awaiting_refund" ? "pending" : row.processStep;
+    return { ok: true as const, row: { ...row, localStatus: "processing", processStep } };
   });
 }
 
@@ -257,8 +347,10 @@ async function runProcessPipeline(options: {
   row: any;
   client: OrdersClient;
   dryRun: boolean;
+  /** Where a file goes when a step fails: « failed », or « inspected » for a parcel already controlled at the desk. */
+  statusOnFailure: "failed" | "inspected";
 }): Promise<ProcessReturnResult> {
-  const { client, dryRun } = options;
+  const { client, dryRun, statusOnFailure } = options;
   const row = options.row;
   let processStep = String(row.processStep ?? "pending") as MarketplaceReturnProcessStep;
   let auditLog = row.auditLogJson;
@@ -291,7 +383,13 @@ async function runProcessPipeline(options: {
     }
 
     if (processStep === "pending") {
-      const result = await receiveRemote(client, row.externalReturnId, row.apiSource, dryRun);
+      const result = await receiveRemote(client, row.externalReturnId, row.apiSource, dryRun).catch(async (error: any) => {
+        // Already received or closed there (on the portal, or an earlier try whose answer was lost): the refund is
+        // what is left to do, and it looks at the order line itself.
+        const now = dryRun ? null : await resolveRemoteReturnStatus({ client, externalReturnId: String(row.externalReturnId) });
+        if (now !== "RECEIVED" && now !== "CLOSED") throw error;
+        return { actionId: null, endpoint: "skip", response: { skipped: true, reason: `Mirakl return already ${now}` } };
+      });
       const entry: ReturnAuditEntry = {
         at: new Date().toISOString(),
         step: "receive",
@@ -318,12 +416,19 @@ async function runProcessPipeline(options: {
         const result = await refundRemote(
           client,
           {
+            externalOrderId: row.externalOrderId,
             externalOrderLineId: row.externalOrderLineId,
+            refundedBefore: refundInDoubt(auditLog),
             returnAmount: row.returnAmount,
             currency: row.currency,
             quantity: Number(row.quantity ?? 1),
           },
-          dryRun
+          dryRun,
+          // Written before the money moves: if the answer is lost, the next try knows this one may have gone through.
+          async (refundedBefore) => {
+            auditLog = appendAuditLog(withoutRefundMarker(auditLog), { at: new Date().toISOString(), step: REFUND_STARTED, ok: true, request: { refundedBefore } });
+            await patchReturn(row.id, { auditLogJson: auditLog });
+          }
         );
         const entry: ReturnAuditEntry = {
           at: new Date().toISOString(),
@@ -334,7 +439,7 @@ async function runProcessPipeline(options: {
           request: result.request,
           response: result.response,
         };
-        auditLog = appendAuditLog(auditLog, entry);
+        auditLog = appendAuditLog(withoutRefundMarker(auditLog), entry);
         refundIdsJson = result.refundIds;
         processStep = "refund_done";
         await patchReturn(row.id, {
@@ -345,6 +450,7 @@ async function runProcessPipeline(options: {
       } catch (error: any) {
         const message = String(error?.message ?? error);
         if (!isAlreadyRefundedLineError(message)) {
+          if (error instanceof RefundRefused) auditLog = withoutRefundMarker(auditLog);
           throw error;
         }
         const entry: ReturnAuditEntry = {
@@ -464,7 +570,7 @@ async function runProcessPipeline(options: {
     const message = String(error?.message ?? error);
     const failingStep =
       processStep === "pending" ? "receive" : processStep === "receive_done" ? "refund" : "close";
-    auditLog = appendAuditLog(auditLog, {
+    auditLog = appendFailure(auditLog, {
       at: new Date().toISOString(),
       step: failingStep,
       dryRun,
@@ -478,7 +584,7 @@ async function runProcessPipeline(options: {
     const failureMessage = closePending ? `close pending: ${message}` : message;
 
     await patchReturn(row.id, {
-      localStatus: "failed",
+      localStatus: statusOnFailure,
       failureMessage,
       auditLogJson: auditLog,
       processStep,
@@ -492,7 +598,7 @@ async function runProcessPipeline(options: {
       ok: false,
       dryRun,
       id: row.id,
-      localStatus: "failed",
+      localStatus: statusOnFailure,
       processStep,
       failureMessage,
       message: failureMessage,
@@ -504,12 +610,13 @@ export async function confirmMarketplaceReturn(options: {
   id: string;
   client?: OrdersClient;
   forceDryRun?: boolean;
+  statusOnFailure?: "failed" | "inspected";
 }): Promise<ProcessReturnResult> {
   const dryRun = options.forceDryRun ?? isReturnAutomationDryRun();
   const client = options.client ?? buildDecathlonOrdersClient();
   const claimed = await claimForProcessing(options.id);
   if (!claimed.ok) return claimed.result;
-  return runProcessPipeline({ row: claimed.row, client, dryRun });
+  return runProcessPipeline({ row: claimed.row, client, dryRun, statusOnFailure: options.statusOnFailure ?? "failed" });
 }
 
 export async function rejectMarketplaceReturn(options: {

@@ -89,6 +89,12 @@ const labelWords = (p: PrintTry | null): string | null => (p ? printWords("Étiq
 
 const localReprint = (d: LabelResponse): Reprint | null => (d.labelData?.base64 ? { kind: "LOCAL", label: { labelData: d.labelData, browserPrintConfig: d.browserPrintConfig } } : null);
 
+/**
+ * When this parcel may print, for labels made several at a time: `ready` once the label is here (resolves when the
+ * parcels scanned before have printed), `labelOut` when only slow papers are left (the next parcel need not wait).
+ */
+export type PrintGate = { ready(): Promise<void>; labelOut(): void };
+
 /** The code each pair of the parcel was scanned with: a carrier number (AWB) or a product barcode (GTIN). */
 export type ParcelCode = { key: string; lineRef: string; code: string; via: "AWB" | "GTIN" | "LABEL" | "MANUAL" };
 
@@ -97,6 +103,10 @@ export type ParcelCode = { key: string; lineRef: string; code: string; via: "AWB
  * order from the AWB's own line, so a parcel mixing an AWB pair with a second pair must name the AWB pair's line
  * (taking the AWB from one row and the line from another was refused with 409). A scanned AWB comes first, then
  * a row's inbound tracking, then a product barcode (GTIN path: nothing is written as AWB).
+ *
+ * An article without any of these (Shopify holds some without barcode, sold from our own stock) is still packed:
+ * the order line names the parcel by itself (2026-12-30). The route finds the order from that line; the code sent
+ * is only a reference, unique to the line, never stored as a parcel number.
  */
 export function shopifyAnchor(rows: ShippingRow[], codes: ParcelCode[] = []): { awb: string; lineRef: string; gtinFulfill: boolean; persistAwb: boolean } | null {
   const scannedAwb = codes.find((c) => c.via === "AWB" && rows.some((r) => r.key === c.key));
@@ -108,7 +118,8 @@ export function shopifyAnchor(rows: ShippingRow[], codes: ParcelCode[] = []): { 
   if (scannedGtin) return { awb: scannedGtin.code, lineRef: scannedGtin.lineRef, gtinFulfill: true, persistAwb: false };
   const withGtin = rows.find((r) => r.gtin);
   if (withGtin) return { awb: withGtin.gtin!, lineRef: withGtin.lineRef, gtinFulfill: true, persistAwb: false };
-  return null;
+  const [first] = rows;
+  return first ? { awb: `LIGNE${numeric(first.lineRef)}`, lineRef: first.lineRef, gtinFulfill: true, persistAwb: false } : null;
 }
 
 // ───────────────────────────── Shopify ─────────────────────────────
@@ -126,6 +137,7 @@ export type ShopifyFulfill = {
   forceExpress?: boolean;
   trackingUrl?: string | null;
   idempotencyKey: string;
+  gate?: PrintGate;
 };
 
 /** /api/fulfill-from-awb, as /scan sends it (customer notified with the Swiss Post tracking). */
@@ -155,6 +167,7 @@ export async function fulfillShopify(p: ShopifyFulfill): Promise<ShipResult> {
   if (d.status === "NEEDS_UNIT_SELECTION") return { ...fail(d.error || "Choisir les articles de ce colis.", "NEEDS_UNIT_SELECTION"), needsUnitSelection: true };
   if (!res.ok || !d.ok) return fail(refusalWords(d.status, firstError(d, res)), d.status ?? "FAILED", d.status === "ALREADY_FULFILLED");
   const already = d.status === "ALREADY_FULFILLED";
+  await p.gate?.ready();
   const print = await presentParcel(d, `shopify:${p.orderId}`);
   const carrier = (d as { trackingCompany?: string }).trackingCompany;
   // Abroad (Eurosender): the commercial invoice goes in the box for customs.
@@ -181,10 +194,10 @@ export async function fulfillShopify(p: ShopifyFulfill): Promise<ShipResult> {
   };
 }
 
-async function shipShopify(rows: ShippingRow[], codes: ParcelCode[], express = false): Promise<ShipResult> {
+async function shipShopify(rows: ShippingRow[], codes: ParcelCode[], express = false, gate?: PrintGate): Promise<ShipResult> {
   const [first] = rows;
   const anchor = shopifyAnchor(rows, codes);
-  if (!anchor) return fail("Ni numéro de colis ni code-barres : impossible de créer l'étiquette.");
+  if (!anchor) return fail("Aucun article dans ce colis.");
   return fulfillShopify({
     awb: anchor.awb,
     orderId: numeric(first.orderKey),
@@ -194,6 +207,7 @@ async function shipShopify(rows: ShippingRow[], codes: ParcelCode[], express = f
     gtinFulfill: anchor.gtinFulfill,
     persistAwb: anchor.persistAwb,
     forceExpress: express,
+    gate,
     idempotencyKey: `emballage:SHOPIFY:${rows.map((r) => `${numeric(r.lineRef)}#${r.unitNo}`).sort().join("+")}:${anchor.awb.toUpperCase()}`,
   });
 }
@@ -201,7 +215,7 @@ async function shipShopify(rows: ShippingRow[], codes: ParcelCode[], express = f
 // ───────────────────────────── Galaxus direct ─────────────────────────────
 
 /** /api/scan-galaxus-direct-label: the Swiss Post label and the partial DELR for the pairs selected, then the delivery note. */
-export async function galaxusDirectLabel(p: { orderDbId: string; selection: DirectShipSelection; awb?: string | null; requiresDeliveryNote?: boolean }): Promise<ShipResult> {
+export async function galaxusDirectLabel(p: { orderDbId: string; selection: DirectShipSelection; awb?: string | null; requiresDeliveryNote?: boolean; gate?: PrintGate }): Promise<ShipResult> {
   const selection = normalizeDirectSelection(p.selection);
   const res = await whFetch("/api/scan-galaxus-direct-label", {
     method: "POST",
@@ -213,6 +227,7 @@ export async function galaxusDirectLabel(p: { orderDbId: string; selection: Dire
   if (res.status === 409) return fail(d.error || "Déjà expédiée.", "ALREADY_FULFILLED", true);
   if (!res.ok || !d.ok) return fail(refusalWords(d.status, firstError(d, res)), d.status ?? "FAILED");
   const already = d.status === "ALREADY_FULFILLED";
+  await p.gate?.ready();
   const print = already ? null : await presentParcel(d, `galaxus:${p.orderDbId}`);
   const noteRequired = Boolean(d.physicalDeliveryNoteRequired || p.requiresDeliveryNote);
   let noteWords: string | null = null;
@@ -234,10 +249,10 @@ export async function galaxusDirectLabel(p: { orderDbId: string; selection: Dire
   };
 }
 
-async function shipGalaxusDirect(rows: ShippingRow[], codes: ParcelCode[]): Promise<ShipResult> {
+async function shipGalaxusDirect(rows: ShippingRow[], codes: ParcelCode[], gate?: PrintGate): Promise<ShipResult> {
   const [first] = rows;
   const awb = codes.find((c) => c.via === "AWB")?.code ?? rows.find((r) => r.tracking)?.tracking ?? null;
-  return galaxusDirectLabel({ orderDbId: String(first.orderKey ?? ""), selection: selectionOf(rows), awb });
+  return galaxusDirectLabel({ orderDbId: String(first.orderKey ?? ""), selection: selectionOf(rows), awb, gate });
 }
 
 // ───────────────────────────── Decathlon ─────────────────────────────
@@ -273,7 +288,7 @@ const decathlonSlip = async (orderId: string, shipmentId: string | null): Promis
 };
 
 /** /api/decathlon/orders/{id}/ship, then its label and packing slip. No carrier number: the route makes the Swiss Post label. */
-export async function decathlonShip(p: { orderRef: string; items: DirectShipSelection }): Promise<ShipResult> {
+export async function decathlonShip(p: { orderRef: string; items: DirectShipSelection; gate?: PrintGate }): Promise<ShipResult> {
   const orderId = encodeURIComponent(p.orderRef);
   const res = await whFetch(`/api/decathlon/orders/${orderId}/ship`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ items: p.items }) });
   const d = await readJson<DecathlonShipped>(res);
@@ -283,7 +298,10 @@ export async function decathlonShip(p: { orderRef: string; items: DirectShipSele
     if (/already ship/i.test(msg)) return { ...fail("Déjà expédiée sur Decathlon.", "ALREADY_FULFILLED", true), reprint: { kind: "DECATHLON", orderId: p.orderRef, shipmentId: null } };
     return fail(msg || `Échec (${res.status}).`);
   }
+  await p.gate?.ready();
   const print = await decathlonLabelPrint(orderId);
+  // The slip can take seconds to exist: it does not hold the labels of the next parcels.
+  p.gate?.labelOut();
   const slipNote = await decathlonSlip(orderId, d.shipmentId ? String(d.shipmentId) : null);
   return {
     ok: true,
@@ -297,25 +315,25 @@ export async function decathlonShip(p: { orderRef: string; items: DirectShipSele
   };
 }
 
-async function shipDecathlon(rows: ShippingRow[]): Promise<ShipResult> {
+async function shipDecathlon(rows: ShippingRow[], gate?: PrintGate): Promise<ShipResult> {
   const [first] = rows;
-  return decathlonShip({ orderRef: first.channelOrderId ?? first.orderRef, items: selectionOf(rows) });
+  return decathlonShip({ orderRef: first.channelOrderId ?? first.orderRef, items: selectionOf(rows), gate });
 }
 
 /** One customer parcel: the label and the channel's shipping record for the rows of one order (partial or whole). */
 /** `express`: the person ticked « Express » (Shopify, Swiss Post A-Post; abroad and other channels unchanged). */
-export async function shipParcel(rows: ShippingRow[], codes: ParcelCode[] = [], opts: { express?: boolean } = {}): Promise<ShipResult> {
+export async function shipParcel(rows: ShippingRow[], codes: ParcelCode[] = [], opts: { express?: boolean; gate?: PrintGate } = {}): Promise<ShipResult> {
   const [first] = rows;
   if (!first) return fail("Colis vide.");
   if (rows.some((r) => r.channel !== first.channel || (r.orderKey ?? r.orderRef) !== (first.orderKey ?? first.orderRef))) return fail("Ce colis mélange plusieurs commandes.");
   try {
     switch (first.channel) {
       case "SHOPIFY":
-        return await shipShopify(rows, codes, Boolean(opts.express));
+        return await shipShopify(rows, codes, Boolean(opts.express), opts.gate);
       case "GALAXUS_DIRECT":
-        return await shipGalaxusDirect(rows, codes);
+        return await shipGalaxusDirect(rows, codes, opts.gate);
       case "DECATHLON":
-        return await shipDecathlon(rows);
+        return await shipDecathlon(rows, opts.gate);
       default:
         return fail(`Canal inconnu : ${first.channel}.`);
     }
