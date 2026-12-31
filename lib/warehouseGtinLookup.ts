@@ -539,14 +539,14 @@ async function tierBrandPage(gtin: string, d: LiveDeps): Promise<CatalogCandidat
     const store = await withBudget(d.storeSize(gtin, found.results ?? []), 6_000).catch(() => null);
     if (store) Object.assign(web, { sizeLabel: store.sizeLabel, sizeEu: store.sizeEu, sizeUs: store.sizeUs });
   }
-  // A shoe never gets "Unique": no size found → null, the next source is asked and the operator types it last.
+  // A shoe, a garment or a sock never gets "Unique": no size found → null, the next source is asked and the operator types it last.
   // Toys / accessories have no pointure: there the warehouse still needs a label ("Unique").
   const sized =
     web.sizeEu || web.sizeUs
       ? sizeFields(web.sizeUs, web.sizeEu)
       : web.sizeLabel?.trim()
         ? { sizeSystem: null, sizeLabel: web.sizeLabel.trim(), sizeEu: null, sizeUs: null }
-        : looksLikeShoe(web.name, web.brand)
+        : needsSize(web.name, web.brand)
           ? { sizeSystem: null, sizeLabel: null, sizeEu: null, sizeUs: null }
           : { sizeSystem: null, sizeLabel: "Unique", sizeEu: null, sizeUs: null };
   return [
@@ -570,7 +570,7 @@ function candidateFromPageVariant(gtin: string, hit: NonNullable<ReturnType<type
     styleCode: hit.styleCode,
     colorway: hit.colorway,
     imageUrl: hit.imageUrl,
-    sizeLabel: hit.sizeLabel?.trim() || (looksLikeShoe(hit.name, hit.brand) ? null : "Unique"),
+    sizeLabel: hit.sizeLabel?.trim() || (needsSize(hit.name, hit.brand) ? null : "Unique"),
   };
 }
 
@@ -595,14 +595,18 @@ async function candidateFromShopPages(gtin: string, results: SearchResult[], sty
   return null;
 }
 
-/** Footwear by name/brand (a sizeless shoe is an unfinished answer, a sizeless game is complete). */
-export function looksLikeShoe(name: string | null | undefined, brand: string | null | undefined): boolean {
-  if (/\b(bag|sac|backpack|rucksack|cap|casquette|bonnet|beanie|hat|m[üu]tze|gloves?|gants?|ball|ballon|bottle|gourde|keychain|porte-cl[ée]s)\b/i.test(name ?? "")) return false;
-  return kindOf({ name: name ?? "", brand: brand ?? null, sizeLabel: null }) === "shoes";
+/** Garments whose name kindOf leaves as « other » when no letter size is given. */
+const GARMENT = /\b(leggings?|bras?|brassi[eè]re|dress|robe|skirt|jupe|jogger|joggers|sweatpants?|sweatshirts?|crewneck|tank top|jersey|maillot|coat|manteau|boxers?|briefs?)\b/i;
+
+/** Sold in several sizes (shoes, garments, socks): without a size the answer is unfinished. A sizeless game, bag or cap is complete. */
+export function needsSize(name: string | null | undefined, brand: string | null | undefined): boolean {
+  if (/\b(bag|sac|backpack|rucksack|caps?|casquettes?|bonnets?|beanies?|hats?|m[üu]tzen?|gloves?|gants?|ball|ballon|bottle|gourde|keychain|porte-cl[ée]s)\b/i.test(name ?? "")) return false;
+  const kind = kindOf({ name: name ?? "", brand: brand ?? null, sizeLabel: null });
+  return kind === "shoes" || kind === "socks" || kind === "apparel" || (kind === "other" && GARMENT.test(name ?? "") && !/\b(lego|puzzle|toys?|jouets?|plush|peluche|figures?|figurine)\b/i.test(name ?? ""));
 }
 
-const lacksShoeSize = (rows: CatalogCandidate[]) =>
-  rows.length > 0 && rows.every((c) => !c.sizeEu && !c.sizeUs && !c.sizeLabel && looksLikeShoe(c.name, c.brand));
+const lacksSize = (rows: CatalogCandidate[]) =>
+  rows.length > 0 && rows.every((c) => !c.sizeEu && !c.sizeUs && !c.sizeLabel && needsSize(c.name, c.brand));
 
 type Tier = [label: string, run: (g: string, deps: LiveDeps) => Promise<CatalogCandidate[]>, online: boolean, budgetMs: number];
 
@@ -662,7 +666,7 @@ export async function lookupGtinOnline(gtin: string, deps: Partial<LiveDeps> = {
       const rows = r.rows.map((c) => (c.origin || !TIER_ORIGIN[label] ? c : { ...c, origin: TIER_ORIGIN[label] }));
       // Our order tables often lose the size (and the brand that tells a shoe): such a row is kept aside like a
       // sizeless shoe, and the next sources still search for the size of this exact barcode.
-      if (rows.length && (lacksShoeSize(rows) || (label === "own-data" && rows.every((c) => !c.sizeLabel)))) {
+      if (rows.length && (lacksSize(rows) || (label === "own-data" && rows.every((c) => !c.sizeLabel)))) {
         sizeless ??= rows;
         continue;
       }

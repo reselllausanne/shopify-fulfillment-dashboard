@@ -8,7 +8,7 @@ vi.mock("@/galaxus/kickdb/client", async () => {
   return { ...real, searchStockxProducts: vi.fn(), searchUnifiedGtins: vi.fn(async () => { throw new Error("Missing KICKDB_API_KEY"); }) };
 });
 
-import { cachedLookupGtinOnline, clearGtinLookupCache, lookupGtinOnline, styleFromShopSku } from "./warehouseGtinLookup";
+import { cachedLookupGtinOnline, clearGtinLookupCache, lookupGtinOnline, needsSize, styleFromShopSku } from "./warehouseGtinLookup";
 
 const GTIN = "196152183019";
 const noLocal = async () => null;
@@ -413,6 +413,25 @@ describe("a shoe named by its barcode never stays without size (12-15 reception:
   it("when no source knows the size, the shoe comes back with no size (the operator types it), never « Unique »", async () => {
     const found = await lookupGtinOnline(NB, { ...missOnline, brandPage: nbPage(NB) });
     expect(found[0]).toMatchObject({ name: "New Balance 1906 White Red Donna", sizeLabel: null, sizeEu: null });
+  });
+});
+
+describe("socks and garments have sizes too (31.12: Alo Throwback Sock M stored « Unique »)", () => {
+  const SOCK = "191677279704";
+  const brandPage = async () => ({
+    ok: false, brand: "alo", styleCode: null, url: null, evidence: [], error: "style_code_not_found",
+    results: [{ link: "https://www.amazon.com/dp/x", title: "Alo Unisex Throwback Sock - Black/White", snippet: `UPC ${SOCK}` }],
+  });
+
+  it("comes back with no size when no source knows it, so the operator types S or M", async () => {
+    const found = await lookupGtinOnline(SOCK, { ...missOnline, brandPage: brandPage as any });
+    expect(found[0].name).toContain("Throwback Sock");
+    expect(found[0].sizeLabel).toBeNull();
+  });
+
+  it("asks for a size on socks and garments, not on toys, bags or caps", () => {
+    for (const n of ["Alo Unisex Throwback Sock - Black/White", "Alo Accolade 1/4 Zip Pullover Black", "Alo Airlift Legging"]) expect(needsSize(n, "Alo")).toBe(true);
+    for (const n of ["LEGO Star Wars Tank", "Pokémon Booster Display", "Sprayground Shark Backpack", "Alo Off-Duty Cap"]) expect(needsSize(n, null)).toBe(false);
   });
 });
 
