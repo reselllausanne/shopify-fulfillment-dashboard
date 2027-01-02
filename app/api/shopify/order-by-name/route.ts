@@ -20,6 +20,7 @@ import {
   coalescePhysicalStock,
 } from "@/shopify/inventory/fulfillmentAssignedPhysicalStock";
 import { isPackageProtectionShopifyLine } from "@/app/utils/matching";
+import { refundBlocksStockxBuy, refundSnapshotFromOrder } from "@/lib/stockxBuyer/refundBuyGuard";
 import { upsertPackageProtectionMatches } from "@/shopify/protection/upsertPackageProtectionMatches";
 
 export const runtime = "nodejs";
@@ -34,6 +35,14 @@ query OrderByName($first: Int!, $query: String!) {
         createdAt
         cancelledAt
         displayFinancialStatus
+        refunds {
+          refundLineItems(first: 20) {
+            edges { node { lineItem { sku } } }
+          }
+          transactions(first: 10) {
+            edges { node { kind status amountSet { shopMoney { amount } } } }
+          }
+        }
         displayFulfillmentStatus
         email
         customer {
@@ -179,6 +188,7 @@ export async function POST(req: Request) {
     });
     // Per lineItemId only — never stamp first physical FO on whole order.
     const foPhysicalByLine = buildPhysicalStockFromFulfillmentOrders(foNodes);
+    const refundSnap = refundSnapshotFromOrder(node);
 
     const liEdges = (node.lineItems?.edges ?? []).filter((liE: any) => lineFulfillableQuantity(liE?.node) > 0);
     const physicalStockByGtin = await buildPhysicalStockByGtinMap(
@@ -267,6 +277,10 @@ export async function POST(req: Request) {
         gtin,
         physicalStockQty: physicalStock?.qty ?? null,
         physicalStockLocation: physicalStock?.locationName ?? null,
+        buyBlockReason: refundBlocksStockxBuy(refundSnap, {
+          sku: li.sku ?? null,
+          saleChf: Number.parseFloat(String(unitAmount)) || null,
+        }),
         isStorePickup: pickupInfo.isStorePickup,
         pickupLocation: pickupInfo.locationName,
         pickupLabel: pickupInfo.label,

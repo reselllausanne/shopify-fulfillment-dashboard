@@ -62,6 +62,7 @@ export type StockxNeedsHumanReason =
   | "non_stockx"
   | "already_matched"
   | "physical_stock"
+  | "refunded"
   | "pickup"
   | "prebuy_dedupe"
   | "payment_declined";
@@ -109,6 +110,7 @@ export const STOCKX_NEEDS_HUMAN_REASON_FR: Record<StockxNeedsHumanReason, string
   non_stockx: "Produit non achetable sur StockX (merch / socks) — skip auto",
   already_matched: "Déjà matché (StockX lié)",
   physical_stock: "Stock physique magasin — skip auto",
+  refunded: "Commande annulée ou remboursement en cours — pas d'achat StockX",
   pickup: "Retrait magasin — skip auto",
   prebuy_dedupe:
     "Pré-achat: Gmail (StockX/GOAT) ou achat StockX non lié — pas de nouvel achat",

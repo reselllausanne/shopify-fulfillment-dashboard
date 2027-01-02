@@ -1440,6 +1440,8 @@ export type ShopifyLineCtx = {
   shippingLineTitles: string[];
   isStorePickup: boolean;
   physicalStockQty: number | null;
+  /** Set when a cancel or refund means this line must not be bought. */
+  buyBlockReason: string | null;
 };
 
 /** The order exists but the line has nothing left to fulfil (shipped, removed, cancelled, refunded). */
@@ -1500,6 +1502,7 @@ export async function loadShopifyLine(
       line.physicalStockQty != null && Number.isFinite(Number(line.physicalStockQty))
         ? Number(line.physicalStockQty)
         : null,
+    buyBlockReason: line.buyBlockReason ? String(line.buyBlockReason) : null,
   };
 }
 
@@ -2003,6 +2006,10 @@ async function runStockxAutoCheckoutForOrderCore(options: {
     const nh = needsHumanBase(shopify, { reason: "physical_stock", desiredLane: "STANDARD" });
     return { kind: "skipped", reason: "physical_stock", needsHuman: nh };
   }
+  if (shopify.buyBlockReason) {
+    const nh = needsHumanBase(shopify, { reason: "refunded", desiredLane: "STANDARD", detail: shopify.buyBlockReason });
+    return { kind: "skipped", reason: "refunded", detail: shopify.buyBlockReason, needsHuman: nh };
+  }
 
   {
     // Manual GOAT hold (e.g. #7707 Jordan 1 Swarovski): never buy on StockX, even with a slug.
@@ -2436,6 +2443,21 @@ async function runStockxAutoCheckoutForOrderCore(options: {
           detail: `card declined before Place Order: ${extractPaymentSnippet(preBody, 200)}`,
         });
       }
+    }
+
+    // Refund or cancel can land while checkout is open (#7969, 2026-01-02).
+    try {
+      const fresh = await loadShopifyLine(shopify.orderName, shopify.shopifyLineItemId, { strictLine: true });
+      if (fresh.buyBlockReason) {
+        const nh = needsHumanBase(fresh, { reason: "refunded", desiredLane: "STANDARD", detail: fresh.buyBlockReason });
+        return { kind: "skipped", reason: "refunded", detail: fresh.buyBlockReason, needsHuman: nh };
+      }
+    } catch (e: any) {
+      return fail("setup", {
+        lanes,
+        recommended: pick.lane,
+        detail: `Shopify recheck before Place Order failed: ${e?.message || e}`,
+      });
     }
 
     shopifyPlaceOrderClicks.set(shopify.orderName, Date.now());

@@ -53,6 +53,8 @@ export type CachedLine = {
   sizeEU: string;
   express: boolean;
   skip: boolean;
+  /** Cancel or refund in flight: do not queue a StockX buy. */
+  buyBlockReason?: string | null;
   saleChf: number | null;
   /** Units ordered on the line. Absent on entries cached before this field existed (= 1). */
   quantity?: number;
@@ -316,6 +318,7 @@ async function fetchLines(orderName: string): Promise<CachedLine[]> {
         shippingLineTitles: line.shippingLineTitles ?? null,
       }),
       skip,
+      buyBlockReason: line.buyBlockReason ? String(line.buyBlockReason) : null,
       saleChf:
         String(line.currencyCode || "CHF").toUpperCase() === "CHF" && Number.isFinite(Number(line.price))
           ? Number(line.price)
@@ -489,6 +492,9 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
     let lines: CachedLine[] | undefined = cacheEntryFresh(cache[orderName], Date.now(), order.createdAt.getTime())
       ? cache[orderName]!.lines
       : undefined;
+    // A refund can land after the lines were cached. Re-read before any buy decision.
+    const refundedNow = String(order.financialStatus || "").toUpperCase().includes("REFUND");
+    if (lines && (refundedNow || lines.some((l) => l.buyBlockReason))) lines = undefined;
     if (!lines) {
       const cap = jobs.length ? maxLoads : maxLoadsWhenEmpty;
       if (isLinked ? linkedLoads >= maxLinked : apiLoads >= cap) continue;
@@ -509,6 +515,10 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
     for (const line of lines) {
       if (line.skip) {
         log(`shopify skip ${orderName} line_skip ${line.title.slice(0, 60)}`);
+        continue;
+      }
+      if (line.buyBlockReason) {
+        log(`shopify skip ${orderName} ${line.buyBlockReason} ${line.title.slice(0, 60)}`);
         continue;
       }
       if (lineCancelledBySav(savCancelled, line.lineItemId)) {

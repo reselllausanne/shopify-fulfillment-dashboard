@@ -231,7 +231,7 @@ export async function runShopifyExpressDailyBuy(options?: {
         needsHuman += 1;
         if (
           result.needsHuman &&
-          !["pickup", "physical_stock", "already_matched", "non_stockx"].includes(
+          !["pickup", "physical_stock", "refunded", "already_matched", "non_stockx"].includes(
             result.needsHuman.reason
           )
         ) {
