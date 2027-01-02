@@ -113,6 +113,9 @@ export function classifyResult(r: RawCheckoutResult): JobOutcome {
     // Another path (ops cron, stale sweep) is re-buying this very line right now: not "done" for ever.
     // If that buy fails the claim is released and this queue must be able to try again.
     if (isRebuyClaimRefusal(detail)) return { kind: "retry", reason: "rebuy_in_progress", detail, rotateSession: false };
+    if (reason === "refunded" && detail === "refund_pending") {
+      return { kind: "retry", reason: "refund_pending", detail, rotateSession: false };
+    }
     if (reason === "non_stockx") {
       if (String(detail ?? "").startsWith("goat_")) {
         return { kind: "verdict", status: "held", reason: "goat_hold", detail };
